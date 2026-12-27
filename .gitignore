@@ -1,0 +1,7 @@
+node_modules/
+data/
+.venv/
+dist/
+.DS_Store
+public/city/
+__pycache__/

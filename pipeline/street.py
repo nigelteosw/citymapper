@@ -1,0 +1,216 @@
+"""Pedestrian structures: footbridges with stairs, covered walkways, bus stops. Writes data/work/street.pkl.
+
+Positions come from LTA (bus stops) and OSM (bridges, stairs, walkways). Dimensions of the structures are standard sizes, not surveyed."""
+import heapq
+import json
+import pickle
+from collections import defaultdict
+import geopandas as gpd
+import numpy as np
+import shapely
+from common import *
+
+T = Terrain()
+CANOPY, STEEL, PANEL, ADVERT, RAIL, TREAD, SIGN, DECK, SIDE = 38, 39, 40, 41, 42, 43, 44, 35, 37
+CLEAR = 5.7                 # deck height over a road
+tris, tm, posts = [], [], []   # triangles, their material, and (x, y, half, z0, z1)
+
+
+def quad(mat, a, b, c, d): tris.extend(((a, b, c), (a, c, d))); tm.extend((mat, mat))
+
+
+def box(mat, c, t, hl, hw, z0, z1):
+    """Box centred on c, hl along unit vector t and hw across it."""
+    c, t = np.asarray(c), np.asarray(t); n = np.array([-t[1], t[0]])
+    p = [c - t * hl - n * hw, c + t * hl - n * hw, c + t * hl + n * hw, c - t * hl + n * hw]
+    lo, hi = [(*q, z0) for q in p], [(*q, z1) for q in p]
+    quad(mat, *hi)
+    for i in range(4): j = (i + 1) % 4; quad(mat, lo[i], lo[j], hi[j], hi[i])
+    quad(mat, *lo[::-1])
+
+
+def sides(q, w):
+    d = np.gradient(q, axis=0) if len(q) > 1 else np.array([[1., 0]]); d /= np.maximum(np.hypot(*d.T), 1e-6)[:, None]
+    n = np.c_[-d[:, 1], d[:, 0]] * w
+    return q + n, q - n, d
+
+
+def strip(mat, a, za, b, zb):
+    for i in range(len(a) - 1): quad(mat, (*a[i], za[i]), (*a[i + 1], za[i + 1]), (*b[i + 1], zb[i + 1]), (*b[i], zb[i]))
+
+
+def slab(mat, q, z, half, th, side=None):
+    l, r, _ = sides(q, half); strip(mat, r, z, l, z); side = side or mat
+    strip(side, l, z, l, z - th); strip(side, r, z - th, r, z); strip(side, l, z - th, r, z - th)
+
+
+def railing(q, z, half):
+    for e in sides(q, half)[:2]:
+        for lo, hi in ((1.0, 1.1), (.66, .71), (.3, .35)): strip(RAIL, e, z + lo, e, z + hi)
+    s = np.r_[0, np.cumsum(np.hypot(*np.diff(q, axis=0).T))]
+    for e in sides(q, half)[:2]:
+        for u in np.arange(0, s[-1] + .01, 3.): zz = np.interp(u, s, z); posts.append((np.interp(u, s, e[:, 0]), np.interp(u, s, e[:, 1]), .035, zz, zz + 1.1))
+
+
+def cover(q, z, half, step=4.5, foot=None):
+    """A roof 2.7 m above z on pairs of slim posts."""
+    slab(CANOPY, q, z + 2.75, half + .25, .14)
+    s = np.r_[0, np.cumsum(np.hypot(*np.diff(q, axis=0).T))]; l, r, _ = sides(q, half)
+    for u in np.linspace(.3, max(s[-1] - .3, .3), max(2, int(s[-1] / step) + 1)):
+        for e in (l, r): x, y, zz = [np.interp(u, s, v) for v in (e[:, 0], e[:, 1], z)]; posts.append((x, y, .06, zz - .2 if foot is None else zz, zz + 2.65))
+
+
+def resample(p, step):
+    d = np.r_[0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))]
+    s = np.unique(np.r_[d, np.arange(0, d[-1], step)]); s = s[np.r_[True, np.diff(s) > .15]]
+    return np.c_[np.interp(s, d, p[:, 0]), np.interp(s, d, p[:, 1])], s, d
+
+
+L = gpd.read_parquet(f'{WORK}/lines.parquet'); lt = [json.loads(s) for s in L.tags]; nl = [json.loads(s) for s in L.nodes]
+geo = L.geometry.values; pts = [shapely.get_coordinates(g) for g in geo]
+FOOT = ('footway', 'path', 'cycleway', 'steps', 'pedestrian')
+yes = lambda t, k: t.get(k, 'no') != 'no'
+def num(t, k, d):
+    try: return float(t.get(k, d))
+    except ValueError: return d
+buried = lambda t: yes(t, 'tunnel') or num(t, 'layer', 0) < 0 or t.get('location') == 'underground'
+HALF = dict(motorway=7, trunk=5.5, primary=5.3, secondary=4.5, tertiary=4, residential=3.3, unclassified=3.3, service=2.2, motorway_link=3.5, trunk_link=3.5, primary_link=3.3, secondary_link=3, tertiary_link=3, busway=3.5)
+road = [i for i, t in enumerate(lt) if t.get('highway') in HALF and not buried(t)]
+flat = [i for i in road if not yes(lt[i], 'bridge')]
+crossed = [geo[i] for i in flat if lt[i]['highway'] != 'service'] + [g for g, t in zip(geo, lt) if t.get('railway') in ('rail', 'light_rail', 'subway') and not buried(t) and not yes(t, 'bridge')]
+XT = shapely.STRtree(crossed)
+KERB = shapely.STRtree(shapely.buffer(np.array([geo[i] for i in flat]), [max(HALF[lt[i]['highway']], num(lt[i], 'lanes', 0) * 1.7) + .4 for i in flat], cap_style='flat'))
+on_road = lambda x, y: len(KERB.query(shapely.Point(x, y), predicate='intersects')) > 0
+
+# --- footbridges. Height is shared out by distance: decks stay level and the stairs do the climbing.
+deck = [i for i, t in enumerate(lt) if t.get('highway') in FOOT and yes(t, 'bridge') and not buried(t) and len(pts[i]) == len(nl[i]) and geo[i].length > 1]
+at = defaultdict(list)
+for i, t in enumerate(lt):
+    if 'highway' in t and not buried(t) and len(pts[i]) == len(nl[i]):
+        for n in set(nl[i]): at[n].append(i)
+ds, stairs, todo = set(deck), set(), [n for i in deck for n in nl[i]]
+seen = set(todo)
+while todo:
+    n = todo.pop()
+    for i in at[n]:
+        if i in ds or i in stairs or yes(lt[i], 'bridge'): continue
+        ends = [m for m in (nl[i][0], nl[i][-1]) if m != n]
+        landing = lt[i]['highway'] in FOOT and geo[i].length < 9 and any(lt[j]['highway'] == 'steps' and j != i and j not in stairs for m in ends for j in at[m]) and any(j in stairs for j in at[n])
+        if lt[i]['highway'] == 'steps' and n in (nl[i][0], nl[i][-1]) or landing:
+            stairs.add(i)
+            for m in nl[i]:
+                if m not in seen: seen.add(m); todo.append(m)
+use = ds | stairs; steps = lambda i: lt[i]['highway'] == 'steps'
+raised = lambda t: t.get('indoor') == 'yes' or t.get('highway') == 'corridor' or str(t.get('level', '0')).split(';')[0] not in ('0', '')
+adj, ground, high, pos = defaultdict(list), set(), {}, {}
+for i in use:
+    p, H = pts[i], CLEAR * max(num(lt[i], 'layer', 1), 1)
+    # crossing points become extra nodes so that the deck is level over the carriageway
+    n = list(nl[i]); d = np.r_[0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))]; extra = []
+    if i in ds:
+        for k in XT.query(geo[i], predicate='intersects'):
+            for x in shapely.get_coordinates(shapely.intersection(geo[i], crossed[k])):
+                u = shapely.line_locate_point(geo[i], shapely.Point(x)); extra += [max(u - 6, 0), min(u + 6, d[-1])]
+    s = np.r_[d, extra]; ids = n + [(i, k) for k in range(len(extra))]; o = np.argsort(s, kind='stable'); s = s[o]; ids = [ids[k] for k in o]
+    for k in ids:
+        if isinstance(k, tuple): high[k] = H
+    for m, u in zip(n, d):
+        if any(abs(u - e) < .5 for e in extra): high[m] = H
+    w = 1. if steps(i) else .04
+    for a, b, l in zip(ids[:-1], ids[1:], np.diff(s)): adj[a].append((b, l * w + 1e-4)); adj[b].append((a, l * w + 1e-4))
+    pos[i] = (ids, s)
+for n in list(adj):
+    if not isinstance(n, tuple) and any(j not in use and not yes(lt[j], 'bridge') and not raised(lt[j]) and lt[j]['highway'] not in ('elevator', 'construction', 'proposed') for j in at[n]): ground.add(n)
+comp = {}
+for n in adj:
+    if n in comp: continue
+    comp[n] = n; q = [n]
+    while q:
+        for m, _ in adj[q.pop()]:
+            if m not in comp: comp[m] = n; q.append(m)
+tall = {comp[n] for n in high}
+for i in stairs:                       # stairs up to a deck that crosses no road, e.g. between buildings
+    if steps(i) and comp[nl[i][0]] not in tall:
+        for n in (nl[i][0], nl[i][-1]):
+            if any(j in ds for j in at[n]): high[n] = CLEAR
+tall = {comp[n] for n in high}
+def spread(src):
+    out, pq = {}, [(0., k, n) for k, n in enumerate(src)]; c = len(pq); heapq.heapify(pq)
+    while pq:
+        d, _, n = heapq.heappop(pq)
+        if n in out: continue
+        out[n] = d
+        for m, w in adj[n]:
+            if m not in out: c += 1; heapq.heappush(pq, (d + w, c, m))
+    return out
+ground -= set(high); dg, dh = spread([n for n in ground]), spread(list(high))
+top = {}
+for n in high: top[comp[n]] = max(top.get(comp[n], 0), high[n])
+def lift(n):
+    if comp[n] not in tall: return .25 if n in dg else CLEAR
+    if n in high: return high[n]
+    return top[comp[n]] * (dg[n] / (dg[n] + dh[n]) if n in dg else 1)
+nd = nb = 0
+for i in use:
+    ids, s = pos[i]; p = pts[i]; z = np.array([lift(n) for n in ids]); t = lt[i]
+    q, u, _ = resample(p, 6.); e = T(p[[0, -1], 0], p[[0, -1], 1]); rise = np.interp(u, s, z)
+    base = np.interp(u, [0, u[-1]], e) if rise.max() > 1 or i in ds else T(q[:, 0], q[:, 1])
+    zz = base + rise + .1; half = np.clip(num(t, 'width', 2.8 if i in ds else 2.2), 1.2, 8) / 2; covered = t.get('covered') == 'yes'
+    if steps(i) and abs(zz[-1] - zz[0]) > .4:
+        k = max(2, int(abs(zz[-1] - zz[0]) / .2)); v = np.linspace(0, u[-1], k + 1); h = np.linspace(zz[0], zz[-1], k + 1)
+        x = np.c_[np.interp(v, u, q[:, 0]), np.interp(v, u, q[:, 1])]; l, r, _ = sides(x, half)
+        for a in range(k):
+            hi = max(h[a], h[a + 1]); lo = min(h[a], h[a + 1]); e = a if h[a + 1] > h[a] else a + 1
+            quad(TREAD, (*r[a], hi), (*r[a + 1], hi), (*l[a + 1], hi), (*l[a], hi)); quad(SIDE, (*r[e], lo), (*l[e], lo), (*l[e], hi), (*r[e], hi))
+        for e in (l, r): strip(SIDE, e, h - .35, e, h + .12)
+        strip(SIDE, l, h - .35, r, h - .35); nb += 1
+    else: slab(DECK, q, zz, half, .55 if rise.max() > 1 else .3, SIDE); nd += 1
+    railing(q, zz, half - .05)
+    if covered: cover(q, zz, half - .05, foot=0)
+    if rise.max() > 2.5:
+        for v in np.unique(np.r_[np.arange(1., u[-1], 14.), max(u[-1] - 1, 1)]):
+            x, y, h, g = [np.interp(v, u, w) for w in (q[:, 0], q[:, 1], zz, base)]
+            if h - g > 2.4 and not on_road(x, y): posts.append((x, y, .3, float(T(x, y)) - .5, h - .4))
+print('footbridge decks', nd, 'stairs', nb, 'crossing something', len(tall))
+
+# --- covered walkways, outside buildings only
+B = gpd.read_parquet(f'{WORK}/buildings.parquet').reset_index(drop=True); solid = B.keep.values & ~(B.kind.values == 'roof') & (B.base.values <= 0)
+BT = shapely.STRtree(B.geometry.values[solid]); roofs = shapely.STRtree(B.geometry.values[B.keep.values & (B.kind.values == 'roof')])
+nw = 0
+for i, t in enumerate(lt):
+    if i in use or t.get('covered') != 'yes' or t.get('highway') not in ('footway', 'path', 'pedestrian') or buried(t) or yes(t, 'bridge') or raised(t): continue
+    g = geo[i]; hit = np.r_[BT.geometries[BT.query(g, predicate='intersects')], roofs.geometries[roofs.query(g, predicate='intersects')]]
+    if len(hit): g = shapely.difference(g, shapely.union_all(shapely.buffer(hit, .3)))
+    for g in shapely.get_parts(g):
+        if g.geom_type != 'LineString' or g.length < 3: continue
+        q, u, _ = resample(shapely.get_coordinates(g), 12.); cover(q, T(q[:, 0], q[:, 1]) + .05, np.clip(num(t, 'width', 2.4), 1.5, 6) / 2, 5.); nw += 1
+print('covered walkways', nw)
+
+# --- bus stops: LTA position, turned to face the nearest road
+S = gpd.read_file(f'{RAW}/lta_busstop.geojson').to_crs(CRS); big = [i for i in road if lt[i]['highway'] not in ('motorway', 'service', 'motorway_link')]
+RT = shapely.STRtree(geo[big]); xy = shapely.get_coordinates(S.geometry.values); near = RT.nearest(S.geometry.values); ns = 0
+for c, k, roof, taken in zip(xy, near, S.BUS_ROOF_NUM.astype(str), S.geometry.values):
+    g = geo[big[k]]; t = lt[big[k]]; u = shapely.line_locate_point(g, shapely.Point(c)); a, b = [shapely.get_coordinates(shapely.line_interpolate_point(g, v))[0] for v in (max(u - 4, 0), min(u + 4, g.length))]
+    o = shapely.get_coordinates(shapely.line_interpolate_point(g, u))[0]; d = (b - a) / max(np.hypot(*(b - a)), .01); n = np.array([-d[1], d[0]]); off = (c - o) @ n
+    if abs(off) > 30 or np.hypot(*(b - a)) < .5: continue
+    sg = 1 if off >= 0 else -1; n = n * sg                     # n points from the road to the stop
+    edge = max(HALF[t['highway']], num(t, 'lanes', 0) * 1.7)
+    c = c + n * max(edge + 1.9 - abs(off), 0); z = float(T(*c)) + .05
+    kerb = c - n * 1.35; pole = kerb + d * 5.6
+    posts.append((*pole, .05, z - .3, z + 3.)); box(SIGN, pole + d * .3, d, .3, .03, z + 2.3, z + 3.)
+    if roof in ('0', 'NIL', 'None', 'nan', '') or len(roofs.query(shapely.Point(c).buffer(2), predicate='intersects')): continue
+    ns += 1; slab(PANEL, np.array([c - d * 5, c + d * 5]), np.array([z + .12] * 2), 1.5, .3)
+    slab(CANOPY, np.array([c - d * 5.2, c + d * 5.2]), np.array([z + 2.85] * 2), 1.75, .22, SIGN)
+    for v in (-4.6, -1.5, 1.5, 4.6): posts.append((*(c + d * v + n * 1.1), .08, z, z + 2.7))
+    for v in (-2.9, .1): box(STEEL, c + d * v + n * .65, d, 1.2, .2, z + .5, z + .58); [posts.append((*(c + d * (v + w) + n * .65), .05, z, z + .5)) for w in (-.9, .9)]
+    box(ADVERT, c + d * 3.6 + n * .1, n, .75, .09, z + .3, z + 2.3)
+    box(PANEL, c + d * -1.5 + n * 1.12, d, 3., .03, z + .9, z + 2.1)
+print('bus stops', len(S), 'with shelter', ns)
+
+# --- unlabelled small buildings on residential land are houses, which carry pitched roofs
+A = gpd.read_parquet(f'{WORK}/areas.parquet'); R = A.geometry.values[[json.loads(s).get('landuse') == 'residential' for s in A.tags]]
+ar = shapely.area(B.geometry.values); small = np.nonzero((B.kind.values == 'other') & (ar > 45) & (ar < 420) & (B.h.values < 13) & (B.h.values > 4))[0]
+house = B.kind.values == 'landed'; house[small[np.unique(shapely.STRtree(R).query(shapely.centroid(B.geometry.values[small]), predicate='within')[0])]] = True
+print('houses', int(house.sum()))
+D = np.round(np.array(tris, 'f8'), 3); print('triangles', len(D), 'posts', len(posts))
+pickle.dump(dict(tris=D, mat=np.array(tm), posts=np.array(posts, 'f8'), house=house), open(f'{WORK}/street.pkl', 'wb'))

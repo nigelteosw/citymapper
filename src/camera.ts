@@ -1,0 +1,79 @@
+import { flight } from './flight.ts';
+import { clamp, cross, type Mat4, mul, norm, perspective, planes, type Vec3, viewRotation } from './math.ts';
+
+export interface Pose { x: number; y: number; dist: number; yaw: number; pitch: number }
+export const FOV = 42 * Math.PI / 180;
+const MIN = 40, MAX = 70000;
+
+/** Orbit camera about a ground point. `goal` is where input puts it; `cur` eases toward it. */
+export class Camera {
+  cur: Pose; goal: Pose;
+  w = 1; h = 1;
+  eye: Vec3 = [0, 0, 0]; right: Vec3 = [1, 0, 0]; up: Vec3 = [0, 0, 1]; fwd: Vec3 = [0, 1, 0];
+  vp: Mat4 = new Float64Array(16); planes: number[][] = [];
+  /** At street level: x, y is where you stand and pitch may look up. */
+  walk = false;
+  private z = 0; private trip: { at: (t: number) => Pose; seconds: number; t: number; done?: () => void } | null = null;
+  private ground: (x: number, y: number) => number;
+
+  constructor(p: Pose, ground: (x: number, y: number) => number) { this.cur = { ...p }; this.goal = { ...p }; this.ground = ground; this.update(0); }
+
+  /** Advance easing; true while still moving. */
+  update(dt: number): boolean {
+    const g = this.goal, c = this.cur, k = 1 - Math.exp(-dt * 14), trip = this.trip;
+    if (trip) {
+      trip.t = Math.min(1, trip.t + dt / trip.seconds); Object.assign(g, trip.at(trip.t)); Object.assign(c, g);
+      if (trip.t === 1) { this.trip = null; trip.done?.(); }
+    }
+    g.dist = clamp(g.dist, MIN, MAX); g.pitch = clamp(g.pitch, this.walk ? -1.3 : .06, this.walk ? 1.2 : Math.PI / 2 - .001);
+    g.x = clamp(g.x, 1000, 59000); g.y = clamp(g.y, 15000, 55000);
+    const far = Math.hypot(g.x - c.x, g.y - c.y) / c.dist + Math.abs(Math.log(g.dist / c.dist)) + Math.abs(g.yaw - c.yaw) + Math.abs(g.pitch - c.pitch);
+    const moving = far > 2e-4 || !!trip;
+    if (moving) {
+      c.x += (g.x - c.x) * k; c.y += (g.y - c.y) * k; c.yaw += (g.yaw - c.yaw) * k; c.pitch += (g.pitch - c.pitch) * k;
+      c.dist *= Math.exp(Math.log(g.dist / c.dist) * k);
+    } else Object.assign(c, g);
+    const cp = Math.cos(c.pitch), sp = Math.sin(c.pitch), s = Math.sin(c.yaw), co = Math.cos(c.yaw);
+    this.fwd = [s * cp, co * cp, -sp]; this.right = [co, -s, 0]; this.up = cross(this.right, this.fwd);
+    this.z = this.ground(c.x, c.y);
+    const e: Vec3 = [c.x - this.fwd[0] * c.dist, c.y - this.fwd[1] * c.dist, this.z - this.fwd[2] * c.dist];
+    if (this.walk) { e[0] = c.x; e[1] = c.y; e[2] = this.z + 1.7; } else e[2] = Math.max(e[2], this.ground(e[0], e[1]) + 3);
+    this.eye = e;
+    this.vp = mul(perspective(FOV, this.w / this.h, this.walk ? .15 : clamp(c.dist * .02, .5, 60)), viewRotation(this.right, this.up, this.fwd));
+    this.planes = planes(this.vp);
+    return moving;
+  }
+  /** Unit ray through a pixel. */
+  ray(px: number, py: number, p: Vec3[] = [this.right, this.up, this.fwd]): Vec3 {
+    const t = Math.tan(FOV / 2), x = (px / this.w * 2 - 1) * t * this.w / this.h, y = (1 - py / this.h * 2) * t;
+    return norm([0, 1, 2].map((i) => p[0]![i]! * x + p[1]![i]! * y + p[2]![i]!) as Vec3);
+  }
+  /** Where that ray meets the horizontal plane through the orbit point. */
+  hit(px: number, py: number): [number, number] | null {
+    const r = this.ray(px, py); if (r[2] > -.02) return null;
+    const t = (this.z - this.eye[2]) / r[2];
+    return t > this.cur.dist * 12 ? null : [this.eye[0] + r[0] * t, this.eye[1] + r[1] * t];
+  }
+  /** World point to CSS pixels, with distance; null if behind the eye. */
+  project(x: number, y: number, z: number): [number, number, number] | null {
+    const d = [x - this.eye[0], y - this.eye[1], z - this.eye[2]], m = this.vp;
+    const w = m[3]! * d[0]! + m[7]! * d[1]! + m[11]! * d[2]!; if (w <= 1) return null;
+    const X = m[0]! * d[0]! + m[4]! * d[1]! + m[8]! * d[2]!, Y = m[1]! * d[0]! + m[5]! * d[1]! + m[9]! * d[2]!;
+    return [(X / w * .5 + .5) * this.w, (.5 - Y / w * .5) * this.h, w];
+  }
+  zoom(f: number, px: number, py: number) {
+    const at = this.hit(px, py), g = this.goal, d = clamp(g.dist * f, MIN, MAX), k = 1 - d / g.dist;
+    if (at) { g.x += (at[0] - g.x) * k; g.y += (at[1] - g.y) * k; }
+    g.dist = d;
+  }
+  /** Travel to a pose along a smooth arc; jumps if the user prefers reduced motion. */
+  travel(p: Partial<Pose>, done?: () => void) {
+    const to = { ...this.cur, ...p }; to.x = clamp(to.x, 1000, 59000); to.y = clamp(to.y, 15000, 55000); to.dist = clamp(to.dist, MIN, MAX);
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { Object.assign(this.goal, to); Object.assign(this.cur, to); done?.(); return; }
+    this.trip = { ...flight(this.cur, to), t: 0, done };
+  }
+  /** Any direct input takes over from a trip. */
+  interrupt() { if (this.trip) { this.trip = null; Object.assign(this.goal, this.cur); } }
+  fly(p: Partial<Pose>) {
+    this.interrupt(); Object.assign(this.goal, p); this.cur.yaw = this.goal.yaw + Math.atan2(Math.sin(this.cur.yaw - this.goal.yaw), Math.cos(this.cur.yaw - this.goal.yaw)); }
+}

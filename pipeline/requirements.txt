@@ -1,0 +1,14 @@
+numpy
+shapely
+pyproj
+rasterio
+osmium
+pandas
+geopandas
+pyogrio
+scipy
+mapbox_earcut
+pyarrow
+scikit-learn
+duckdb
+pillow

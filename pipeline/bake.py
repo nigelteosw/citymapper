@@ -1,0 +1,310 @@
+"""Mesh everything into 1 km tiles of clustered, quantised primitives. See src/format.ts for the layout."""
+import colorsys
+import gzip
+import json
+import math
+import pickle
+import re
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+import geopandas as gpd
+import mapbox_earcut as earcut
+import landmarks
+import numpy as np
+import shapely
+import warnings
+from common import *
+
+warnings.filterwarnings('ignore', 'invalid value encountered in oriented_envelope')
+KIND = ['residential', 'hdb', 'landed', 'commercial', 'industrial', 'civic', 'religious', 'transport', 'carpark', 'roof', 'tank', 'construction', 'other', 'infra']
+CSS = dict(white=0xf2f0ea, grey=0x9a9a98, gray=0x9a9a98, black=0x2c2c2e, red=0xa8453a, brown=0x7d5a44, blue=0x5d7fa8, green=0x6f8f6a, yellow=0xd9c06a, orange=0xc9824a,
+           beige=0xd9cdb4, silver=0xb9bcc0, lightgrey=0xc6c6c4, lightgray=0xc6c6c4, darkgrey=0x66686a, darkgray=0x66686a, tan=0xc9b48f, cream=0xeee5cd, maroon=0x6e2f2c, pink=0xd9a9a4, gold=0xc6a24f, purple=0x7f6a94)
+Q, ZQ, Z0 = 32.0, 100.0, 60.0       # xy: 1/32 m from tile corner - 512 m; z: 1 cm from -60 m
+CL = 64
+WALL, ROOF, GROUND, TREE = 0, 1, 2, 3
+LAYER_LOD = {15: 2, 16: 4, 17: 6.5, 18: 10, 19: 12, 12: 5, 20: 5}
+
+
+def colour(v):
+    c = parse_colour(v)
+    if c is None: return None
+    h, s, v = colorsys.rgb_to_hsv(*[(c >> k & 255) / 255 for k in (16, 8, 0)])
+    r = colorsys.hsv_to_rgb(h, min(s, .3 + s * .3), max(min(v, .93) - max(s - .5, 0) * .85, .08))   # tags are often pure screen colours; mute to paint
+    return sum(int(round(x * 255)) << k for x, k in zip(r, (16, 8, 0)))
+
+
+def parse_colour(v):
+    if not v: return None
+    v = v.strip().lower().replace(' ', '').replace('_', '')
+    if re.fullmatch(r'#[0-9a-f]{6}', v): return int(v[1:], 16)
+    if re.fullmatch(r'#[0-9a-f]{3}', v): return int(''.join(c * 2 for c in v[1:]), 16)
+    return CSS.get(v)
+
+
+def tri2d(poly):
+    rings = [shapely.get_coordinates(r)[:-1] for r in (poly.exterior, *poly.interiors)]
+    v = np.concatenate(rings)
+    f = earcut.triangulate_float64(v, np.cumsum([len(r) for r in rings]).astype('u4')).reshape(-1, 3)
+    p = v[f]
+    u, w = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]; a = u[:, 0] * w[:, 1] - u[:, 1] * w[:, 0]
+    f = f[abs(a) > 1e-3]; a = a[abs(a) > 1e-3]
+    f[a < 0] = f[a < 0][:, ::-1]
+    return v, f
+
+
+def rings(poly):
+    poly = shapely.geometry.polygon.orient(poly)
+    return [shapely.get_coordinates(r) for r in (poly.exterior, *poly.interiors)]
+
+
+def roof(poly, shape, z, rh, direction):
+    """Triangles (n,3,3) for a roof starting at eaves z and rising rh. Falls back to flat."""
+    v, f = tri2d(poly)
+    flat = np.dstack([v[f], np.full(f.shape, z)])
+    if shape == 'flat' or rh < .3 or poly.interiors: return flat
+    e = rings(poly)[0][:-1]; n = len(e); c = np.array(poly.centroid.coords[0])
+    if not poly.contains(poly.centroid): return flat
+    zc = lambda p, h: np.r_[p, h]
+    if shape in ('pyramidal', 'cone', 'conical'):
+        return np.array([[zc(e[i], z), zc(e[(i + 1) % n], z), zc(c, z + rh)] for i in range(n)])
+    if shape in ('dome', 'onion', 'round') and (shape != 'round' or n > 8):
+        out, K = [], 5
+        r = [(math.cos(k / K * math.pi / 2), math.sin(k / K * math.pi / 2)) for k in range(K + 1)]
+        for (r0, h0), (r1, h1) in zip(r[:-1], r[1:]):
+            for i in range(n):
+                a, b = e[i] - c, e[(i + 1) % n] - c
+                A, B, C, D = zc(c + a * r0, z + rh * h0), zc(c + b * r0, z + rh * h0), zc(c + b * r1, z + rh * h1), zc(c + a * r1, z + rh * h1)
+                out.append([A, B, C])
+                if r1 > 1e-6: out.append([A, C, D])
+        return np.array(out)
+    if shape in ('skillion', 'lean_to'):
+        if direction is not None:
+            dv = np.array([math.sin(math.radians(direction)), math.cos(math.radians(direction))])
+        else: q = rings(shapely.minimum_rotated_rectangle(poly))[0]; dv = min((q[1] - q[0], q[2] - q[1]), key=lambda w: np.hypot(*w)); dv = dv / max(np.hypot(*dv), .1)
+        s = e @ dv; k = lambda p: z + rh * (s.max() - p @ dv) / max(np.ptp(s), .1)
+        t = np.array([[zc(v[i], k(v[i])) for i in tri] for tri in f])
+        hi = [[zc(e[i], z), zc(e[(i + 1) % n], z), zc(e[(i + 1) % n], k(e[(i + 1) % n]))] for i in range(n)]
+        hi += [[zc(e[i], z), zc(e[(i + 1) % n], k(e[(i + 1) % n])), zc(e[i], k(e[i]))] for i in range(n)]
+        return np.concatenate([t, np.array(hi)])
+    # rectangle-based shapes
+    box = shapely.minimum_rotated_rectangle(poly)
+    if box.geom_type != 'Polygon' or poly.area / max(box.area, 1) < .82: return flat
+    q = rings(box)[0][:4]
+    if np.hypot(*(q[1] - q[0])) < np.hypot(*(q[2] - q[1])): q = np.roll(q, -1, axis=0)
+    a, b, c_, d = q                                    # a-b long side, d-c_ opposite
+    if shape == 'house':                               # terraces ridge along the street, detached houses are hipped
+        lng, sh = np.hypot(*(b - a)), np.hypot(*(d - a))
+        if lng > 1.7 * sh: a, b, c_, d = q = np.roll(q, -1, axis=0); shape = 'gabled'
+        else: shape = 'hipped'
+    if shape in ('gabled', 'hipped', 'half-hipped', 'gambrel', 'mansard', 'round', 'saltbox'):
+        m0, m1 = (a + d) / 2, (b + c_) / 2
+        ins = np.hypot(*(d - a)) / 2 / max(np.hypot(*(b - a)), .1) if 'hip' in shape or shape == 'mansard' else 0
+        ins = min(ins, .49); r0, r1 = m0 + (m1 - m0) * ins, m1 - (m1 - m0) * ins
+        P = [zc(p, z) for p in q]; R0, R1 = zc(r0, z + rh), zc(r1, z + rh)
+        return np.array([[P[0], P[1], R1], [P[0], R1, R0], [P[2], P[3], R0], [P[2], R0, R1], [P[3], P[0], R0], [P[1], P[2], R1]])
+    return flat
+
+
+class Tile:
+    def __init__(s, i, j):
+        s.i, s.j, s.x, s.y = i, j, X0 + i * TILE, Y0 + j * TILE
+        s.data = {k: [] for k in range(4)}; s.count = Counter(); s.cl = []
+
+    def qxy(s, p): return np.clip(np.round((p - [s.x - 512, s.y - 512]) * Q), 0, 65535).astype('u4')
+    def qz(s, z): return np.clip(np.round((np.asarray(z) + Z0) * ZQ), 0, 65535).astype('u4')
+
+    def add(s, kind, rec, lo, hi, lod):
+        for a in range(0, len(rec), CL):
+            r = slice(a, a + CL)
+            s.cl.append((kind, s.count[kind] + a, len(rec[r]), lo[r].min(0), hi[r].max(0), float(lod[r].max())))
+        s.data[kind].append(rec); s.count[kind] += len(rec)
+
+    def walls(s, w, z0, z1, bid, lod):
+        a, b = s.qxy(w[:, :2]), s.qxy(w[:, 2:])
+        k = (a != b).any(1); w, z0, z1, bid, lod, a, b = w[k], z0[k], z1[k], bid[k], lod[k], a[k], b[k]
+        rec = np.c_[a[:, 0] | a[:, 1] << 16, b[:, 0] | b[:, 1] << 16, s.qz(z0) | s.qz(z1) << 16, bid].astype('u4')
+        s.add(WALL, rec, np.c_[np.minimum(w[:, :2], w[:, 2:]), z0], np.c_[np.maximum(w[:, :2], w[:, 2:]), z1], lod)
+
+    def tris(s, kind, t, mat, bid, lod):
+        q = s.qxy(t[:, :, :2].reshape(-1, 2)).reshape(-1, 3, 2); z = s.qz(t[:, :, 2])
+        f = np.dstack([q, z]); k = (f[:, 1] != f[:, 0]).any(1) & (f[:, 2] != f[:, 0]).any(1) & (f[:, 2] != f[:, 1]).any(1)   # vertical faces share x, y
+        t, q, z, mat, bid, lod = t[k], q[k], z[k], mat[k], bid[k], lod[k]
+        rec = np.c_[q[:, :, 0] | q[:, :, 1] << 16, z[:, 0] | z[:, 1] << 16, z[:, 2] | mat.astype('u4') << 16, bid].astype('u4')
+        s.add(kind, rec, t.min(1), t.max(1), lod)
+
+
+def morton(x, y):
+    x, y = np.asarray(x).astype(int), np.asarray(y).astype(int); m = np.zeros(len(x), int)
+    for b in range(10): m |= ((x >> b & 1) << 2 * b) | ((y >> b & 1) << (2 * b + 1))
+    return m
+
+
+def drape(tile, geoms, mat, coarse):
+    """Cut polygons along the terrain triangles so they lie exactly on the ground."""
+    step = 250. if coarse else CELL
+    n = int(TILE / step); o = np.arange(n) * step
+    cx, cy = [a.ravel() for a in np.meshgrid(tile.x + o, tile.y + o)]
+    p = lambda u, v: np.c_[cx + u * step, cy + v * step]
+    tri = np.concatenate([np.stack([p(0, 0), p(1, 0), p(1, 1)], 1), np.stack([p(0, 0), p(1, 1), p(0, 1)], 1)])
+    T3 = shapely.polygons(np.concatenate([tri, tri[:, :1]], 1))
+    g = np.array([x for x in shapely.get_parts(geoms) if x.geom_type == 'Polygon'], dtype=object)
+    if not len(g): return
+    shapely.prepare(g)
+    gi, ti = shapely.STRtree(T3).query(g, predicate='intersects')
+    full = shapely.contains(g[gi], T3[ti])
+    out = [tri[ti[full]]]
+    for h in shapely.get_parts(shapely.intersection(g[gi[~full]], T3[ti[~full]])):
+        if h.geom_type == 'Polygon' and h.area > .02:
+            v, f = tri2d(h); out.append(v[f])
+    t = np.concatenate(out)
+    if not len(t): return
+    z = TERR(t[:, :, 0], t[:, :, 1])
+    t = np.dstack([t, z]); c = t.mean(1)
+    t = t[np.argsort(morton((c[:, 0] - tile.x) / 62.5 + 8, (c[:, 1] - tile.y) / 62.5 + 8), kind='stable')]
+    m = np.full(len(t), mat); tile.tris(GROUND, t, m, np.zeros(len(t), 'u4'), np.full(len(t), LAYER_LOD.get(mat, 1000.)))
+
+
+def pack(d, w):
+    """u32 records -> u16 columns, delta coded, low bytes then high bytes. Undone in src/decode.ts."""
+    c = np.ascontiguousarray(d.reshape(-1, w)).view('<u2').reshape(-1, w * 2).T
+    c = np.diff(c, axis=1, prepend=np.zeros((w * 2, 1), 'u2')).astype('<u2').ravel()
+    return (c & 255).astype('u1').tobytes() + (c >> 8).astype('u1').tobytes()
+
+
+def ll(g):
+    c = g.centroid; lon, lat = to_wgs.transform(c.x, c.y); return round(lat, 5), round(lon, 5)
+
+
+def init():
+    global TERR, B, BT, G, PT, DT, DM, PI, TR, TM
+    TERR = Terrain(); landmarks.load()
+    B = gpd.read_parquet(f'{WORK}/buildings.parquet').reset_index(drop=True)
+    G = pickle.load(open(f'{WORK}/ground.pkl', 'rb'))
+    c = shapely.get_coordinates(shapely.centroid(B.geometry.values)); BT = np.floor((c - [X0, Y0]) / TILE).astype(int)
+    PT = {k: shapely.STRtree(v) for k, v in G['polys'].items() if len(v)}
+    global HOUSE, PARENTS; PARENTS = set(B.parent[B.keep].tolist()); SX = pickle.load(open(f'{WORK}/street.pkl', 'rb')); HOUSE = SX['house']
+    DM = np.r_[[d[0] for d in G['decks']], SX['mat']]; D = np.concatenate([np.array([d[1] for d in G['decks']]), SX['tris']]); G['D'] = D
+    DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
+    PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
+    shapely.prepare(G['SG'])
+
+
+def bake(ij):
+    i, j = ij; s = Tile(i, j); box = shapely.box(s.x, s.y, s.x + TILE, s.y + TILE)
+    sg = G['SG'].intersects(box); M = G['M']
+    for name, mat in M.items():
+        if name not in PT: continue
+        idx = PT[name].query(box, predicate='intersects')
+        if not len(idx): continue
+        if not sg and name != 'abroad': continue
+        clip = shapely.box(s.x, s.y, s.x + TILE, s.y + TILE)
+        u = shapely.union_all(shapely.intersection(shapely.make_valid(G['polys'][name][idx]), clip), grid_size=.03)
+        if mat > 2 and name not in ('water', 'pave'): u = shapely.intersection(u, G['SG'])
+        if mat > 2: u = shapely.simplify(u, .2)
+        drape(s, u, mat, not sg)
+    bl, meta = [], []
+    rows = np.nonzero((BT[:, 0] == i) & (BT[:, 1] == j) & B.keep.values)[0]
+    cen = shapely.get_coordinates(shapely.centroid(B.geometry.values[rows])) if len(rows) else np.zeros((0, 2))
+    rows = rows[np.argsort(morton((cen[:, 0] - s.x) / 16, (cen[:, 1] - s.y) / 16))] if len(rows) else rows
+    W, WZ0, WZ1, WB, WL, RT, RB, RL = [[] for _ in range(8)]
+    bl.append((0x8f8d88 | KIND.index('infra') << 24, 0x8f8d88 | 4 << 24, 0, 0)); meta.append(0)
+    for r in rows:
+        b = B.iloc[r]; t = json.loads(b.t)
+        if b.osm in landmarks.OWNED:
+            gz = float(TERR(b.geometry.centroid.x, b.geometry.centroid.y))
+            for rgb, tr in landmarks.build(b.osm, b.geometry, b.h, gz):
+                RT.append(tr); RB += [len(bl)] * len(tr); RL += [30.] * len(tr)
+                bl.append((rgb | KIND.index('other') << 24 | 3 << 30, rgb | int(b.s) << 24 | 1 << 30, int(round(b.h * 10)) | 1 << 16, int(b.year) | int(round(gz * 10 + 600)) << 16))
+                meta.append([t.get('name:en') or t.get('name') or 'Supertree', t.get('addr:street', ''), '', b.osm, *ll(b.geometry)])
+            continue
+        geom = shapely.simplify(b.geometry, .12)
+        parts = [p for p in shapely.get_parts(geom) if p.geom_type == 'Polygon' and p.area > 2]
+        if not parts: continue
+        ref = B.geometry.iloc[b.parent] if b.parent >= 0 else b.geometry
+        v = shapely.get_coordinates(ref); gz = TERR(v[:, 0], v[:, 1]); g0, gmin = float(np.median(gz)), float(gz.min())
+        top = g0 + b.h; bot = g0 + b.base if b.base > 0 else gmin - .5
+        if b.kind == 'roof' and b.base <= 0: bot = top - .5      # open-sided canopy
+        shape = t.get('roof:shape', 'flat'); pitched = 'roof:shape' not in t and HOUSE[r] and b.base <= 0
+        if pitched: shape = 'house'
+        try: rh = float(re.sub('[^0-9.]', '', t.get('roof:height', '')) or t.get('roof:levels') and 3 * float(t['roof:levels']) or 0)
+        except ValueError: rh = 0
+        try: rd = float(t.get('roof:direction', ''))
+        except ValueError: rd = None
+        wid = math.sqrt(sum(p.area for p in parts))
+        if shape != 'flat' and rh == 0: rh = min(wid * .28 if shape not in ('dome', 'onion') else wid * .5, b.h * .45)
+        rh = min(rh, b.h - b.base) if shape != 'flat' else 0
+        bid = len(bl); any_flat = True
+        for p in parts:
+            tr = roof(p, shape, top - rh, rh, rd)
+            fl = np.ptp(tr[:, :, 2]) < 1e-6
+            # flat roofs sit behind a parapet, and tall blocks carry a plant room
+            up = 0 if not fl or b.kind in ('roof', 'tank', 'construction') or p.area < 160 or b.h - b.base < 9 or 'man_made' in t or t.get('building') == 'stadium' else 1.
+            if fl: tr[:, :, 2] = top - up
+            if up:
+                for q in rings(shapely.simplify(p, .4)):
+                    q = q[::-1]; n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]]); WZ0 += [top - up] * n; WZ1 += [top] * n; WB += [0] * n; WL += [1.] * n
+                if b.base <= 0 and b.h > 18 and p.area > 260 and 'building:part' not in t and r not in PARENTS and b.src != 'part':
+                    q = rings(shapely.minimum_rotated_rectangle(p))[0]; c = np.array(p.representative_point().coords[0]); u, v = q[1] - q[0], q[2] - q[1]
+                    c = np.array(p.centroid.coords[0]) if p.contains(p.centroid) else c
+                    u, v = [w / np.hypot(*w) * min(np.hypot(*w) * .32, 14 if np.hypot(*w) > 20 else 7) / 2 for w in (u, v)]
+                    k = np.array([c - u - v, c + u - v, c + u + v, c - u + v]); g = shapely.Polygon(k)
+                    if p.buffer(-1.5).contains(g):
+                        k = rings(g)[0]; n = 4; W.append(np.c_[k[:-1], k[1:]]); WZ0 += [top - up] * n; WZ1 += [top + 2.6] * n; WB += [bid] * n; WL += [3.] * n
+                        vv, ff = tri2d(g); RT.append(np.dstack([vv[ff], np.full(ff.shape, top + 2.6)])); RB += [bid] * len(ff); RL += [6.] * len(ff)
+            RT.append(tr); RB += [bid] * len(tr); RL += [wid] * len(tr)
+            for q in rings(p):
+                n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]])
+                WZ0 += [bot] * n; WZ1 += [top if fl else top - rh] * n; WB += [bid] * n; WL += [b.h - b.base] * n
+        wc, rc = colour(t.get('building:colour')), colour(t.get('roof:colour'))
+        flag = 1 << 30 if wc is not None else 0
+        if t.get('building:material') in ('grass', 'metal', 'steel') and b.kind == 'other' or t.get('building') == 'stadium' or 'man_made' in t or 'artwork_type' in t or (b.h - b.base) < 2.2 or b.geometry.area < 9: flag |= 1 << 31   # no windows
+        bl.append(((wc or 0) | KIND.index(b.kind) << 24 | flag, (rc or 0) | int(b.s) << 24 | (1 << 30 if rc is not None else 0),
+                   int(round(b.h * 10)) | int(b.nlev) << 16, int(b.year) | int(np.clip(round((g0 + b.base) * 10 + 600), 0, 65535)) << 16))
+        pt = json.loads(B.t.iloc[b.parent]) if b.parent >= 0 else {}
+        nm = t.get('name:en') or t.get('name') or pt.get('name:en') or pt.get('name') or ''
+        no = b.blk or t.get('addr:housenumber') or pt.get('addr:housenumber') or ''
+        st = b.street or t.get('addr:street') or pt.get('addr:street') or ''
+        pc = b.postal or t.get('addr:postcode') or pt.get('addr:postcode') or ''
+        meta.append([nm, f'{no} {st}'.strip(), pc if pc not in ('nan', 'None') else '', b.osm or '', *ll(b.geometry)])
+    if W: s.walls(np.concatenate(W), np.array(WZ0), np.array(WZ1), np.array(WB), np.array(WL))
+    if RT:
+        s.tris(ROOF, np.concatenate(RT), np.zeros(len(RB), int), np.array(RB), np.array(RL))
+    k = np.nonzero((DT[:, 0] == i) & (DT[:, 1] == j))[0]
+    if len(k):
+        lod = np.array([{32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7}[m] for m in DM[k]], float)
+        s.tris(ROOF, G['D'][k], DM[k], np.zeros(len(k), 'u4'), lod)
+    pk = np.floor((PI[:, :2] - [X0, Y0]) / TILE).astype(int); k = PI[(pk[:, 0] == i) & (pk[:, 1] == j)]
+    if len(k):
+        w = []
+        for x, y, h, z0, z1 in k:
+            c = np.array([[-h, -h], [h, -h], [h, h], [-h, h], [-h, -h]]) + [x, y]; w.append(np.c_[c[:-1], c[1:]])
+        n = len(k); s.walls(np.concatenate(w), np.repeat(k[:, 3], 4), np.repeat(k[:, 4], 4), np.zeros(4 * n, 'u4'), np.repeat(np.where(k[:, 2] < .2, k[:, 2] * 7, 4.), 4))
+    k = TR[(TM[:, 0] == i) & (TM[:, 1] == j)]
+    if len(k):
+        k = k[np.argsort(morton((k[:, 0] - s.x) / 8, (k[:, 1] - s.y) / 8))]; z = TERR(k[:, 0], k[:, 1]); r = k[:, 2]
+        q = s.qxy(k[:, :2]); rec = np.c_[q[:, 0] | q[:, 1] << 16, s.qz(z) | np.round(r * 16).astype('u4') << 16].astype('u4')
+        s.add(TREE, rec, np.c_[k[:, :2] - r[:, None], z], np.c_[k[:, :2] + r[:, None], z + 2.6 * r], r)
+    if not s.cl: return None
+    cl = np.zeros(len(s.cl), dtype=[('first', 'u4'), ('cnt', 'u4'), ('lod', 'f4'), ('bbase', 'u4'), ('lo', 'f4', 3), ('ox', 'f4'), ('hi', 'f4', 3), ('oy', 'f4')])
+    for n, (kd, first, cnt, lo, hi, lod) in enumerate(s.cl): cl[n] = (first, cnt | kd << 16, lod, 0, lo, s.x, hi, s.y)
+    bl = np.array(bl, 'u4')
+    dat = [np.concatenate(s.data[k]).astype('u4') if s.data[k] else np.zeros(0, 'u4') for k in range(4)]
+    head = np.array([0x31474753, len(bl), s.count[0], s.count[1], s.count[2], s.count[3], len(cl), 0], 'u4')
+    raw = b''.join([head.tobytes(), pack(bl, 4), *[pack(d, w) for d, w in zip(dat, (4, 6, 6, 2))], pack(cl.view('u4'), 12)])
+    name_ = f'{i}_{j}'
+    open(f'{OUT}/{name_}.bin', 'wb').write(gzip.compress(raw, 9, mtime=0))
+    if len(meta) > 1: open(f'{OUT}/{name_}.meta', 'wb').write(gzip.compress(json.dumps(meta, separators=(',', ':'), ensure_ascii=False).encode(), 9, mtime=0))
+    mx = max(c[4][2] for c in s.cl)
+    return dict(id=name_, n=[len(bl), *[s.count[k] for k in range(4)], len(cl)], sg=bool(sg), top=round(float(mx), 1), bytes=len(raw))
+
+
+if __name__ == '__main__':
+    import os, sys, glob
+    todo = [(i, j) for i in range(NX) for j in range(NY)]
+    if len(sys.argv) > 1: todo = [tuple(map(int, a.split('_'))) for a in sys.argv[1:]]
+    else:
+        for f in glob.glob(f'{OUT}/*_*.*'): os.remove(f)
+    with ProcessPoolExecutor(min(14, os.cpu_count()), initializer=init) as ex: res = [r for r in ex.map(bake, todo) if r]
+    tot = np.array([r['n'] for r in res]).sum(0); gz = sum(os.path.getsize(f) for f in glob.glob(f'{OUT}/*.bin'))
+    print(len(res), 'tiles; buildings, walls, roof tris, ground tris, trees, clusters =', tot.tolist(), f"| {sum(r['bytes'] for r in res)/1e6:.0f} MB raw, {gz/1e6:.0f} MB gz")
+    if len(sys.argv) == 1: json.dump(dict(tile=TILE, x0=X0, y0=Y0, tiles=res), open(f'{WORK}/tiles.json', 'w'))

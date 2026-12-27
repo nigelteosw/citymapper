@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Singapore 3D</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path fill='%23c8501e' d='M2 15V7h4v8zM7 15V2h4v13zM12 15V5h3v10z'/></svg>">
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<canvas id="gl" tabindex="0" aria-label="3D map of Singapore. Drag to move, right-drag to turn, scroll to zoom."></canvas>
+<canvas id="labels" aria-hidden="true"></canvas>
+
+<div class="search">
+  <input id="q" type="search" placeholder="Search or pick a place" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="results" aria-label="Search">
+  <ul id="results" role="listbox" hidden></ul>
+  <section id="card" class="panel" hidden aria-live="polite"></section>
+</div>
+
+<nav class="nav panel" aria-label="Map controls">
+  <button id="zin" title="Zoom in" aria-label="Zoom in">+</button>
+  <button id="zout" title="Zoom out" aria-label="Zoom out">−</button>
+  <button id="north" title="Drag to turn and tilt, click to face north" aria-label="Face north. Drag to turn and tilt."><svg viewBox="0 0 24 24" width="30" height="30"><path d="M12 2l5 10H7z" fill="#c8501e"/><path d="M12 22l5-10H7z" fill="#9aa3a8"/></svg></button>
+  <button id="tilt" title="Look straight down">2D</button>
+  <button id="locate" title="Go to my location" aria-label="Go to my location"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+  <button id="home" title="Whole island" aria-label="Show the whole island"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  <button id="walk" aria-pressed="false">Walk</button>
+</nav>
+<canvas id="mini" aria-label="Overview map. Click to go somewhere."></canvas>
+<div id="hint" class="panel" role="status" hidden></div>
+
+<div class="tools panel">
+  <label class="time"><span id="clock">10:00</span><input id="hour" type="range" min="0" max="24" step="0.1" aria-label="Time of day"></label>
+  <select id="mode" aria-label="Colour buildings by">
+    <option value="0">Natural colours</option><option value="1">Building height</option><option value="2">Year completed</option><option value="3">Height source</option>
+  </select>
+  <button id="about">Data</button>
+</div>
+<div id="legend" class="panel" hidden></div>
+<div id="stats"></div>
+<dialog id="info"></dialog>
+<div id="fail" hidden></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,189 @@
+import { Camera, type Pose } from './camera.ts';
+import { fetchGz, fetchGzJson, HEIGHT_SOURCES, KINDS, type Manifest } from './format.ts';
+import { bindControls } from './controls.ts';
+import { type Entry, Labels } from './labels.ts';
+import { cityUrl, Loader } from './loader.ts';
+import { sunDirection } from './math.ts';
+import { NONE, Renderer } from './renderer.ts';
+import { Terrain } from './terrain.ts';
+import { bindSearch, esc } from './search.ts';
+import { Minimap } from './minimap.ts';
+import { toSvy21 } from './svy21.ts';
+import { Walker } from './walk.ts';
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const HOME: Pose = { x: 30150, y: 29550, dist: 2700, yaw: -.75, pitch: .5 };
+const ISLAND: Pose = { x: 28500, y: 35500, dist: 47000, yaw: 0, pitch: 1.05 };
+/** Offered before anything is typed: name, detail, and a view that shows it well. */
+const TOUR: [string, string, Pose][] = [
+  ['Marina Bay', 'Skyline and waterfront', HOME],
+  ['Gardens by the Bay', 'Supertrees and conservatories', { x: 31420, y: 29390, dist: 520, yaw: -.5, pitch: .4 }],
+  ['Chinatown', 'Shophouses', { x: 29150, y: 29700, dist: 800, yaw: .4, pitch: .6 }],
+  ['Orchard Road', 'Shopping', { x: 27900, y: 31750, dist: 1300, yaw: 1.9, pitch: .5 }],
+  ['Sentosa', 'Island resort', { x: 26300, y: 26200, dist: 3200, yaw: .5, pitch: .6 }],
+  ['Changi Airport', 'Jewel and terminals', { x: 45400, y: 37900, dist: 2300, yaw: .6, pitch: .55 }],
+  ['Punggol', 'Waterfront HDB town', { x: 36100, y: 43300, dist: 2400, yaw: .2, pitch: .55 }],
+  ['Bukit Timah Hill', 'Highest point, 164 m', { x: 21700, y: 37100, dist: 2600, yaw: .7, pitch: .4 }],
+];
+const parse = (h: string) => { const v = h.slice(1).split(',').map(Number); return v.length >= 5 && v.every(Number.isFinite) ? v : null; };
+
+function fail(title: string, text: string) { const f = $('fail'); f.hidden = false; f.innerHTML = `<h2>${title}</h2><p>${esc(text)}</p>`; }
+
+async function start() {
+  if (!navigator.gpu) throw new Error('no-webgpu');
+  const [m, hgt] = await Promise.all([fetch(cityUrl('manifest.json')).then((r) => { if (!r.ok) throw new Error('City data is missing. Run npm run data:download, then npm run data:build.'); return r.json() as Promise<Manifest>; }), fetchGz(cityUrl('terrain.bin'))]);
+  const terrain = new Terrain(m, hgt), canvas = $<HTMLCanvasElement>('gl');
+  const r = await Renderer.create(canvas, m, terrain.h);
+
+  const saved = parse(location.hash);
+  const cam = new Camera(saved ? { x: saved[0]!, y: saved[1]!, dist: saved[2]!, yaw: saved[3]!, pitch: saved[4]! } : HOME, (x, y) => terrain.at(x, y));
+  const labels = new Labels($<HTMLCanvasElement>('labels'));
+  let hour = saved?.[5] ?? 10, dirty = true, running = false, last = 0, motion = 1, pace = 16, idle = 0, frames = 0, fpsAt = 0, fps = 0;
+  const day = Math.floor((Date.now() - Date.UTC(new Date().getUTCFullYear(), 0, 1)) / 864e5) + 1;
+
+  const invalidate = () => { dirty = true; if (!running) { running = true; last = performance.now(); fpsAt = last; frames = 0; requestAnimationFrame(frame); } };
+  const setSun = () => { r.sun = sunDirection(day, hour); $('clock').textContent = `${String(Math.floor(hour) % 24).padStart(2, '0')}:${String(Math.floor(hour % 1 * 60 + .01)).padStart(2, '0')}`; invalidate(); };
+  const resize = () => { cam.w = innerWidth; cam.h = innerHeight; invalidate(); };
+
+  // Frames are drawn only while something changes. If the GPU falls behind while moving, resolution drops, then recovers at rest.
+  function frame(now: number) {
+    const raw = now - last, dt = Math.min(.05, raw / 1000); last = now;
+    const walking = walker.tick(dt), moving = cam.update(dt) || walking;
+    if (moving || dirty) {
+      dirty = false; frames++;
+      if (moving) { idle = 0; pace += (Math.min(raw, 100) - pace) * .12; if (pace > 24) motion = Math.max(.5, motion * .97); else if (pace < 18.5) motion = Math.min(1, motion * 1.01); r.scale = motion; }
+      r.render(cam); labels.draw(cam, r.sun[2] < 0); mini.draw(cam); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
+      tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D';
+      if (now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
+    } else if (++idle === 8 && r.scale < 1) { r.scale = 1; dirty = true; }
+    if (moving || dirty || idle < 10) requestAnimationFrame(frame);
+    else { running = false; fps = 0; showStats(); save(); }
+  }
+  const link = () => { const g = cam.goal; return '#' + [Math.round(g.x), Math.round(g.y), Math.round(g.dist), g.yaw.toFixed(3), g.pitch.toFixed(3), hour].join(','); };
+  const save = () => { if (!cam.walk) history.replaceState(null, '', link()); };
+  const loader = new Loader(m, r, () => [cam.goal.x, cam.goal.y], () => { idle = 0; invalidate(); showStats(); });
+  const needle = document.querySelector<SVGElement>('#north svg')!, tilt = $('tilt'), walkBtn = $('walk'), hint = $('hint');
+  const walker = new Walker(cam, () => loader.tiles, (x, y) => terrain.at(x, y));
+  let hintTimer = 0;
+  const say = (text: string, ms = 5000) => { clearTimeout(hintTimer); hint.textContent = text; hint.hidden = !text; if (ms) hintTimer = window.setTimeout(() => { hint.hidden = true; }, ms); };
+  const touch = matchMedia('(pointer: coarse)').matches;
+
+  // --- getting around. Each trip is a history entry, so the browser's Back button returns to the last view.
+  function visit(p: Partial<Pose>, done?: () => void) {
+    if (cam.walk) { street(false); Object.assign(cam.goal, { dist: 300, pitch: .5 }); Object.assign(cam.cur, cam.goal); }
+    save(); const g = cam.goal; history.pushState(null, '', '#' + [p.x ?? g.x, p.y ?? g.y, p.dist ?? g.dist, p.yaw ?? g.yaw, p.pitch ?? g.pitch, hour].map((v) => +v.toFixed(3)).join(','));
+    cam.travel(p, done); invalidate();
+  }
+  const visitEntry = (e: Entry) => visit({ x: e[2], y: e[3], dist: e[4] === 'area' ? 5000 : e[4] === 'subzone' ? 2200 : Math.max(420, (e[6] - terrain.at(e[2], e[3])) * 3.5), pitch: Math.min(.6, Math.max(.35, cam.goal.pitch)) });
+  addEventListener('popstate', () => { const v = parse(location.hash); if (!v) return; if (cam.walk) street(false); cam.travel({ x: v[0]!, y: v[1]!, dist: v[2]!, yaw: v[3]!, pitch: v[4]! }); invalidate(); });
+
+  let placing = false;
+  const arm = (on: boolean) => { placing = on; canvas.classList.toggle('place', on); walkBtn.setAttribute('aria-pressed', String(on || cam.walk)); };
+  function street(on: boolean) {
+    cam.walk = on; walker.stop(); arm(false); document.body.classList.toggle('street', on); walkBtn.textContent = on ? 'Exit' : 'Walk'; if (!on) say('', 0);
+  }
+  function land(x: number, y: number) {
+    save(); const [a, b] = walker.open(x, y); arm(false); say('', 0);
+    cam.travel({ x: a, y: b, dist: 40, pitch: .12 }, () => {
+      street(true); Object.assign(cam.goal, { x: a, y: b, dist: 120, pitch: .02 }); Object.assign(cam.cur, cam.goal);
+      say(touch ? 'Tap a spot to walk there. Drag to look around.' : 'Click a spot to walk there, or use W A S D. Drag to look, hold Shift to run, Esc to leave.', 8000);
+    }); invalidate();
+  }
+  const leave = () => { if (placing) { arm(false); say('', 0); } else if (cam.walk) { street(false); cam.interrupt(); Object.assign(cam.goal, { dist: 40, pitch: .12 }); Object.assign(cam.cur, cam.goal); cam.travel({ dist: 700, pitch: .55 }); invalidate(); } };
+  walkBtn.onclick = () => { if (placing || cam.walk) leave(); else { arm(true); if (cam.goal.dist > 2500) visit({ dist: 1500, pitch: .8 }); say(`${touch ? 'Tap' : 'Click'} a street to stand there`, 0); } };
+  window.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Escape' && !(e.target instanceof HTMLInputElement) && !info.open) leave(); });
+  const zoomBy = (f: number) => { cam.interrupt(); cam.zoom(f, cam.w / 2, cam.h / 2); invalidate(); };
+  $('zin').onclick = () => zoomBy(.55); $('zout').onclick = () => zoomBy(1.8); $('home').onclick = () => visit(ISLAND);
+  $('locate').onclick = () => {
+    if (!navigator.geolocation) return say('Your browser does not share location');
+    say('Finding you…', 0);
+    navigator.geolocation.getCurrentPosition((p) => {
+      const { latitude: la, longitude: lo } = p.coords; if (la < 1.15 || la > 1.48 || lo < 103.6 || lo > 104.1) return say('You are outside Singapore, so there is nothing to show at your location');
+      const [x, y] = toSvy21(la, lo); say('', 0); visit({ x, y, dist: 500, pitch: .6 });
+    }, (e) => say(e.code === 1 ? 'Allow location access in your browser to use this' : 'Your location could not be found. Try again.'), { enableHighAccuracy: true, timeout: 10000 });
+  };
+  const mini = new Minimap($<HTMLCanvasElement>('mini'), cityUrl('overview.png'), (x, y, drag) => {
+    if (drag && !cam.walk) { cam.fly({ x, y }); invalidate(); } else if (!drag) visit({ x, y, dist: Math.min(cam.walk ? 700 : cam.goal.dist, 6000) });
+  }, () => invalidate());
+  if (!localStorage.getItem('seen')) {
+    say(touch ? 'Drag to move. Pinch to zoom. Twist with two fingers to turn.' : 'Drag to move. Scroll to zoom. Right-drag to turn and tilt.', 0);
+    const seen = () => { localStorage.setItem('seen', '1'); setTimeout(() => { if (!placing && !cam.walk) say('', 0); }, 2500); };
+    canvas.addEventListener('pointerdown', seen, { once: true }); canvas.addEventListener('wheel', seen, { once: true, passive: true });
+  }
+
+  function showStats() {
+    const left = loader.remaining, s = r.stats, parts: string[] = [];
+    if (left) parts.push(`Loading ${Math.round((1 - left / m.tiles.length) * 100)}%`);
+    if (loader.failed) parts.push(`${loader.failed} tiles failed to load`);
+    if (fps > 1) parts.push(`${Math.round(fps)} fps`);
+    if (s.gpuMs) parts.push(`${s.gpuMs.toFixed(1)} ms GPU`);
+    if (s.tris) parts.push(`${(s.tris / 1e6).toFixed(1)}M triangles`);
+    $('stats').textContent = parts.join('  ·  ');
+  }
+  r.onStats = showStats;
+
+  // --- selection
+  const card = $('card');
+  const select = (id: number) => { r.selected = id; invalidate(); };
+  async function choose(id: number) {
+    const hit = id === NONE ? null : await loader.lookup(id).catch(() => null);
+    if (!hit) { card.hidden = true; select(NONE); return; }
+    select(id);
+    const [b0, b1, size, extra] = hit.rec as unknown as [number, number, number, number], [name, addr, postal, osm, lat, lng] = hit.meta, kind = KINDS[b0 >>> 24 & 15]!;
+    const year = extra & 0xffff, src = b1 >>> 24 & 15, rows: [string, string][] = [['Height', `${((size & 0xffff) / 10).toFixed(src === 0 ? 1 : 0)} m`], ['Storeys', `${src >= 3 ? 'about ' : ''}${size >>> 16}`]];
+    if (year) rows.push(['Completed', String(year)]);
+    rows.push(['Height from', HEIGHT_SOURCES[src]!], ['Outline from', osm.startsWith('auto:') ? `${osm.slice(5)} (machine-detected)` : osm ? 'OpenStreetMap' : 'HDB']);
+    const title = name || addr || kind, sub = [name && addr, postal, title !== kind && kind].filter(Boolean).join(', ');
+    card.innerHTML = `<button class="x" aria-label="Close">✕</button><h2>${esc(title)}</h2><small>${esc(sub)}</small><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl><a href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lng}" target="_blank" rel="noreferrer">Compare with street photos</a>`;
+    card.hidden = false; card.querySelector('button')!.onclick = () => { card.hidden = true; select(NONE); };
+  }
+  bindControls(canvas, cam, walker, invalidate, async (x, y) => {
+    const at = cam.hit(x, y);
+    if (placing) { if (at) land(at[0], at[1]); else say('That is the sky. Pick a spot on the ground.', 0); return; }
+    if (cam.walk) { if (at) { walker.goTo(at[0], at[1]); invalidate(); } return; }
+    const l = labels.hit(x, y); if (l) return visitEntry(l);
+    await choose(await r.pick(cam, x, y));
+  });
+  canvas.addEventListener('pointermove', (e) => { if (!e.buttons) canvas.classList.toggle('label', !placing && !cam.walk && !!labels.hit(e.clientX, e.clientY)); });
+
+  // --- toolbar
+  const hourEl = $<HTMLInputElement>('hour'); hourEl.value = String(hour);
+  hourEl.oninput = () => { hour = +hourEl.value; setSun(); };
+  const RAMP = 'linear-gradient(90deg,#2b3a67,#2f6f8f,#3fa38a,#a9c25a,#f0b44c,#e4572e)', legend = $('legend'), modeEl = $<HTMLSelectElement>('mode');
+  modeEl.onchange = () => {
+    r.mode = +modeEl.value; invalidate(); legend.hidden = r.mode === 0;
+    const bar = (a: string, b: string, note = '') => `<div class="bar" style="background:${RAMP}"></div><div class="ends"><span>${a}</span><span>${b}</span></div>${note}`;
+    if (r.mode === 1) legend.innerHTML = bar('Low', '280 m');
+    if (r.mode === 2) legend.innerHTML = bar('1960', '2026', '<div class="key" style="margin-top:6px"><i style="background:#aaa"></i>Not known (most private buildings)</div>');
+    if (r.mode === 3) legend.innerHTML = HEIGHT_SOURCES.map((s, i) => `<div class="key"><i style="background:${['#2f7f79', '#3b6fb6', '#7fb069', '#e0a83a', '#b8b2a9'][i]}"></i>${s}</div>`).join('');
+  };
+  // compass: drag turns and tilts, a plain click faces north
+  const north = $('north'); let turned = 0;
+  north.onpointerdown = (e) => { turned = 0; north.setPointerCapture(e.pointerId); };
+  north.onpointermove = (e) => { if (!e.buttons) return; turned += Math.abs(e.movementX) + Math.abs(e.movementY); if (turned < 4) return; cam.interrupt(); cam.goal.yaw -= e.movementX * .012; cam.goal.pitch += e.movementY * .008; invalidate(); };
+  north.onclick = () => { if (turned < 4) { cam.fly({ yaw: Math.round(cam.goal.yaw / (2 * Math.PI)) * 2 * Math.PI }); invalidate(); } turned = 0; };
+  tilt.onclick = () => { cam.fly({ pitch: cam.goal.pitch > 1.4 ? .55 : 1.57 }); invalidate(); };
+  const info = $<HTMLDialogElement>('info'), tot = m.heightSources.reduce((a, b) => a + b, 0);
+  info.innerHTML = `<h2>Where this map comes from</h2><p>${tot.toLocaleString()} building shapes in Singapore's own survey grid (SVY21). Click any building to see which source its height uses.</p>
+    <h3>Building heights</h3><table>${m.heightSources.map((n, i) => `<tr><td>${HEIGHT_SOURCES[i]}</td><td>${(n / tot * 100).toFixed(0)}%</td></tr>`).join('')}</table>
+    <h3>Data, by date last updated</h3><table>${m.sources.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
+    <h3>What is illustrative</h3><p>Windows, forest trees and bridge heights are generated from the data, not surveyed. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
+    <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA.</small></p>
+    <form method="dialog"><button>Close</button></form>`;
+  $('about').onclick = () => info.showModal();
+
+  addEventListener('resize', resize); resize(); setSun();
+  r.device.lost.then((l) => { if (l.reason !== 'destroyed') fail('The graphics device was lost', 'Reload the page to continue.'); });
+  r.device.addEventListener('uncapturederror', (e) => console.error('GPU', (e as GPUUncapturedErrorEvent).error.message));
+  const entries = await fetchGzJson<Entry[]>(cityUrl('search.bin'));
+  labels.set(entries); invalidate();
+  const tour = new Map(TOUR.map(([n, d, p]): [Entry, Pose] => [[n, d, p.x, p.y, 'tour', 0, 0], p]));
+  bindSearch($<HTMLInputElement>('q'), $('results'), entries, [...tour.keys()], (e) => { const p = tour.get(e); if (p) visit(p); else visitEntry(e); });
+  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker } });
+}
+
+start().catch((e: Error) => {
+  console.error(e);
+  if (e.message === 'no-webgpu') fail('This map needs WebGPU', 'Open it in a current version of Chrome, Edge, Safari or Firefox with hardware acceleration turned on.');
+  else fail('The map could not start', e.message);
+});

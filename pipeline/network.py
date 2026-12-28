@@ -293,12 +293,13 @@ class Network:
         s.drop = np.maximum(s.G - Z, 0) * mask; s.G = s.G - s.drop; s.hid = inside
 
     def over_tunnels(s, apart=70.):
-        """Pairs (sample of a tunnel, sample of an open road over it) for roads that are not joined to that tunnel nearby."""
+        """Pairs (sample of a tunnel, sample of an open road or a higher tunnel over it) for roads that are not joined to that tunnel nearby."""
         tun = np.array(sorted(s.under)); tree = shapely.STRtree(s.geo[tun]); A, B = [], []
         for i in s.use:
-            if s.cls[i] == 'rail' or i in s.up or i in s.under: continue
+            if s.cls[i] == 'rail' or i in s.up: continue
             k = s.idx[i]; g = shapely.points(s.P[k]); a, b = tree.query(g, predicate='dwithin', distance=s.half[i] + 4)
             for t in np.unique(b):
+                if i in s.under and s.lay[i] <= s.lay[int(tun[t])]: continue
                 j = s.idx[tun[t]]; x = k[a[b == t]]; y = j[np.hypot(*(s.P[x][:, None] - s.P[j][None]).transpose(2, 0, 1)).argmin(1)]; ok = ~s.linked(x, y, np.ones(len(x), bool), apart); A += y[ok].tolist(); B += x[ok].tolist()
         return A, B
 

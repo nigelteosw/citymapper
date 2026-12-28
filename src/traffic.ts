@@ -6,7 +6,7 @@
  */
 import { columns } from './columns.ts';
 
-const MAGIC = 0x31524654;
+const MAGIC = 0x32524654;
 /** Seconds between steps. */
 export const TICK = .2;
 /** Floats per vehicle handed to the GPU: front axle and rear axle now, the same a step later, then its kind and colour as bits. */
@@ -44,11 +44,11 @@ export interface Net {
 export function decode(raw: Uint8Array): Net {
   const h = new Uint32Array(raw.slice(0, 16).buffer); if (h[0] !== MAGIC) throw new Error('not a road network');
   const N = h[1]!, E = h[2]!, M = h[3]!;
-  const [nx, ny, nz, light, ea, eb, em, flags, kmh, lanes, half, t0, t1, p0, p1, mx, my, mz] = columns(raw, 16, [N, N, N, N, ...Array<number>(11).fill(E), M, M, M]) as Int32Array[] & { length: 18 };
+  const [nx, ny, nz, light, ea, eb, em, flags, kmh, lanes, half, t0, t1, p0, p1, ax, ay, bx, by, mx, my, mz] = columns(raw, 16, [N, N, N, N, ...Array<number>(15).fill(E), M, M, M]) as Int32Array[] & { length: 22 };
   const P = M + 2 * E, px = new Float32Array(P), py = new Float32Array(P), pz = new Float32Array(P), ps = new Float32Array(P), first = new Int32Array(E + 1), length = new Float32Array(E);
   for (let e = 0, k = 0, m = 0; e < E; e++) {
     first[e] = k; const put = (x: number, y: number, z: number) => { px[k] = x / 8; py[k] = y / 8; pz[k] = z / 20 - 60; ps[k] = k > first[e]! ? ps[k - 1]! + Math.max(.01, Math.hypot(px[k]! - px[k - 1]!, py[k]! - py[k - 1]!)) : 0; k++; };
-    const a = ea![e]!, b = eb![e]!; put(nx![a]!, ny![a]!, nz![a]!); for (let j = 0; j < em![e]!; j++, m++) put(mx![m]!, my![m]!, mz![m]!); put(nx![b]!, ny![b]!, nz![b]!);
+    const a = ea![e]!, b = eb![e]!; put(nx![a]! + ax![e]!, ny![a]! + ay![e]!, nz![a]!); for (let j = 0; j < em![e]!; j++, m++) put(mx![m]!, my![m]!, mz![m]!); put(nx![b]! + bx![e]!, ny![b]! + by![e]!, nz![b]!);
     length[e] = ps[k - 1]!; first[e + 1] = k;
   }
   const net: Net = {

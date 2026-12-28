@@ -18,7 +18,7 @@ function follow(x: number, y: number, z: number, far: number): number[] {
   const out = [best]; let gone = net.length[best >> 1]!;
   while (gone < far) {
     const d = out.at(-1)!, h = head(points(net, d), true), node = net.to[d]!; let next = -1, most = -9;
-    for (let k = net.outAt[node]!; k < net.outAt[node + 1]!; k++) { const q = net.outs[k]!, g = head(points(net, q), false), fit = h[0] * g[0] + h[1] * g[1] + .02 * net.lanes[q >> 1]!; if (net.cls[q >> 1] === 2 && q !== (d ^ 1) && fit > most) { most = fit; next = q; } }
+    for (let k = net.outAt[node]!; k < net.outAt[node + 1]!; k++) { const q = net.outs[k]!, g = head(points(net, q), false), fit = h[0] * g[0] + h[1] * g[1] + .1 * net.lanes[q >> 1]!; if (net.cls[q >> 1] === 2 && q !== (d ^ 1) && fit > most) { most = fit; next = q; } }
     if (next < 0 || out.includes(next)) break; out.push(next); gone += net.length[next >> 1]!;
   }
   return out;

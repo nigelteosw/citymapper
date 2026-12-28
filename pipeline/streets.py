@@ -162,12 +162,14 @@ def traffic(E):
         for n, q in ((a, p[0]), (b, p[-1])):
             if n not in ids: ids[n] = len(ids); pts.append(q)
     pts = np.array(pts); q4 = lambda v: np.round(np.asarray(v) * 8).astype(int); q10 = lambda v: np.round((np.asarray(v) + 60) * 20).astype(int)
+    # roads that meet need not do so at one point: an exit starts from its own lane
+    beside = [q4(np.array([e[2][-k, c] for e in E])) - q4(pts[[ids[e[k]] for e in E], c]) for k in (0, 1) for c in (0, 1)]; print('ends beside their junction', int((np.abs(beside).max(0) > 4).sum()))
     mid = [simplify(p)[1:-1] for _, _, p, _ in E]; m = np.concatenate(mid); A = np.array([a for *_, a in E])
     body = cols(q4(pts[:, 0]), q4(pts[:, 1]), q10(pts[:, 2]), [light.get(n, 0) for n in ids], [ids[e[0]] for e in E], [ids[e[1]] for e in E], [len(k) for k in mid],
-                A[:, 0] | A[:, 3] << 2 | np.array([j in inner for j in range(len(E))]) << 3, A[:, 1], A[:, 2], A[:, 4], *np.round(trim.T * 4).astype(int), *phase.T, q4(m[:, 0]), q4(m[:, 1]), q10(m[:, 2]))
+                A[:, 0] | A[:, 3] << 2 | np.array([j in inner for j in range(len(E))]) << 3, A[:, 1], A[:, 2], A[:, 4], *np.round(trim.T * 4).astype(int), *phase.T, *beside, q4(m[:, 0]), q4(m[:, 1]), q10(m[:, 2]))
     km = np.array([np.hypot(*np.diff(p[:, :2], axis=0).T).sum() for _, _, p, _ in E]) / 1000
     print('roads', len(E), 'km', km.sum().round(), 'by class', [round(km[A[:, 0] == c].sum()) for c in range(3)], 'junctions with lights', len(set(light.values())))
-    return write('traffic.bin', [0x31524654, len(pts), len(E), len(m)], body)
+    return write('traffic.bin', [0x32524654, len(pts), len(E), len(m)], body)
 
 
 def lamps():

@@ -200,8 +200,9 @@ def build(N, gaps, style, info, water, only=None):
         n = [max(int(np.hypot(*(q[3] - q[2])[:2]) / .7), 1) for q in rails]; t = [(np.arange(k) + .5) / k for k in n]; at = np.concatenate([q[2] + (q[3] - q[2]) * f[:, None] - np.c_[q[4] + (q[5] - q[4]) * f[:, None], np.zeros(len(f))] * .15 for q, f in zip(rails, t)])
         own = np.repeat([q[0] for q in rails], n); a, b, zb, _ = C.at(at[:, :2], .25); wall = np.repeat([q[1] is not None for q in rails], n); k = (b != own[a]) & (np.abs(zb - at[a, 2]) < np.where(wall[a], .95, 1.2)); kin = {}
         for w, m in zip(way[size[:-1]], mates): kin.setdefault(w, set()).update(m)
-        k &= np.array([y not in kin.get(x, ()) for x, y in zip(own[a], b)], bool);     # the road it carries on as is no other road, though its end may be wider
-        clear = np.ones(len(at), bool); clear[a[k]] = False; cut = np.cumsum([0] + n)
+        k &= np.array([y not in kin.get(x, ()) for x, y in zip(own[a], b)], bool)      # the road it carries on as is no other road, though its end may be wider
+        a2, b2, z2, _ = C.at(at[:, :2], 1.); k2 = (b2 != own[a2]) & wall[a2] & (np.abs(z2 - at[a2, 2]) < .95)      # but no wall stands well inside any road
+        clear = np.ones(len(at), bool); clear[a[k]] = False; clear[a2[k2]] = False; cut = np.cumsum([0] + n)
         for q, x, y in zip(rails, cut[:-1], cut[1:]):
             c = np.r_[False, clear[x:y], False].astype(int); m = y - x; _, up_, A, B, na, nb, curb = q
             for f, g in zip(np.nonzero(np.diff(c) > 0)[0] / m, np.nonzero(np.diff(c) < 0)[0] / m):

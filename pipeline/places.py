@@ -584,14 +584,13 @@ def phoh_teck(s): s.box(s.fit(.4), -1, 5.6, 0xe4e0d4, 0xc6c2b4); s.palace(0, -.2
 
 @of('w117041966', 281, 33.)
 def hong_choon(s):
-    """Hall of white galleries under stacked orange roofs, rising to an octagonal top."""
-    o, w = 0xc27a45, 0xece9e0; W, D = 2 * s.A, 2 * s.D; h = 0.
-    for k, f in enumerate((.88, .74, .58)):
-        b = s.square(0, 0, W * f, D * f); s.lit(b, -1 if k == 0 else h, h + 7.6, w, 2); c = s.at(0, 0); n = int(W * f // 6)
-        for e in (-1, 1):
-            for i in range(n + 1): s.add(0xb9584a, _beam(s.P(c, -W * f / 2 + W * f * i / n, e * (D * f / 2 + 1.2), h), s.P(c, -W * f / 2 + W * f * i / n, e * (D * f / 2 + 1.2), h + 7.2), .6), 10.)
-        s.skirt(W * f - 1, D * f - 1, c, h + 7., 2.4, 4.2, o, 1.6, 0xd9a860); h += 8.4
-    s.lathe(s.at(0, 0), [(13, 0), (13, 3.), (15.5, 3.), (8, 6.2), (3, 8.4), (.6, 10.), (.5, 12), (0, 13.)], h, o, 8); s.lathe(s.at(0, 0), [(13.05, .2), (13.05, 2.6)], h, w, 8)
+    """The memorial hall: four floors of white galleries under one vast orange roof, with a long ridge and skirts on all sides."""
+    o, w = 0xc27a45, 0xe6e3da; W, D = 2 * s.A, 2 * s.D; b = s.square(0, 0, W * .8, D * .76); s.box(b, -1.5, 15., 0xb8aea2)
+    for k in range(4):
+        h = 3.7 * k; g = s.square(0, 0, W * (.9 - .012 * k), D * (.88 - .012 * k)); s.box(g, h - (1.5 if not k else .2), h + 1.2, w); s.windows(b, h + 1.3, h + 3.2, 3.2, 1.6, 0x8a4038 if k > 1 else 0x55504c, 'square')
+        for a, c in ((-1, 0), (1, 0), (0, 1), (0, -1)):
+            for u in np.linspace(-.97, .97, 13 if c else 9): s.box(s.square(a * .87 or u * .87, c * .85 or u * .85, .8, .8), h, h + 3.7, w, fine=12.)
+    s._ring(W * .72, D * .5, W * .94, D * .92, s.c, 14.8, 5.4, 2.4, o, 2., 0xd9a860); s.box(s.square(0, 0, W * .7, D * .48), 15., 20.4, w); s.swallow(0, 0, W * .72, D * .5, 20., 11.4, o, 0xd9b070, w, 1.2, False, over=1.2)
 
 
 @of('w117041960', 194, 16.)

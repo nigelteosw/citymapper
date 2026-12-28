@@ -75,6 +75,16 @@ On a 390 by 844 screen over a 20 Mbit/s line, the opening view is complete after
 
 **Pacing.** At most two frames are queued on the GPU and one shadow map is redrawn per frame. Edges are smoothed (4x MSAA) only at rest: moving frames use a second set of pipelines at one sample a pixel, which takes about 40% off the frame, and the first still frame a moment later is smooth again. Resolution drops while moving only if frames actually arrive late. `test/smooth.ts` measures this, and `test/stability.ts` serves the build with faults.
 
+## Vehicles and street lamps
+
+**Off costs nothing.** The code, the lane data (0.9 MB) and the worker are fetched when Vehicles is switched on, and all of it is dropped when switched off. When no vehicle is in sight the app goes back to sleep.
+
+**Simulation.** `src/traffic.ts` knows nothing about drawing. It runs in a worker, five steps a second, on the lanes `pipeline/streets.py` takes from the same solved road network as is drawn. Vehicles follow the one ahead (the intelligent driver model), keep left, slow for bends, stop at mapped traffic lights and give way to larger roads. Light timings are made up. Speed limits are OpenStreetMap's; vans are held to 70 km/h and heavy vehicles to 60. Only roads near the eye and in view have traffic, up to 5,000 vehicles, or 2,200 on touch screens and small processors. Tunnels are not drawn, so vehicles fade out at the portal. `test/traffic.ts` reports speeds.
+
+**Drawing.** Each step hands the GPU both axles of every vehicle now and one step on, and the vertex shader moves them in between, so frames cost the processor next to nothing. All kinds share two draw calls: 106 triangles close by, 62 farther off. While the view is still, the city is drawn once and kept, with its depth; each frame then copies it and paints the vehicles over it, farthest first. `test/cost.ts` measures this.
+
+**Lamps** stand at LTA's 126,000 recorded posts. Height, arm and style are typical for the size of the nearest road, not surveyed. They belong to the still city, so they add nothing at rest.
+
 ## Night lights
 
 Window colour is chosen per development in `pipeline/lights.py`: homes and hotels are warm, offices and industry mostly cool. Parts of one building, structures resting on others, and numbered towers sharing a name get the same colour. The colours are typical, not surveyed.

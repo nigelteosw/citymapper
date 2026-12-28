@@ -14,6 +14,9 @@ fn unXY(p: u32) -> vec2f { return vec2f(f32(p & 0xffffu), f32(p >> 16u)) / 32.0 
 fn unZ(z: u32) -> f32 { return f32(z & 0xffffu) * 0.01 - 60.0; }
 `;
 
+/** The structs every shader shares, for layers drawn over the city. */
+export const DRAWN = COMMON;
+
 export const CULL = COMMON + /* wgsl */`
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> clusters: array<Cluster>;
@@ -244,19 +247,8 @@ export const PICK = DRAW + ENTRY + /* wgsl */`
 @fragment fn fsPickWall(v: WallV) -> @location(0) u32 { return v.id; }
 @fragment fn fsPick(v: FaceV) -> @location(0) u32 { return select(0xffffffffu, v.id, v.mat == 0u); }`;
 
-export const LIT = DRAW + ENTRY + /* wgsl */`
-@group(0) @binding(5) var shadowMap: texture_depth_2d_array;
-@group(0) @binding(6) var shadowSamp: sampler_comparison;
-@group(0) @binding(7) var heightMap: texture_2d<f32>;
-@group(0) @binding(8) var linSamp: sampler;
-// Master Plan overlay: zone numbers up close, averaged colours far away. Pipelines are built without it until it is switched on.
-override OVERLAY: bool = false;
-struct Plan { origin: vec2f, cell: f32, half: f32, size: vec2f, coarse: f32, mute: f32, colours: array<vec4f, 64> }
-@group(0) @binding(9) var planZones: texture_2d_array<u32>;
-@group(0) @binding(10) var planFar: texture_2d<f32>;
-@group(0) @binding(11) var<uniform> plan: Plan;
-@group(0) @binding(12) var planSamp: sampler;
-
+/** Sunlight, sky, haze and tone. Needs `view`, `scene`, `shadowMap` and `shadowSamp`. */
+export const LIGHT = /* wgsl */`
 fn rgb(c: u32) -> vec3f { let v = vec3f(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0; return v * v; }
 fn hex(c: u32) -> vec3f { return rgb(c); }
 
@@ -294,6 +286,22 @@ fn finish(c: vec3f, rel: vec3f) -> vec4f {
 }
 fn ambient(n: vec3f) -> vec3f { return mix(scene.ground.rgb, scene.skyTop.rgb * 0.55 + scene.skyLow.rgb * 0.45, n.z * 0.5 + 0.5) * 0.62; }
 
+`;
+
+export const LIT = DRAW + ENTRY + /* wgsl */`
+@group(0) @binding(5) var shadowMap: texture_depth_2d_array;
+@group(0) @binding(6) var shadowSamp: sampler_comparison;
+@group(0) @binding(7) var heightMap: texture_2d<f32>;
+@group(0) @binding(8) var linSamp: sampler;
+// Master Plan overlay: zone numbers up close, averaged colours far away. Pipelines are built without it until it is switched on.
+override OVERLAY: bool = false;
+struct Plan { origin: vec2f, cell: f32, half: f32, size: vec2f, coarse: f32, mute: f32, colours: array<vec4f, 64> }
+@group(0) @binding(9) var planZones: texture_2d_array<u32>;
+@group(0) @binding(10) var planFar: texture_2d<f32>;
+@group(0) @binding(11) var<uniform> plan: Plan;
+@group(0) @binding(12) var planSamp: sampler;
+
+` + LIGHT + /* wgsl */`
 /** Tint a surface by the zone under it. back is how far (m) to look behind a wall, so its own parcel is read, not the road's; walls and trees take the nearest cell as it is. */
 fn zoned(base: vec3f, rel: vec3f, back: vec2f, strength: f32, nearest: bool) -> vec3f {
   if (!OVERLAY) { return base; }

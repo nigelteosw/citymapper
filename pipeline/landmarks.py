@@ -355,7 +355,7 @@ def source(osm, s):
 
 
 def name(osm, t):
-    return t.get('name:en') or t.get('name') or ('Supertree' if osm in TREES else faith.SITES[osm][3] if osm in faith.SITES else '')
+    return t.get('name:en') or t.get('name') or malls.NAMES.get(osm) or ('Supertree' if osm in TREES else faith.SITES[osm][3] if osm in faith.SITES else '')
 
 
 def core(osm, geom):

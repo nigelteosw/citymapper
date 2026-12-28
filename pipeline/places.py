@@ -55,7 +55,7 @@ def mosque(s, wall, h, floors=0, roof=0xb8b6b0, win='arch', glass=DARK, wide=1.5
 # --- churches
 @of('w1571089415', 168)
 def st_anne(s):
-    brick, glass, pale = 0xa65a45, 0x3f78b8, 0xf0f1ef; w, x = 24.6, .06; b = nave(s, w, 8.6, 5.2, 0x8c959c, pale, 6.2, x, .02, win='square', glass=glass, wide=1.4, gap=2.4, verge=pale); d = 2 * s.D
+    brick, glass, pale = 0xa65a45, 0x3f78b8, 0xf0f1ef; w, x = 24.6, .06; b = nave(s, w, 8.6, 5.2, 0x8c959c, pale, 6.2, x, -.05, 2 * s.D - 3.4, 'square', glass, verge=pale, wide=1.4, gap=2.4)
     s.front_gable(x, 1, w + 1.2, 9., 5.8, brick, .9, dy=-.9); c = s.at(x, 1, 0, -.9)
     for e in (-1, 1): s.add(pale, _beam(s.P(c, e * (w / 2 + 1), .1, 8.9), s.P(c, 0, .1, 15.1), .9), 20.)
     s.face(x, 1, 0, 5., 12.8, 6.4, pale, out=-.3, dy=0); s.face(x, 1, 0, 5.3, 12.4, 5.6, glass, out=-.2); q = s.at(x, 1, 0, -.1)
@@ -80,7 +80,7 @@ def chijmes(s):
     s.tower(0, .82, 6.4, [(10, 1.), (17.5, .92), (23., .82)], WHITE, None, win='lancet', band=WHITE)
     for a in (-1, 1):
         for b_ in (-1, 1): c = s.at(0, .82, a * 2.6, b_ * 2.6); s.lathe(c, [(.55, 0), (.55, 3.), (.8, 3.1), (0, 6.5)], 20.5, WHITE, 6, 12.)
-    s.top(s.at(0, .82), 23., 5.4, 'octspire', 12.2, 0xc6c9ca, 'cross'); s.face(0, .82, 0, 0, 6., 3., DARK, 'lancet', dy=3.2)
+    s.top(s.at(0, .82), 23., 5.4, 'octspire', 12.2, 0xc6c9ca, 'cross'); s.face(0, 1, 0, 0, 6., 3., DARK, 'lancet')
 
 
 @of('w452269197', 136, 38.)
@@ -192,7 +192,7 @@ def our_saviour(s):
 @of('w155986468', 311, 40.)
 def peter_paul(s):
     b = nave(s, 14.5, 11.5, 6., 0x9ba3a8, WHITE, 7., d=2 * s.D - 5, glass=0x4d5a62); s.front_gable(0, .78, 16.5, 11.5, 7., WHITE, 1.1); s.disc(0, .8, 12.4, 2., DARK, .7); s.disc(0, .8, 12.4, .6, WHITE, .75)
-    for x in (-.62, 0, .62): s.front_gable(x, .97, 6., 4.8, 3.6, WHITE, 1., dy=-.2); s.face(x, .97, 0, 0, 5.6, 2.9, DARK, 'lancet', .55, dy=-.2)
+    for x in (-.62, 0, .62): s.front_gable(x, 1, 6., 4.8, 3.6, WHITE, 1., dy=-.2); s.face(x, 1, 0, 0, 5.6, 2.9, DARK, 'lancet', .55, dy=-.2)
     s.pinnacles(s.square(0, -.05, 2 * s.A * .8, 2 * s.D * .84), 7, 4., WHITE, 6., 1.); s.tower(0, .74, 6.6, [(17.5, 1.), (22., .84)], WHITE, None, 4, WHITE, 'lancet', base=9.)
     for a in (-1, 1):
         for q in (-1, 1): s.lathe(s.at(0, .74, a * 2.9, q * 2.9), [(.5, 0), (.5, 2.4), (.8, 2.5), (0, 5.8)], 17.4, WHITE, 6, 12.)
@@ -229,7 +229,7 @@ def st_michael(s):
 @of('w172092357', 65, 27.)
 def st_teresa(s):
     """1929, Romano-Byzantine: two unequal domed towers, a rose window between them and a ribbed dome over the altar."""
-    b = nave(s, 14.5, 13., 4., 0xd9d8d2, WHITE, 8., d=2 * s.D - 6, y=-.04, win='arch', glass=0x5a656c, wide=1.4, gap=2.2); s.front_gable(0, .82, 15.5, 13., 4.6, WHITE, 1.2); s.disc(0, .84, 12., 2.4, 0xc9ccca, .5); s.disc(0, .84, 12., 1.2, WHITE, .56); s.cross(0, .84, 17.6, 2.8, WHITE, .5)
+    b = nave(s, 14.5, 13., 4., 0xd9d8d2, WHITE, 8., d=2 * s.D - 6, y=-.04, win='arch', glass=0x5a656c, wide=1.4, gap=2.2); s.front_gable(0, .96, 15.5, 13., 4.6, WHITE, 1.2, dy=-2.6); s.disc(0, .96, 12., 2.4, 0xc9ccca, .7, dy=-2.6); s.disc(0, .96, 12., 1.2, WHITE, .76, dy=-2.6); s.cross(0, .96, 17.6, 2.8, WHITE, .5, dy=-2.6)
     for x, h, k in ((-.72, 17.5, 1.), (.72, 15., .86)):
         s.tower(x, .76, 6.4 * k, [(8.4, 1.), (h, .96)], WHITE, None, 4, WHITE); s.tower(x, .76, 4.7 * k, [(h + 4.4, 1.)], WHITE, None, 8, WHITE, base=h); s.dome(x, .76, 2.5 * k, h + 4.4, 0xdedcd4, H=4.6 * k, moon=False, n=8); s.lathe(s.at(x, .76), [(.3, 0), (.3, 1.), (0, 2.4)], h + 8.6 * k + .6, WHITE, 6)
     s.box(s.square(0, 1, 9., 6., dy=-2.4), -1, 5.6, WHITE); s.gable(0, 1, 9., 6., 5.6, 2., 0xd9d8d2, WHITE, dy=-2.4); s.portico(0, 1, 9.6, 2.4, 5.6, WHITE, 4, dy=.6); s.dome(0, -.62, 6.2, 12.6, 0xe2e1da, 'round', 3.4, WHITE, 5.2, False, n=12); s.cross(0, -.62, 21., 2.4)
@@ -429,9 +429,9 @@ def singapore_life(s):
 @of('w170086728', 12, 13.)
 def st_george(s):
     b = 0x9b5343; w = 2 * s.A * .62; g = s.fit(.3); s.box(g, -1, 4.6, b); s.windows(g, 0, 3.8, 2.8, 1., DARK, 'arch'); s.hip(g, 4.6, 2., 0xa35a47, .9, .45); s.box(s.square(0, 0, w, 2 * s.D - 1), -1, 8.4, b); s.windows(s.square(0, 0, w, 2 * s.D - 1), 6.8, 8., 1.6, 1.2, 0xe6e4dc, 'square'); s.gable(0, 0, w, 2 * s.D - 1, 8.4, 4.6, 0x7a4a3f, b, over=1.)
-    s.face(0, 1, 0, 1., 9.4, 4., WHITE, 'arch', out=-.35)
+    s.face(0, 1, 0, 1., 9.4, 4., WHITE, 'arch', out=-.1)
     for u in (-1, 1): s.face(0, 1, u * 4.4, 1, 4.8, 2.6, WHITE, 'arch', out=-.2); s.disc(0, 1, 9.4, .7, WHITE, -.3, dx=u * 1.9)
-    for u in (-1, 0, 1): s.face(0, 1, u * 1.3, 1.3, 7.4, .9, 0xb9b6ad, 'arch', out=-.25)
+    for u in (-1, 0, 1): s.face(0, 1, u * 1.3, 1.3, 7.4, .9, 0xb9b6ad, 'arch', out=0.)
     s.cross(0, 1, 10.4, 1.8, WHITE, .2, dy=-.2)
 
 
@@ -517,7 +517,7 @@ folk('w241259082', 149, 0xb9603f, 0x7fae96, 0xb9896a, h=4.2, n=1)  # Tou Mu Kung
 @of('w171999290', 199)
 def yueh_hai_ching(s):
     """Twin Teochew temples side by side, their ridges crowded with figures."""
-    s.box(s.fit(.4), -1, 3.4, 0xaaa69b, 0x9b988f)
+    s.box(s.fit(.4), -1, .5, 0xaaa69b, 0x9b988f)
     for x in (-.5, .5):
         for y, d, h in ((.62, 7., 4.6), (-.5, 9.5, 5.4)): s.hall(x, y, s.A * .94, d, h, DT, 0xb59f86, 0xaaa69b, tip=1.2); s.figures(s.square(x, y, s.A * .8, .3), h + min(d * .32, 4.5) + .5, step=1.1, H=1.4)
 
@@ -598,7 +598,7 @@ def kong_meng_san(s): s.box(s.fit(.5), -1, 5., 0xd9c8a4, 0xb9ab90); s.windows(s.
 
 
 @of('w189211485', 55, 14.)
-def kuan_im_tng(s): s.lit(s.fit(.3), -1, 11, 0xe2d2ad, 3); s.palace(0, .72, 2 * s.A * .92, 9., 5.6, 0xbf6b45, GOLD, 0xb4443a, 2, 3., tip=1.2, run=1.3, dragons=True); s.swallow(0, -.3, 2 * s.A * .9, 12, 11, 2.6, 0xbf6b45, GOLD, 0xe2d2ad, 1.)
+def kuan_im_tng(s): s.lit(s.fit(.3), -1, 11, 0xe2d2ad, 3); s.palace(0, 1, 2 * s.A * .92, 9., 5.6, 0xbf6b45, GOLD, 0xb4443a, 2, 3., tip=1.2, run=1.3, dy=-4.3, dragons=True); s.swallow(0, -.3, 2 * s.A * .9, 12, 11, 2.6, 0xbf6b45, GOLD, 0xe2d2ad, 1.)
 
 
 @of('w48045896', 129, 17.)
@@ -955,7 +955,7 @@ def hussain_sulaiman(s): s.box(s.fit(.4), -1, 4.2, 0xeceae0); s.windows(s.fit(.4
 @of('w508994096', 103., 21.)
 def jamae(s):
     """1835: two square gate minarets of seven stages, joined by a tiny palace front."""
-    c, w = 0x9db59a, 0xe6e8da; g = s.fit(.3); s.box(g, -1, 5.6, w, 0xc6c2b0); s.windows(g, 1, 4.6, 1.8, 2., 0x5f7a68, 'arch'); s.hip(s.square(0, -.2, 2 * s.A * .44, 2 * s.D * .5), 5.6, 3.4, 0xa9563f, .8, .5); y = .86; o = 5.4
+    c, w = 0x9db59a, 0xe6e8da; g = s.fit(.3); s.box(g, -1, 5.6, w, 0xc6c2b0); s.windows(g, 1, 4.6, 1.8, 2., 0x5f7a68, 'arch'); s.hip(s.square(0, -.2, 2 * s.A * .44, 2 * s.D * .5), 5.6, 3.4, 0xa9563f, .8, .5); y = .92; o = 5.4
     for e in (-1, 1):
         h = -1; p = s.at(0, y, e * o)
         for k in range(7): W = 5. - .34 * k; H = 3.6 if k == 0 else 2.5 - .06 * k; b = s.square(0, y, W, None, e * o); s.box(b, h, h + H, c); s.windows(b, h + H * .3 + (k == 0), h + H * .72, .7, 1.4, 0x4c5f52, 'arch', skip=2.); s.box(s.square(0, y, W + .6, None, e * o), h + H - .35, h + H, w); h += H
@@ -1012,7 +1012,7 @@ def mydin(s): c = 0xe6d6bc; g = shapely.buffer(shapely.buffer(s.geom, -3), 2.7, 
 
 
 @of('w147104299', 120, 26.)
-def omar_melaka(s): c = 0xefece4; g = mosque(s, c, 5.8); s.hip(g, 5.8, 3.6, 0x8d5246, .6, .45); s.front_gable(.1, .9, 8., 5., 3.4, c, 1.4); s.face(.1, .9, 0, 0, 6., 4., 0xc9c44a, 'arch', .8); s.face(.1, .9, 0, 0, 4., 3., DARK, 'arch', .9); s.minaret(.62, .3, 3.6, 20, 0xd0b98a, ('onion', 3.6, 0xc6a24c), 12, 0xb99a68, .78); s.dome(-.6, .85, 1.1, 6, 0xc9c44a, H=1.6, moon=False)
+def omar_melaka(s): c = 0xefece4; g = mosque(s, c, 5.8); s.hip(g, 5.8, 3.6, 0x8d5246, .6, .45); s.front_gable(.1, 1, 8., 5., 3.4, c, 1.4); s.face(.1, 1, 0, 0, 6., 4., 0xc9c44a, 'arch', .8); s.face(.1, 1, 0, 0, 4., 3., DARK, 'arch', .9); s.minaret(.62, .3, 3.6, 20, 0xd0b98a, ('onion', 3.6, 0xc6a24c), 12, 0xb99a68, .78); s.dome(-.6, .85, 1.1, 6, 0xc9c44a, H=1.6, moon=False)
 
 
 @of('w261413888', 132, 11.)
@@ -1024,7 +1024,7 @@ def petempatan(s): s.box(s.fit(1.), -1, 3.8, 0xc9b96a); s.windows(s.fit(1.), .6,
 
 
 @of('w474909151', 207, 31.)
-def sallim_mattar(s): r, c = 0x9c4238, 0xefeae0; g = s.fit(.3); s.box(g, -1, 14.5, c); [s.windows(g, h, h + 2.4, 1.2, 1.8, 0x5b3a34, 'square') for h in (5, 8.6, 12.)]; s.box(s.square(.35, .4, 6.4, 2 * s.D * .5), 3, 16, r); s.face(.35, .4, 0, 8, 15, 2.6, WHITE, 'lancet', .1, dy=s.D * .5); s.dome(.15, -.2, 3.4, 14.5, 0x7f9a8c, 'round', 1.2, c, 3.); s.box(s.square(-.66, .3, 5.), -1, 17, 0x8d6452); s.minaret(-.66, .3, 3.8, 26, c, ('onion', 3., 0x7f9a8c), 4, 0x8d6452, .84); s.box(shapely.buffer(g, 1.4, join_style='mitre'), 3.4, 3.8, 0x3a3f3c)
+def sallim_mattar(s): r, c = 0x9c4238, 0xefeae0; g = s.fit(.3); s.box(g, -1, 14.5, c); [s.windows(g, h, h + 2.4, 1.2, 1.8, 0x5b3a34, 'square') for h in (5, 8.6, 12.)]; s.box(s.square(.35, .54, 6.4, 2 * s.D * .5), 3, 16, r); s.face(.35, .54, 0, 8, 15, 2.6, WHITE, 'lancet', .1, dy=s.D * .5); s.dome(.15, -.2, 3.4, 14.5, 0x7f9a8c, 'round', 1.2, c, 3.); s.box(s.square(-.66, .3, 5.), -1, 17, 0x8d6452); s.minaret(-.66, .3, 3.8, 26, c, ('onion', 3., 0x7f9a8c), 4, 0x8d6452, .84); s.box(shapely.buffer(g, 1.4, join_style='mitre'), 3.4, 3.8, 0x3a3f3c)
 
 
 @of('w401190523', 109, 20.)

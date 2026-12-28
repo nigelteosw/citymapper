@@ -41,9 +41,11 @@ The source used is stored with every building and shown in the UI. Terrain is a 
 
 ## Interface
 
-White panels turn dark after sunset. Labels follow the street: green plates for towns, brown for attractions, line-coloured codes for stations; schools are plain blue text, shown close up. The typeface is Hanken Grotesk, served from `src/fonts`.
+White panels turn dark after sunset. Labels follow the street: green street name signs for towns, brown for attractions, line-coloured codes for stations; schools are plain blue text, shown close up. Search results wear the same signs. The typeface is Hanken Grotesk, served from `src/fonts`.
 
-**Phones.** Below 700 px wide or 500 px high the map comes first. Colours, Master Plan and Sources sit behind one Layers button. The legend is a single line that, for the Master Plan, lists only the zones on screen, most common first, and opens to the whole list. Either panel closes when the map is touched. Fewer names are drawn, and none under a panel or cut off by the edge.
+**Town signs** copy the ones on Singapore's roads: green, a thin white edge, bowed ends, wide-set lettering, and a post down to the place named. The real lettering is Rotis, which is not free, so the signs use Alegreya Sans Bold (SIL Open Font License). Each is painted once and copied to the screen every frame. They show only at middle distances, from 3.5 to 38 km, and fade out nearer or further than that. Towns are placed first, so other names give way to them; a neighbourhood is left out where its town or station already says the same name, and no name is drawn under a panel or cut off by the edge.
+
+**Phones.** Below 700 px wide or 500 px high the map comes first. Colours, Master Plan and Sources sit behind one Layers button. The legend is a single line that, for the Master Plan, lists only the zones on screen, most common first, and opens to the whole list. Either panel closes when the map is touched. Fewer names are drawn.
 
 ## Schools
 

@@ -1,4 +1,5 @@
 @font-face { font-family: 'Hanken Grotesk'; src: url('./fonts/hanken-grotesk.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: 'Alegreya Sans'; src: url('./fonts/alegreya-sans-bold.woff2') format('woff2'); font-weight: 700; font-display: swap; }
 :root {
   --ink: #14231d; --soft: #52635b; --line: #dbe3de; --panel: #fff; --hover: #edf2ee; --accent: #00684a; --on-accent: #fff; --shade: 0 1px 2px #06110d40, 0 8px 24px #06110d29;
   --gap: 16px; --top: max(var(--gap), env(safe-area-inset-top)); --foot: max(var(--gap), env(safe-area-inset-bottom));
@@ -26,6 +27,9 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-
 #results { list-style: none; margin: 8px 0 0; padding: 6px; max-height: min(440px, 60vh); overflow: auto; }
 #results li { padding: 7px 10px; border-radius: 6px; cursor: pointer; font-weight: 600; }
 #results li[aria-selected=true], #results li:hover { background: var(--hover); }
+#results span { display: flex; align-items: center; gap: 8px; } #results .sign { overflow: visible; margin: 1px 0 2px -2px; filter: drop-shadow(0 1px 1px #06110d59); } #results text { fill: #fff; stroke: none; } #results path { stroke: none; }
+#results .codes { flex: none; gap: 0; } #results .codes i { font: 700 11px/18px 'Hanken Grotesk', system-ui, sans-serif; color: #fff; padding: 0 5px; } #results .codes i:first-child { border-radius: 9px 0 0 9px; } #results .codes i:last-child { border-radius: 0 9px 9px 0; } #results .codes i:only-child { border-radius: 9px; }
+#results .sight { width: fit-content; background: #74401c; color: #fff; border-radius: 4px; padding: 1px 7px 2px; font-size: 13px; }
 #results small { color: var(--soft); display: block; font-size: 13px; font-weight: 400; }
 #data { margin-top: 8px; padding: 12px 16px; } #data b { display: block; font-weight: 650; font-variant-numeric: tabular-nums; } #data span { color: var(--soft); font-size: 13px; }
 #card { margin-top: 8px; padding: 16px; position: relative; }

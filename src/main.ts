@@ -60,7 +60,7 @@ async function start() {
   /** Tell the labels which parts of the screen are under panels. True if that has changed. */
   const cover = () => {
     const was = String(labels.covered);
-    labels.covered = [...document.querySelectorAll('.search > *, .nav > *, .time, .tools, #legend, #strip')].map((e) => e.getBoundingClientRect()).filter((b) => b.width).map((b) => [b.left, b.top, b.right, b.bottom]);
+    labels.covered = [...document.querySelectorAll('.search > :not(#results), .nav > *, .over, .time, .tools, #legend, #strip')].map((e) => e.getBoundingClientRect()).filter((b) => b.width).map((b) => [b.left, b.top, b.right, b.bottom]);
     return String(labels.covered) !== was;
   };
 
@@ -290,7 +290,7 @@ async function start() {
     <h3>Data, by date last updated</h3><table>${m.sources.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
     <p><small>The Master Plan layer is <a href="https://data.gov.sg/datasets/d_7a03324bed531cdff76a16239b0e84e1/view" target="_blank" rel="noreferrer">URA's Master Plan 2025 land use, with amendments</a>. It is indicative, drawn here on a 5 m grid. For decisions, check <a href="https://eservice.ura.gov.sg/maps/index.html?service=mp" target="_blank" rel="noreferrer">URA's own map</a>.</small></p>
     <h3>What is illustrative</h3><p>Windows, most trees, lane markings and bridge heights are generated from the data, not surveyed. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
-    <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typeface: Hanken Grotesk (SIL Open Font License).</small></p>`;
+    <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typefaces: Hanken Grotesk and, on the town signs, Alegreya Sans (SIL Open Font License).</small></p>`;
   $('about').onclick = () => info.showModal();
 
   addEventListener('resize', resize); new ResizeObserver(() => { if (cover()) invalidate(); }).observe(card); resize(); setSun();
@@ -303,7 +303,7 @@ async function start() {
   r.device.addEventListener('uncapturederror', (e) => console.error('GPU', (e as GPUUncapturedErrorEvent).error.message));
   const entries = await retry(() => fetchGzJson<Entry[]>(cityUrl('search.bin', m.v))).catch((e) => { console.error(e); return [] as Entry[]; });
   labels.set(entries); invalidate();
-  void Promise.all(['600', '650', '700'].map((w) => document.fonts.load(`${w} 13px 'Hanken Grotesk'`))).then(() => { labels.remeasure(); invalidate(); });
+  void Promise.all(["600 13px 'Hanken Grotesk'", "650 13px 'Hanken Grotesk'", "700 13px 'Hanken Grotesk'", "700 18px 'Alegreya Sans'"].map((f) => document.fonts.load(f))).then(() => { labels.remeasure(); invalidate(); });
   const tour = new Map(TOUR.map(([n, d, p]): [Entry, Pose] => [[n, d, p.x, p.y, 'tour', 0, 0], p]));
   bindSearch($<HTMLInputElement>('q'), $('results'), entries, [...tour.keys()], (e) => { const p = tour.get(e); if (p) visit(p); else visitEntry(e); });
   Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, plan } });

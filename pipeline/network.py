@@ -298,12 +298,14 @@ class Network:
     def over_tunnels(s, apart=70.):
         """Pairs (sample of a tunnel, sample of an open road or a higher tunnel over it) for roads that are not joined to that tunnel nearby."""
         tun = np.array(sorted(s.under)); tree = shapely.STRtree(s.geo[tun]); A, B = [], []; s.equal = set()
+        ends = lambda i: {s.nodes[i][0], s.nodes[i][-1]}; at = defaultdict(set); [at[n].update(ends(i)) for i in s.use for n in ends(i)]; near = lambda i: set().union(*(at[n] for n in ends(i)))
         for i in s.use:
             if s.cls[i] == 'rail' or i in s.up: continue
             k = s.idx[i]; g = shapely.points(s.P[k]); a, b = tree.query(g, predicate='dwithin', distance=s.half[i] + 4)
             for t in np.unique(b):
                 w = int(tun[t])
                 if i == w or i in s.under and s.lay[i] < s.lay[w]: continue
+                if near(i) & ends(w) and not shapely.crosses(s.geo[i], s.geo[w]): continue      # two arms of a fork, or the piece after one of them
                 j = s.idx[w]; x = k[a[b == t]]
                 if i in s.under and s.lay[i] == s.lay[w]:                       # mapped as equally deep: only where they really cross, and the lower one gives way
                     c = shapely.intersection(s.geo[i], s.geo[w]); x = x[shapely.distance(shapely.points(s.P[x]), c) < 25] if not c.is_empty else x[:0]

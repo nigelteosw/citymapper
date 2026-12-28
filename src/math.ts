@@ -4,6 +4,16 @@ export type Mat4 = Float64Array;
 
 export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+/** Follows a moving angle without ever starting, stopping or turning back with a jerk. On a steady turn it trails by about `time` seconds, and never by more than `most`. */
+export class Follower {
+  at = 0; speed = 0;
+  set(a: number) { this.at = a; this.speed = 0; }
+  to(a: number, dt: number, time: number, most: number) {
+    let off = this.at - a; off = Math.atan2(Math.sin(off), Math.cos(off)); const w = 2 / time;
+    for (let left = Math.min(dt, .25); left > 1e-6; left -= 1 / 240) { const h = Math.min(left, 1 / 240); this.speed += (-w * w * off - 2 * w * this.speed) * h; off += this.speed * h; }
+    if (Math.abs(off) > most) off += (Math.sign(off) * most - off) * Math.min(1, dt * 8); this.at = a + off; return off;
+  }
+}
 export const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 export const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 export const norm = (a: Vec3): Vec3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };

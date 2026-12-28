@@ -9,7 +9,7 @@ for (const [name, a] of Object.entries(views)) console.log(name.padEnd(17), awai
   const c = (window as any).__city, { cam, r, loader } = c, pose = { x: a[0], y: a[1], dist: a[2], yaw: a[3], pitch: a[4] }, h = document.getElementById('hour') as HTMLInputElement, wait = (ms: number) => new Promise((f) => setTimeout(f, ms));
   h.value = String(a[5]); h.oninput!(new Event('input') as InputEvent); Object.assign(cam.goal, pose); Object.assign(cam.cur, pose); cam.update(0); c.invalidate(); loader.look(); while (loader.remaining) await wait(50); await wait(2500);
   const lamps = [...r.scenery], cars = r.moving, own = r.animate; r.animate = () => {};
-  const set = (k: number) => { r.scenery.length = 0; if (k) r.scenery.push(...lamps); r.moving = k > 1 ? cars : undefined; };
+  const set = (k: number) => { r.scenery.length = 0; if (k) r.scenery.push(...lamps); r.moving = k > 1 ? cars : []; };
   const burst = async (draw: () => void) => { const t = performance.now(); let cpu = 0; for (let i = 0; i < 12; i++) { const s = performance.now(); draw(); cpu += performance.now() - s; if (i % 3 === 2) await r.device.queue.onSubmittedWorkDone(); } return [(performance.now() - t) / 12, cpu / 12]; };
   const med = (v: number[]) => [...v].sort((x, y) => x - y)[v.length >> 1]!.toFixed(2), show = (t: number[][][]) => t.map((v) => med(v.map((x) => x[0]!))).join(' | '), out: string[] = [];
   for (const smooth of [false, true]) {

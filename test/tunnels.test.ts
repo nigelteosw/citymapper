@@ -37,7 +37,7 @@ for (const [name, x, y, z, far] of TRIPS) {
   test(`${name}: no corners`, () => {
     // along the edge line by the fast lane, which runs on where lanes are added or dropped on the other side
     const edge = (d: number) => { const p = points(net, d), h = net.half[d >> 1]!; return p.map((c, k) => { const a = p[Math.max(k - 1, 0)]!, b = p[Math.min(k + 1, p.length - 1)]!, l = Math.hypot(b[0] - a[0], b[1] - a[1]); return [c[0] + (b[1] - a[1]) / l * h, c[1] - (b[0] - a[0]) / l * h, c[2]] as const; }); };
-    const p: number[][] = []; for (const d of road) for (const c of edge(d)) if (!p.length || Math.hypot(c[0] - p.at(-1)![0]!, c[1] - p.at(-1)![1]!) > 3) p.push(c);
+    const p: number[][] = []; for (const d of road) for (const c of edge(d)) if (!p.length || Math.hypot(c[0] - p.at(-1)![0]!, c[1] - p.at(-1)![1]!) > 3) p.push([...c]);
     let gone = 0, next = 0; const q: number[][] = []; for (let k = 1; k < p.length; k++) { const l = Math.hypot(p[k]![0]! - p[k - 1]![0]!, p[k]![1]! - p[k - 1]![1]!); while (next <= gone + l) { const t = (next - gone) / l; q.push([0, 1, 2].map((c) => p[k - 1]![c]! + (p[k]![c]! - p[k - 1]![c]!) * t)); next += 15; } gone += l; }
     for (let k = 1; k < q.length - 1; k++) { const a = Math.atan2(q[k]![1]! - q[k - 1]![1]!, q[k]![0]! - q[k - 1]![0]!), b = Math.atan2(q[k + 1]![1]! - q[k]![1]!, q[k + 1]![0]! - q[k]![0]!), t = Math.abs(Math.atan2(Math.sin(b - a), Math.cos(b - a))) * 180 / Math.PI; assert.ok(t < 7, `turns ${t.toFixed(1)} degrees in 15 m at ${q[k]!.map(Math.round)}`); }
   });

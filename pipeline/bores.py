@@ -38,7 +38,8 @@ class Bores:
         s.lanes_beside(); near = s.under | {j for n in {n for i in s.under for n in (nodes[i][0], nodes[i][-1])} for j in s.start[n] + s.stop[n]}
         main = {i for i in near if i not in s.slips}; s.smooth(main, {}); s.part(); s.smooth(near - main, s.want)
         for turn in range(8): s.smooth(near, {}, s.apart()); print('apart', (lambda q: (np.percentile(q[q > .1], [50, 90, 100]).round(1), int((q > .5).sum() * STEP)))(np.concatenate([np.hypot(*m.T) for m in s.left_over.values()])))
-        s.part(); s.smooth(near - main, s.want); s.ends()                       # the main roads have moved, so their slip roads are laid beside them anew
+        s.part(); s.ends(); tips = {s.nodes[i][-1 if s.beside[i][0] else 0] for i in s.slips}      # the main roads have moved, so their slip roads are laid beside them anew, and what these lead on to follows
+        s.smooth((near - main) | {j for n in tips for j in s.start[n] + s.stop[n] if j in near and s.tags[j]['highway'].endswith('_link')}, s.want); s.ends()
 
     def ends(s):
         s.start, s.stop = defaultdict(list), defaultdict(list)

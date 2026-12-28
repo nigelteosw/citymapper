@@ -316,9 +316,9 @@ export class Renderer {
     const enc = this.device.createCommandEncoder(), time = !!this.ts && !this.ts.busy; this.over(enc, cam, time, true); this.send(enc, time, false);
   }
   private over(enc: GPUCommandEncoder, cam: Camera, time: boolean, alone = false) {
-    this.moving!.prepare(cam, this.night);
+    this.moving!.prepare(cam, this.night);      // depth is loaded and stored rather than read-only: Safari forgets read-only depth, which hid every vehicle
     const p = enc.beginRenderPass({
-      colorAttachments: [{ view: this.msaa!.createView(), resolveTarget: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'discard' }], depthStencilAttachment: { view: this.depth!.createView(), depthReadOnly: true },
+      colorAttachments: [{ view: this.msaa!.createView(), resolveTarget: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'discard' }], depthStencilAttachment: { view: this.depth!.createView(), depthLoadOp: 'load', depthStoreOp: 'store' },
       ...(time ? { timestampWrites: { querySet: this.ts!.set, ...(alone ? { beginningOfPassWriteIndex: 0 } : {}), endOfPassWriteIndex: 1 } } : {}) });
     p.setPipeline(this.blit!); p.setBindGroup(0, this.heldBind!); p.draw(3); this.moving!.draw(p, 'over'); p.end();
   }

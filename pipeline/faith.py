@@ -12,9 +12,9 @@ from common import WORK
 from places import PHOTO
 from worship import *
 
-EXTRA = {'w694006765', 'w1085584272', 'w594800323', 'w594800322'}      # mapped pieces that belong to a modelled building beside or under them
+EXTRA = {'w694006765', 'w1085584272', 'w594800323', 'w594800322', 'w703371057', 'w703371058', 'w703371059', 'w703371060', 'auto:Google Open Buildings@29082,36380'}      # mapped pieces that belong to a modelled building beside or under them, or are its open courtyard
 NOT_BUILT = {'w351305504', 'w1066693831'}                                # already drawn from parts
-UNNAMED = {'w454182411': 'Sakya Muni Buddha Gaya Temple'}               # not named on the map
+UNNAMED = {'w454182411': 'Sakya Muni Buddha Gaya Temple', 'w453720587': 'Peck San Temple', 'w453720594': 'Fu De Ci', 'w504335075': 'Kwong Wai Siew Peck San Theng Heritage Gallery', 'w504335076': 'Kwong Wai Siew Peck San Theng'}               # not named on the map
 SITES = {}
 
 

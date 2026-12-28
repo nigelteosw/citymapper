@@ -44,7 +44,7 @@ export class Loader {
   private async start() {
     const store = await openStore(), old = (await store?.keys().catch(() => []) ?? []).map((q) => q.url);
     const files = new Map(this.m.tiles.flatMap((t) => t.gz.flatMap((g, level) => g ? [[partUrl(t, level), key({ tile: t, level })] as const] : [])));
-    const keep = new Set([...this.m.tiles.map(metaUrl), ...['search.bin', 'terrain.bin'].map((f) => cityUrl(f, this.m.v)), ...Object.entries(this.m.streets ?? {}).map(([f, v]) => cityUrl(f + '.bin', v))]);
+    const keep = new Set([...this.m.tiles.map(metaUrl), ...['search.bin', 'terrain.bin'].map((f) => cityUrl(f, this.m.v)), ...Object.entries(this.m.streets ?? {}).map(([f, v]) => cityUrl(f + '.bin', v)), ...this.m.ships ? [cityUrl('ships.bin', this.m.ships)] : []]);
     for (const u of old) { const k = files.get(u); if (k) this.cached.add(k); else if (!keep.has(u) && !u.includes('/masterplan')) void store!.delete(u); }
     this.last = ''; this.look();   // count again, now that it is known what this browser holds
     const n = Math.min(6, Math.max(2, (navigator.hardwareConcurrency || 4) - 2));
@@ -83,6 +83,11 @@ export class Loader {
       const t = this.at.get(`${a}_${b}`); if (t && away(this.m, t, x, y) < CLOSE && t.gz.some((g, level) => g && !this.have.has(key({ tile: t, level })))) return false;
     }
     return true;
+  }
+
+  /** Is everything in the tile under a point here? True where there is no tile. */
+  arrived(x: number, y: number): boolean {
+    const t = this.at.get(`${Math.floor((x - this.m.x0) / this.m.tile)}_${Math.floor((y - this.m.y0) / this.m.tile)}`); return !t || t.gz.every((g, level) => !g || this.have.has(key({ tile: t, level })));
   }
 
   private fill() {

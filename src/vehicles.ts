@@ -1,6 +1,8 @@
+import { BODY, table as closeups } from './bodywork.ts';
+import { HANDLING, type Other } from './car.ts';
 import type { Layer, Renderer, Way } from './renderer.ts';
 import { SIMPLE } from './simple.ts';
-import { BUS, CAR, DECKER, type Eye, KINDS, LORRY, SUV, TAXI, TICK, TRUCK, VAN, WORDS } from './traffic.ts';
+import { BUS, CAR, DECKER, type Eye, KINDS, LORRY, SUV, TAXI, TICK, TRUCK, VAN, WORDS, type You } from './traffic.ts';
 import type { Ask, Step } from './traffic.worker.ts';
 
 // --- shapes. Metres, x forward from midway between the axles, y left, z up. Triangles are in the order they are painted, since at rest
@@ -113,6 +115,24 @@ fn car(vi: u32, ii: u32, first: u32, count: u32) -> O {
 @vertex fn vsFar(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> O { return car(vi, ii, ${near * KINDS.length}u, ${far}u); }
 `;
 
+/** Vehicles within this many metres get the bodies in bodywork.ts. Only while the renderer draws everything in one pass, since these need their own depth. */
+const FINE = 45;
+const CLOSEUP = (n: number) => 'diagnostic(off, derivative_uniformity);' + BODY + /* wgsl */`
+struct Move { at: f32, range: f32 }
+@group(0) @binding(4) var<storage, read> cars: array<u32>;
+@group(0) @binding(5) var<storage, read> shapes: array<vec4f>;
+@group(0) @binding(6) var<uniform> tick: Move;
+const COLOURS = array<u32, 64>(${COLOURS.map((c) => c + 'u').join()});
+fn axle(w: u32) -> vec3f { let a = vec3f(bitcast<f32>(cars[w]), bitcast<f32>(cars[w + 1u]), bitcast<f32>(cars[w + 2u])); let b = vec3f(bitcast<f32>(cars[w + 6u]), bitcast<f32>(cars[w + 7u]), bitcast<f32>(cars[w + 8u])); return mix(a, b, tick.at) - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz; }
+fn rig(ii: u32) -> Rig {
+  let w = ii * ${WORDS}u; let bits = cars[w + 12u]; var r: Rig; r.kind = bits & 15u; r.front = axle(w); r.rear = axle(w + 3u); r.paint = COLOURS[r.kind * 8u + ((bits >> 4u) & 15u) % 8u]; r.braking = f32((bits >> 10u) & 1u); r.size = 1.0;
+  let state = (bits >> 8u) & 3u; if (state == 2u) { r.size = tick.at; } if (state == 3u) { r.size = 1.0 - tick.at; }
+  let f = normalize(r.front.xy - r.rear.xy); r.spin = dot(r.front.xy + view.camFloor.xy % vec2f(512.0) + view.camFrac.xy, f) / ROUND[r.kind]; return r;   // rolled as far as it has come
+}
+@vertex fn vsBody(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { let r = rig(ii); let i = (r.kind * ${n}u + vi) * 2u; let a = shapes[i]; return body(r, a.xyz, bitcast<u32>(a.w), shapes[i + 1u].xyz); }
+@vertex fn vsShade(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return shade(rig(ii), vi); }
+`;
+
 /** Moving traffic, drawn in two calls. It exists only while switched on. */
 export class Vehicles implements Layer {
   count = 0; near = 0; range = 0;
@@ -121,7 +141,12 @@ export class Vehicles implements Layer {
   readonly triangles: [number, number];
   private r: Renderer; private worker: Worker; private most: number; private bind: GPUBindGroup; private cars: GPUBuffer; private move: GPUBuffer; private shapes: GPUBuffer; private pipes?: Record<Way, GPURenderPipeline[]>; private verts: [number, number];
   /** Place between the last step and the next, 0 to 1; the step to come, once the worker has it; and whether one has been asked for. */
-  private at = 1; private coming?: Step; private asked = false; private spare?: ArrayBuffer; private last = 0; private wake: () => void;
+  private at = 1; private coming?: Step;
+  /** How many of the near ones are drawn in close-up, and with what. */
+  private fine = 0; private close?: { bind: GPUBindGroup; pipes?: Record<Way, GPURenderPipeline[]>; shapes: GPUBuffer; n: number };
+  /** The near ones as last heard of, kept only while someone is driving among them. */
+  private seen = new Float32Array(0);
+   private asked = false; private spare?: ArrayBuffer; private last = 0; private wake: () => void;
 
   constructor(r: Renderer, url: string, most: number, wake: () => void, fail: (why: string) => void) {
     this.r = r; this.most = most; this.wake = wake; const { device } = r, U = GPUBufferUsage, [near, n] = table(true), [far, f] = table(false); this.verts = [n, f]; this.triangles = [n / 3, f / 3];
@@ -135,20 +160,40 @@ export class Vehicles implements Layer {
     this.worker.postMessage({ url, most } satisfies Ask);
   }
   /** Move on to time `now` (ms). True while there is anything to see. */
-  advance(now: number, eye: Eye): boolean {
+  advance(now: number, eye: Eye, you?: You): boolean {
     this.at += Math.min(.1, Math.max(0, now - this.last) / 1000) / TICK; this.last = now;
     if ((this.at >= 1 || !this.count) && this.coming) {   // an empty road is not worth waiting on
       const s = this.coming; this.coming = undefined; this.at = this.at < 2 ? this.at - 1 : 0; this.count = s.count; this.near = s.near; this.range = s.range; this.ms = s.ms;
-      if (s.count) this.r.device.queue.writeBuffer(this.cars, 0, s.buffer, 0, s.count * WORDS * 4); this.spare = s.buffer;
+      if (s.count) this.r.device.queue.writeBuffer(this.cars, 0, s.buffer, 0, s.count * WORDS * 4);
+      const all = new Float32Array(s.buffer, 0, s.count * WORDS); this.seen = you ? all.slice((s.count - s.near) * WORDS) : new Float32Array(0); this.fine = 0;
+      if (you) for (let i = this.seen.length - WORDS; i >= 0 && Math.hypot(this.seen[i]! - eye.x, this.seen[i + 1]! - eye.y) < FINE; i -= WORDS) this.fine++;
+      this.spare = s.buffer;
     }
     this.at = Math.min(this.at, 1);
-    if (!this.asked && !this.coming) { this.asked = true; const spare = this.spare; this.spare = undefined; this.worker.postMessage({ most: this.most, eye, close: 4.5 * eye.px / 26, spare } satisfies Ask, spare ? [spare] : []); }
+    if (!this.asked && !this.coming) { this.asked = true; const spare = this.spare; this.spare = undefined; this.worker.postMessage({ most: this.most, eye, close: you ? Math.max(120, 4.5 * eye.px / 26) : 4.5 * eye.px / 26, you, spare } satisfies Ask, spare ? [spare] : []); }
     return !!this.pipes && (this.count > 0 || !!this.coming?.count);
+  }
+  /** Vehicles within r metres, where they are now. */
+  around(x: number, y: number, r: number): Other[] {
+    const out: Other[] = [], w = this.seen, bits = new Uint32Array(w.buffer, w.byteOffset, w.length), t = this.at;
+    for (let i = 0; i < w.length; i += WORDS) {
+      if (Math.abs(w[i]! - x) > r + 40 || Math.abs(w[i + 1]! - y) > r + 40) continue;
+      const kind = bits[i + 12]! & 15, state = bits[i + 12]! >> 8 & 3, K = KINDS[kind]!, m = (k: number) => w[i + k]! + (w[i + k + 6]! - w[i + k]!) * t, fx = m(0), fy = m(1), dx = (fx - m(3)) / K.base, dy = (fy - m(4)) / K.base, to = K.nose - K.long / 2, px = fx + dx * to, py = fy + dy * to; if (state === 3 || Math.hypot(px - x, py - y) > r) continue;
+      out.push({ x: px, y: py, z: m(2), dx, dy, long: K.long / 2, wide: HANDLING[kind]!.wide, v: ((w[i + 6]! - w[i]!) * dx + (w[i + 7]! - w[i + 1]!) * dy) / TICK });
+    }
+    return out;
+  }
+  /** Get the close-up bodies ready. */
+  closer() {
+    if (this.close) return; const { device } = this.r, [data, n] = closeups(), shapes = device.createBuffer({ label: 'closeups', size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(shapes, 0, data);
+    const layout = this.r.layerLayout([{ type: 'read-only-storage' }, { type: 'read-only-storage' }, { type: 'uniform' }], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT), close: NonNullable<Vehicles['close']> = this.close = { shapes, n, bind: this.r.layerBind(layout, [this.cars, shapes, this.move]) };
+    void this.r.layerPipes(device.createShaderModule({ code: CLOSEUP(n) }), layout, ['vsShade', 'vsBody'], false, 0).then((p) => { close.pipes = p; this.wake(); }).catch(console.error);
   }
   prepare() { if (this.count) this.r.device.queue.writeBuffer(this.move, 0, Float32Array.of(this.at, Math.max(1, this.range))); }
   draw(p: GPURenderPassEncoder, way: Way) {
-    if (!this.count || !this.pipes) return; const [far, near] = this.pipes[way], k = this.count - this.near; p.setBindGroup(0, this.bind);
-    if (k) { p.setPipeline(far!); p.draw(this.verts[1], k); } if (this.near) { p.setPipeline(near!); p.draw(this.verts[0], this.near, 0, k); }
+    if (!this.count || !this.pipes) return; const [far, near] = this.pipes[way], k = this.count - this.near, close = this.r.whole ? this.close?.pipes?.[way] : undefined, fine = close ? this.fine : 0; p.setBindGroup(0, this.bind);
+    if (k) { p.setPipeline(far!); p.draw(this.verts[1], k); } if (this.near > fine) { p.setPipeline(near!); p.draw(this.verts[0], this.near - fine, 0, k); }
+    if (fine) { const at = this.count - fine; p.setBindGroup(0, this.close!.bind); p.setPipeline(close![0]!); p.draw(36, fine, 0, at); p.setPipeline(close![1]!); p.draw(this.close!.n, fine, 0, at); }
   }
-  destroy() { this.worker.terminate(); this.count = 0; void this.r.device.queue.onSubmittedWorkDone().then(() => { this.cars.destroy(); this.shapes.destroy(); this.move.destroy(); }); }
+  destroy() { this.worker.terminate(); this.count = 0; void this.r.device.queue.onSubmittedWorkDone().then(() => { this.cars.destroy(); this.shapes.destroy(); this.move.destroy(); this.close?.shapes.destroy(); }); }
 }

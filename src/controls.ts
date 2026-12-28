@@ -7,8 +7,8 @@ import type { Walker } from './walk.ts';
 export function bindControls(el: HTMLElement, cam: Camera, walker: Walker, changed: () => void, click: (x: number, y: number) => void) {
   const pts = new Map<number, { x: number; y: number }>();
   let moved = 0, rotate = false, grab: [number, number] | null = null;
-  const look = (dx: number, dy: number) => { const k = .9 / cam.h; cam.goal.yaw -= dx * k; cam.goal.pitch -= dy * k; };
-  const stride = (f: number, r: number) => { const s = Math.sin(cam.goal.yaw), c = Math.cos(cam.goal.yaw); walker.move(s * f + c * r, c * f - s * r); };
+  const look = (dx: number, dy: number) => { const k = .9 / cam.h; if (cam.mount) { cam.mount.look(-dx * k * 2.5, -dy * k * 2); return; } cam.goal.yaw -= dx * k; cam.goal.pitch -= dy * k; };
+  const stride = (f: number, r: number) => { if (cam.mount) return; const s = Math.sin(cam.goal.yaw), c = Math.cos(cam.goal.yaw); walker.move(s * f + c * r, c * f - s * r); };
   const orbit = (dx: number, dy: number) => { cam.goal.yaw += dx * .005; cam.goal.pitch += dy * .005; };
   /** Shift so the ground point grabbed at pointer-down stays under the pointer. */
   const pan = (dx: number, dy: number, x: number, y: number) => {
@@ -89,6 +89,6 @@ export function bindControls(el: HTMLElement, cam: Camera, walker: Walker, chang
     g.x += s * f + c * r; g.y += c * f - s * r; g.yaw += (on('e') - on('q')) * dt * 1.4; g.pitch += (on('r') - on('f')) * dt; g.dist *= Math.exp((on('-') - on('+', '=')) * dt * 1.6);
     changed(); requestAnimationFrame(tick);
   };
-  el.addEventListener('keydown', (e) => { const k = e.key.toLowerCase(); if (e.metaKey || e.ctrlKey || e.altKey || !KEYS.includes(k)) return; e.preventDefault(); cam.interrupt(); walker.stop(); const idle = !held.size; held.add(k); if (idle) { last = performance.now(); requestAnimationFrame(tick); } });
+  el.addEventListener('keydown', (e) => { const k = e.key.toLowerCase(); if (e.metaKey || e.ctrlKey || e.altKey || !KEYS.includes(k) || cam.mount) return; e.preventDefault(); cam.interrupt(); walker.stop(); const idle = !held.size; held.add(k); if (idle) { last = performance.now(); requestAnimationFrame(tick); } });
   el.addEventListener('keyup', (e) => held.delete(e.key.toLowerCase())); el.addEventListener('blur', () => { held.clear(); el.classList.remove('mouse'); });
 }

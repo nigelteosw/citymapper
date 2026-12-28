@@ -1,4 +1,4 @@
-// Checks in Safari's engine, which every iPhone browser uses, that vehicles can be seen both while the view rests and while it moves.
+// Checks in Safari's engine, which every iPhone browser uses, that vehicles and ships can be seen both while the view rests and while it moves.
 // swift test/safari.swift <url> [width height]
 import Cocoa
 import WebKit
@@ -9,11 +9,15 @@ const c = __city, r = c.r, go = (o) => { Object.assign(c.cam.goal, o); Object.as
 go({ x: 30150, y: 29550, dist: 160, yaw: .6, pitch: .3 }); c.loader.look(); await wait(300); while (c.loader.remaining) await wait(50);
 document.getElementById('cars').click(); for (let k = 0; !(c.cars && c.cars.count); k++) { if (k > 300) return 'FAIL no traffic'; await wait(50); } await wait(2500);
 const pixels = () => { const k = document.createElement('canvas'); k.width = 600; k.height = 400; const x = k.getContext('2d'); x.drawImage(r.canvas, 0, 0, 600, 400); return x.getImageData(0, 0, 600, 400).data; };
-const seen = (draw) => { draw(); const on = pixels(), own = c.cars.draw; c.cars.draw = () => {}; draw(); const off = pixels(); delete c.cars.draw; let n = 0; for (let i = 0; i < on.length; i += 4) if (Math.abs(on[i] - off[i]) + Math.abs(on[i + 1] - off[i + 1]) + Math.abs(on[i + 2] - off[i + 2]) > 40) n++; return n; };
-const say = (what, smooth, n) => log.push((n > 300 && r.smooth === smooth ? 'ok   ' : 'FAIL ') + what + ': vehicles cover ' + n + ' of 240000 pixels');
+const seen = (draw, what) => { draw(); const on = pixels(); what.draw = () => {}; draw(); const off = pixels(); delete what.draw; let n = 0; for (let i = 0; i < on.length; i += 4) if (Math.abs(on[i] - off[i]) + Math.abs(on[i + 1] - off[i + 1]) + Math.abs(on[i + 2] - off[i + 2]) > 40) n++; return n; };
+const say = (what, smooth, n) => log.push((n > 300 && r.smooth === smooth ? 'ok   ' : 'FAIL ') + what + ' cover ' + n + ' of 240000 pixels'), at = async (hour) => { const h = document.getElementById('hour'); h.value = hour; h.oninput(new Event('input')); await wait(1500); };
+const both = async (when, name, what) => { say(when + ' at rest: ' + name, true, seen(() => r.animate(c.cam), what)); r.smooth = false; say(when + ' moving: ' + name, false, seen(() => r.render(c.cam), what)); r.smooth = true; c.invalidate(); await wait(300); };
+for (const hour of [10, 21]) { await at(hour); await both(hour + ':00', 'vehicles', c.cars); }
+document.getElementById('cars').click(); document.getElementById('ships').click(); for (let k = 0; !c.ships; k++) { if (k > 300) return 'FAIL no ships'; await wait(50); }
 for (const hour of [10, 21]) {
-  const h = document.getElementById('hour'); h.value = hour; h.oninput(new Event('input')); await wait(1500); say(hour + ':00 at rest', true, seen(() => r.animate(c.cam)));
-  r.smooth = false; say(hour + ':00 moving', false, seen(() => r.render(c.cam))); r.smooth = true; c.invalidate(); await wait(300);
+  await at(hour); const s = c.ships.all.find((k) => k.m.kind === 0), look = async (x, y) => { go({ x, y, dist: 700, yaw: .6, pitch: .4 }); c.loader.look(); await wait(300); while (c.loader.remaining) await wait(50); await wait(2000); };
+  await look(s.at.x, s.at.y); await both(hour + ':00', 'ships under way', c.ships);
+  await look(5400, 27010); say(hour + ':00 at rest: ships in port', true, seen(() => r.render(c.cam), c.moored)); r.smooth = false; say(hour + ':00 moving: ships in port', false, seen(() => r.render(c.cam), c.moored)); r.smooth = true; c.invalidate(); await wait(300);
 }
 return log.join('\\n');
 """

@@ -7,6 +7,11 @@ const MIN = 40, MAX = 70000;
 /** How quickly `cur` closes on `goal`, per second: normally, under a finger, and coasting after a flick. */
 const EASE = 14, TOUCH = 50, COAST = 3.5;
 
+/** A view held by something else, such as a car: the eye, where it looks, how it leans, how wide it sees, and how near it draws. */
+export interface Mount { eye: Vec3; yaw: number; pitch: number; roll: number; fov: number; near: number; moving: boolean;
+  /** Ground speed (m/s), so that what lies ahead can be fetched in time. */
+  vx: number; vy: number }
+
 /** Orbit camera about a ground point. `goal` is where input puts it; `cur` eases toward it. */
 export class Camera {
   cur: Pose; goal: Pose;
@@ -15,6 +20,10 @@ export class Camera {
   vp: Mat4 = new Float64Array(16); planes: number[][] = [];
   /** At street level: x, y is where you stand and pitch may look up. */
   walk = false;
+  /** While set, the view comes from here, and `cur` and `goal` only follow. Set together with `walk`. */
+  mount: Mount | null = null;
+  /** Angle seen from top to bottom. */
+  fov = FOV;
   /** A finger is on the map. */
   held = false;
   private rate = EASE;
@@ -25,6 +34,8 @@ export class Camera {
 
   /** Advance easing; true while still moving. */
   update(dt: number): boolean {
+    if (this.mount) return this.ride(this.mount);
+    this.fov = FOV;
     const g = this.goal, c = this.cur, k = 1 - Math.exp(-dt * this.rate), trip = this.trip;
     if (trip) {
       trip.t = Math.min(1, trip.t + dt / trip.seconds); Object.assign(g, trip.at(trip.t)); Object.assign(c, g);
@@ -48,9 +59,15 @@ export class Camera {
     this.planes = planes(this.vp);
     return moving;
   }
+  private ride(m: Mount): boolean {
+    this.trip = null; Object.assign(this.goal, { x: m.eye[0], y: m.eye[1], dist: 120, yaw: m.yaw, pitch: m.pitch }); Object.assign(this.cur, this.goal);
+    const cp = Math.cos(m.pitch), sp = Math.sin(m.pitch), s = Math.sin(m.yaw), c = Math.cos(m.yaw), a = Math.cos(m.roll), b = Math.sin(m.roll), right: Vec3 = [c, -s, 0];
+    this.fwd = [s * cp, c * cp, -sp]; const up = cross(right, this.fwd); this.right = [0, 1, 2].map((i) => right[i]! * a - up[i]! * b) as Vec3; this.up = [0, 1, 2].map((i) => up[i]! * a + right[i]! * b) as Vec3;
+    this.eye = m.eye; this.z = this.ground(m.eye[0], m.eye[1]); this.fov = m.fov; this.vp = mul(perspective(m.fov, this.w / this.h, m.near), viewRotation(this.right, this.up, this.fwd)); this.planes = planes(this.vp); return m.moving;
+  }
   /** Unit ray through a pixel. */
   ray(px: number, py: number, p: Vec3[] = [this.right, this.up, this.fwd]): Vec3 {
-    const t = Math.tan(FOV / 2), x = (px / this.w * 2 - 1) * t * this.w / this.h, y = (1 - py / this.h * 2) * t;
+    const t = Math.tan(this.fov / 2), x = (px / this.w * 2 - 1) * t * this.w / this.h, y = (1 - py / this.h * 2) * t;
     return norm([0, 1, 2].map((i) => p[0]![i]! * x + p[1]![i]! * y + p[2]![i]!) as Vec3);
   }
   /** Where that ray meets the horizontal plane through the orbit point. */
@@ -102,6 +119,7 @@ export class Camera {
   }
   /** The view this one is heading for: the end of a trip, or wherever input has put the goal. */
   ahead(): Camera {
+    if (this.mount) { const m = this.mount, c = new Camera(this.goal, this.ground); c.walk = true; c.w = this.w; c.h = this.h; c.mount = { ...m, eye: [m.eye[0] + m.vx * 3, m.eye[1] + m.vy * 3, m.eye[2]] }; c.update(0); return c; }   // three seconds on
     const p = this.trip ? this.trip.at(1) : this.goal, c = new Camera(p, this.ground);
     c.walk = this.walk; c.w = this.w; c.h = this.h; Object.assign(c.goal, p); Object.assign(c.cur, p); c.update(0); return c;
   }

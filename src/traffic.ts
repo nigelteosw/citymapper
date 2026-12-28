@@ -74,6 +74,11 @@ export function decode(raw: Uint8Array): Net {
 /** Where the eye is, which way it looks, half the angle it takes in, and pixels per metre at one metre. */
 export interface Eye { x: number; y: number; z: number; dx: number; dy: number; wide: number; px: number }
 
+/** A vehicle driven by hand, which the traffic must not run into: its middle, direction, half length and width, and speed. */
+export interface You { x: number; y: number; z: number; dx: number; dy: number; long: number; wide: number; v: number;
+  /** It has just been put here: make room. */
+  fresh?: boolean }
+
 export class Traffic {
   /** Vehicles on the road, and how far off (m) they stop being drawn. */
   count = 0; range = 0; time = 0;
@@ -194,14 +199,16 @@ export class Traffic {
   }
 
   /** Move everything on by one step. */
-  step(eye: Eye, dt = TICK) {
+  step(eye: Eye, dt = TICK, you?: You) {
     this.time += dt; const n = this.net, now = this.now, t = this.time; this.was.set(now); this.look(eye);
+    if (you?.fresh) for (let i = 0; i < this.most; i++) if (this.state[i] && Math.hypot(now[i * 6]! - you.x, now[i * 6 + 1]! - you.y) < 14 + you.long) this.remove(i);
     for (let i = 0; i < this.most; i++) {
       if (!this.state[i]) continue; if (this.state[i] === 3) { this.remove(i); continue; }
       const K = KINDS[this.kind[i]!]!, d = this.link[i]!, len = n.length[d >> 1]!, line = len - n.stop[d]!, v = this.v[i]!, nx = this.next[i]!; let s = this.s[i]!, gap = 1e3, dv = 0;
       const crossing = s > line, a = this.ahead[i]!;
       if (a >= 0 && this.follows(i, a)) { gap = this.s[a]! - s - KINDS[this.kind[a]!]!.long; dv = v - this.v[a]!; }
       else if (nx >= 0) { const b = this.tail.get(this.key(nx, this.nlane[i]!)); if (b !== undefined && b !== i) { gap = line + this.turn[i]! - s + this.s[b]! - n.start[nx]! - KINDS[this.kind[b]!]!.long; dv = v - this.v[b]!; } }
+      if (you) { const q = this.behind(i, you); if (q < gap) { gap = Math.max(q, .2); dv = v - this.along; } }
       let want = this.wish(i); const left = line - s, brake = v * v / 5;
       if (crossing) want = Math.min(want, this.slow[i]!);
       else {
@@ -236,6 +243,15 @@ export class Traffic {
       const e = d >> 1, rate = CROWD[n.cls[e]!]! * n.kmh[e]! / 3.6 * .85 * dt;
       for (let l = 0, w = this.ways(d); l < w; l++) { const q = this.tail.get(this.key(d, l)); if (this.random() < rate && (q === undefined || this.s[q]! > 22 + n.start[d]!)) this.add(d, l, n.start[d]!); }
     }
+  }
+
+  private along = 0;
+  /** Clear road (m) between vehicle i and the hand-driven one, if that is in its path; `along` is then how fast it moves the same way. */
+  private behind(i: number, y: You): number {
+    const o = i * 6, w = this.now, fx = w[o]!, fy = w[o + 1]!; let rx = y.x - fx, ry = y.y - fy; if (Math.abs(rx) > 90 || Math.abs(ry) > 90 || Math.abs(y.z - w[o + 2]!) > 3) return 1e3;
+    const K = KINDS[this.kind[i]!]!, dx = (fx - w[o + 3]!) / K.base, dy = (fy - w[o + 4]!) / K.base; rx = y.x - fx; ry = y.y - fy;
+    const cos = Math.abs(dx * y.dx + dy * y.dy), sin = Math.abs(dx * y.dy - dy * y.dx), on = rx * dx + ry * dy, off = Math.abs(rx * -dy + ry * dx); if (on < 0 || off > 1.05 + y.wide * cos + y.long * sin) return 1e3;
+    this.along = y.v * (dx * y.dx + dy * y.dy); return on - y.long * cos - y.wide * sin - K.nose;
   }
 
   /** Write what the GPU needs, farthest first; those within `close` metres of the eye come last. Returns how many in all, and how many are close. */

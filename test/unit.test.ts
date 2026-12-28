@@ -5,6 +5,7 @@ import test from 'node:test';
 import { decodeTile, type Manifest } from '../src/format.ts';
 import { mul, ortho, perspective, planes, sunDirection } from '../src/math.ts';
 import { fold, search } from '../src/search.ts';
+import { COARSE, HALVES, type PlanInfo } from '../src/masterplan.ts';
 import type { Entry } from '../src/labels.ts';
 
 const dir = new URL('../public/city/', import.meta.url), m = JSON.parse(fs.readFileSync(new URL('manifest.json', dir), 'utf8')) as Manifest;
@@ -62,4 +63,13 @@ test('walkers cannot pass through walls', async () => {
   const cam = { goal: { x: 0, y: 20 } }, w = new Walker(cam as never, () => [{ x: 0, y: 0, walls }], () => 0);
   w.move(200, 0); assert.ok(cam.goal.x < 10, `stopped at ${cam.goal.x}`);
   const [x, y] = w.open(20, 20); assert.ok(x < 10 || x > 30 || y < 10 || y > 30, 'placed outside the building');
+});
+
+test('Master Plan grid is complete and puts known places in the right zone', () => {
+  const p = JSON.parse(fs.readFileSync(new URL('masterplan.json', dir), 'utf8')) as PlanInfo;
+  const [z, q] = ['masterplan', 'masterplan-ratio'].map((f) => gunzipSync(fs.readFileSync(new URL(f + '.bin', dir)))) as [Buffer, Buffer];
+  assert.equal(z.length, p.w * p.h); assert.equal(q.length, z.length); assert.equal(p.w % (HALVES * COARSE), 0); assert.equal(p.h % COARSE, 0);
+  assert.ok(z.every((v) => v <= p.zones.length) && q.every((v) => v < p.ratios.length) && p.zones.every(([, c]) => /^#[0-9a-f]{6}$/.test(c)));
+  const at = (x: number, y: number) => p.zones[z[Math.floor((p.y - y) / p.cell) * p.w + Math.floor((x - p.x) / p.cell)]! - 1]?.[0];
+  assert.equal(at(45700, 36500), 'Port / airport'); assert.equal(at(1.4e4, 33000), 'Business 2'); assert.equal(at(28300, 51000 - 600), undefined);
 });

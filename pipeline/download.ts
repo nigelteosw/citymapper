@@ -17,6 +17,7 @@ const GOV: Record<string, string> = {
   'sla_polygons.geojson': 'd_29f066d67df3eae91df8a42f443863c8',
   'lta_busstop.geojson': 'd_3f172c6feb3f4f92a2f47d93eed2908a',
   'mrt_exits.geojson': 'd_b39d3a0871985372d7e1637193335da5',
+  'masterplan.geojson': 'd_7a03324bed531cdff76a16239b0e84e1',
   'subzones.geojson': 'd_704b5fbe9ee060fee8c73287ea023668',
 };
 const DEM = (lon: string) => `https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N01_00_E${lon}_00_DEM/Copernicus_DSM_COG_10_N01_00_E${lon}_00_DEM.tif`;

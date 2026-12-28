@@ -61,10 +61,13 @@ body.street :is(#zin, #zout, #tilt, .zoom) { display: none; }
 
 .tools { position: fixed; right: var(--gap); bottom: var(--foot); height: 60px; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 14px; }
 .tools label { display: flex; align-items: center; color: var(--soft); } .tools select { color: var(--ink); background: var(--panel); padding: 0 4px 0 8px; } .tools select:hover { background: var(--hover); }
+#plan[aria-pressed=true] { background: var(--accent); color: var(--on-accent); } #plan:disabled { opacity: .6; cursor: default; }
 .tools #about { border-left: 1px solid var(--line); border-radius: 0 7px 7px 0; padding: 0 12px; }
 #legend { position: fixed; right: var(--gap); bottom: calc(var(--foot) + 68px); padding: 12px 14px; max-width: 300px; font-size: 13px; }
 #legend .bar { width: 230px; height: 8px; border-radius: 4px; margin-bottom: 4px; } #legend .ends { display: flex; justify-content: space-between; }
 #legend .key { display: flex; gap: 8px; align-items: center; } #legend i { flex: none; width: 11px; height: 11px; border-radius: 3px; }
+#legend:has(.zones) { max-width: 260px; max-height: calc(100vh - 480px); min-height: 120px; overflow: auto; } #legend .zones b { display: block; margin-bottom: 4px; } #legend * + .zones { margin-top: 12px; } #legend .zones i { box-shadow: inset 0 0 0 1px #06110d33; }
+#card .zone { display: flex; gap: 10px; margin-top: 12px; } #card .zone i { flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: 4px; box-shadow: inset 0 0 0 1px #06110d33; }
 #hint { position: fixed; left: 50%; bottom: calc(var(--foot) + 72px); transform: translateX(-50%); padding: 10px 16px; max-width: calc(100vw - 2 * var(--gap)); width: max-content; text-align: center; font-weight: 550; pointer-events: none; }
 
 dialog { border: 0; border-radius: 12px; padding: 24px; width: min(560px, calc(100vw - 28px)); color: inherit; background: var(--panel); box-shadow: 0 10px 50px #0005; } dialog::backdrop { background: #06110d80; }
@@ -82,6 +85,7 @@ dialog button { background: var(--accent); color: var(--on-accent); margin-top: 
   .time { right: var(--gap); width: auto; padding: 0 112px 0 14px; gap: 12px; } #clock { font-size: 18px; width: 50px; }
   .tools { background: none; box-shadow: none; padding: 0 6px 0 0; } .tools label span { display: none; } .tools select { width: 100px; }
   .tools #about { position: fixed; left: var(--gap); bottom: calc(var(--foot) + 72px); border: 0; border-radius: 10px; background: var(--panel); box-shadow: var(--shade); }
+  .tools #plan { position: fixed; left: calc(var(--gap) + 84px); bottom: calc(var(--foot) + 72px); border-radius: 10px; box-shadow: var(--shade); } .tools #plan:not([aria-pressed=true]) { background: var(--panel); } #legend:has(.zones) { max-height: 32vh; }
   #hint { left: var(--gap); transform: none; max-width: calc(100vw - 96px); bottom: calc(var(--foot) + 118px); text-align: left; } #legend { right: auto; left: var(--gap); bottom: calc(var(--foot) + 118px); }
 }
 @media (prefers-reduced-motion: reduce) { #load i { transition: none; } }

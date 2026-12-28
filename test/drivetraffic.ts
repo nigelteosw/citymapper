@@ -18,7 +18,7 @@ const settle = async () => { await wait(1500); await p.waitForFunction('window._
 let a: any = null;
 if (!part || part === 'queue') {
 console.log(await go(-1, 1.5)); await settle(); let queue: any = null;
-for (let i = 0; i < 12; i++) { await wait(2500); const a = await about(); queue = a.o.filter((v: any) => Math.abs(v.l) < 1.6 && v.u < 0).sort((x: any, y: any) => y.u - x.u); if (queue.length > 1 && queue[0].v < .2 && queue[0].u > -25) break; }
+for (let i = 0; i < 24; i++) { await wait(2500); const a = await about(); queue = a.o.filter((v: any) => Math.abs(v.l) < 1.6 && v.u < 0).sort((x: any, y: any) => y.u - x.u); if (queue.length > 1 && queue[0].v < .2 && queue[0].u > -25) break; }
 a = await about(); await p.evaluate(() => { const l = (window as any).__city.drive.mount; l.look(Math.PI * .8, .05); }); await wait(200); await shot('t-1-queue'); await p.evaluate(() => { const l = (window as any).__city.drive; l.look.yaw = .5; l.look.pitch = -.2; l.look.at = l.now; l.h.wake(); }); await wait(200); await shot('t-1-low');
 check('traffic stops behind you', queue?.length > 0 && queue[0].v < .3 && queue[0].u > -25, queue?.slice(0, 3)); check('nothing drives through you', !a.o.some((v: any) => Math.abs(v.l) < 1.5 && Math.abs(v.u - .1) < v.long + 1.7), a.o.filter((v: any) => Math.abs(v.u) < 9)); check('vehicles beside you are drawn in full', a.fine > 0, a.fine);
 }

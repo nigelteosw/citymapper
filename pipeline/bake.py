@@ -27,7 +27,7 @@ NEXT = f'{WORK}/city-next'          # tiles are written here, then moved into pl
 Q, ZQ, Z0 = 32.0, 100.0, 60.0       # xy: 1/32 m from tile corner - 512 m; z: 1 cm from -60 m
 CL = 64
 WALL, ROOF, GROUND, TREE = 0, 1, 2, 3
-LAYER_LOD = {15: 2, 16: 4, 17: 6.5, 18: 10, 19: 12, 12: 5, 20: 5, 21: 9, 25: 1.6, 26: 1.2}
+LAYER_LOD = {15: 2, 16: 4, 17: 6.5, 18: 10, 19: 12, 12: 5, 20: 5, 21: 9, 25: 1.6, 26: 1.2, 27: .15, 28: .15, 29: .15}
 CROWN = np.array([2.7, 2.05, 2.5, 5.2, 2.6, 4.6])        # tallest a tree of each species grows, in crown radii (see tree() in src/shaders.ts)
 
 
@@ -196,6 +196,7 @@ def init():
     DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
     PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
     shapely.prepare(G['SG'])
+    global HO; HO = shapely.STRtree(G['holes'])
     global SCHOOL, SCHOOLS; SCHOOLS = gpd.read_file(f'{WORK}/schools.gpkg'); SCHOOLS = SCHOOLS.iloc[np.argsort(SCHOOLS.area)].reset_index(drop=True); SCHOOL = shapely.STRtree(SCHOOLS.geometry.values)   # smallest grounds first
 
 
@@ -207,6 +208,7 @@ def solid(material, c):
 def bake(ij):
     i, j = ij; s = Tile(i, j); box = shapely.box(s.x, s.y, s.x + TILE, s.y + TILE)
     sg = G['SG'].intersects(box); M = G['M']
+    cut = HO.query(box, predicate='intersects'); cut_all = shapely.union_all(G['holes'][cut]) if len(cut) else None       # open cuttings
     for name, mat in M.items():
         if name not in PT: continue
         idx = PT[name].query(box, predicate='intersects')
@@ -216,12 +218,13 @@ def bake(ij):
         u = shapely.union_all(shapely.intersection(shapely.make_valid(G['polys'][name][idx]), clip), grid_size=.03)
         if mat > 2 and name not in ('water', 'pave'): u = shapely.intersection(u, G['SG'])
         if mat > 2: u = shapely.simplify(u, .2)
+        if len(cut): u = shapely.difference(u, cut_all)
         drape(s, u, mat, not sg)
     k = (MT[:, 0] == i) & (MT[:, 1] == j)
     if k.any():
         q, inf, mt = [a[k] for a in G['marks']]; o = np.argsort(mt * 4096 + morton((q[:, 0, 0] - s.x) / 32, (q[:, 0, 1] - s.y) / 32), kind='stable'); q, inf, mt = q[o], inf[o], mt[o]
         q = np.dstack([q, TERR(q[:, :, 0], q[:, :, 1])]); q[:, :, 2] += poke(q)[:, None]; t = np.stack([q[:, [0, 1, 2]], q[:, [0, 2, 3]]], 1).reshape(-1, 3, 3); mt = np.repeat(mt, 2)
-        for v in (25, 26): w = mt == v; s.tris(GROUND, t[w], mt[w], np.stack([inf, inf | 1 << 26], 1).ravel()[w], np.full(w.sum(), LAYER_LOD[v]))
+        for v in (25, 26, 27, 28, 29): w = mt == v; s.tris(GROUND, t[w], mt[w], np.stack([inf, inf | 1 << 26], 1).ravel()[w], np.full(w.sum(), LAYER_LOD[v]))
     bl, meta = [], []
     rows = np.nonzero((BT[:, 0] == i) & (BT[:, 1] == j) & B.keep.values)[0]
     cen = shapely.get_coordinates(shapely.centroid(B.geometry.values[rows])) if len(rows) else np.zeros((0, 2))
@@ -313,7 +316,7 @@ def bake(ij):
         s.tris(ROOF, np.concatenate(RT), np.zeros(len(RB), int), np.array(RB), np.array(RL))
     k = np.nonzero((DT[:, 0] == i) & (DT[:, 1] == j))[0]
     if len(k):
-        lod = np.array([{16: 5, 32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6}[m] for m in DM[k]], float)
+        lod = np.array([{16: 5, 32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6, 46: 4, 47: 3, 48: 4, 49: 1}[m] for m in DM[k]], float); lod[DI[k] >> 27 & 1 > 0] = 4
         s.tris(ROOF, G['D'][k], DM[k], DI[k], lod)
     pk = np.floor((PI[:, :2] - [X0, Y0]) / TILE).astype(int); k = PI[(pk[:, 0] == i) & (pk[:, 1] == j)]
     if len(k):

@@ -29,6 +29,8 @@ export class Loader {
   private have = new Set<string>(); private cached = new Set<string>();
   private tries = new Map<string, number>(); private resting = new Set<string>();
   private busy = new Map<Worker, Map<string, Job>>();
+  /** Unpacked files that wait for their turn to be handed to the GPU. */
+  private landed: { job: Job; tile: TileData; raised?: Raised | null }[] = [];
   private base = new Map<TileInfo, number>(); private at = new Map<string, TileInfo>();
   private records = new Map<TileInfo, Uint32Array>(); private metas = new Map<TileInfo, Promise<Meta[]>>();
   private m: Manifest; private r: Renderer; private surfaces: Surfaces; private view: () => View; private onTile: () => void;
@@ -84,9 +86,9 @@ export class Loader {
   }
 
   private fill() {
-    let flying = 0; const out = new Set<string>(); for (const jobs of this.busy.values()) for (const [k, j] of jobs) { out.add(k); flying += size(j); }
+    let flying = 0; const here = new Set(this.landed.map((q) => key(q.job))), out = new Set<string>(); for (const jobs of this.busy.values()) for (const [k, j] of jobs) { out.add(k); flying += size(j); }
     for (const q of this.queue) {
-      const k = key(q); if (out.has(k) || this.resting.has(k)) continue;
+      const k = key(q); if (out.has(k) || here.has(k) || this.resting.has(k)) continue;
       const free = [...this.busy].sort((a, b) => a[1].size - b[1].size)[0]; if (!free || flying > FLIGHT || out.size >= this.most) return;
       out.add(k); free[1].set(k, { tile: q.tile, level: q.level }); flying += size(q); free[0].postMessage({ id: k, url: partUrl(q.tile, q.level), v: q.tile.v[q.level] });
     }
@@ -94,15 +96,27 @@ export class Loader {
   private done(w: Worker, e: Done) {
     const jobs = this.busy.get(w), job = jobs?.get(e.id); if (!jobs || !job) return;
     jobs.delete(e.id);
-    if (e.tile) {
-      const { tile, level } = job, [x, y] = corner(this.m, tile), base = this.base.get(tile)!;
-      this.r.addTile(e.tile, base); if (e.raised) this.surfaces.add(x, y, e.raised); this.have.add(e.id); this.tries.delete(e.id);
-      this.tiles.push({ x, y, key: base, walls: e.tile.prims[0] }); if (level === 0) this.records.set(tile, e.tile.buildings);
-      const at = this.queue.findIndex((q) => q.tile === tile && q.level === level), was = at < 0 ? undefined : this.queue.splice(at, 1)[0];
-      if (was?.seen && !this.cached.has(e.id)) this.got += size(job);
-      this.cached.add(e.id); this.count();
-    } else this.failed(e.id, e.error);
+    if (e.tile) this.landed.push({ job, tile: e.tile, raised: e.raised }); else this.failed(e.id, e.error);
     this.fill(); this.onTile();
+  }
+  /**
+   * Hand unpacked files to the GPU, most useful first, and stop once this frame's share of time is spent; true if some are left for the next.
+   * Several arrive at once, and taking them all in would hold up the frame. While the first view loads nothing moves yet, so that may take longer.
+   */
+  land(ms = this.settled ? 1.5 : 8): boolean {
+    if (!this.landed.length) return false;
+    const end = performance.now() + ms, rank = new Map(this.queue.map((q, i) => [key(q), i])), place = (q: { job: Job }) => rank.get(key(q.job)) ?? Infinity;
+    this.landed.sort((a, b) => { const p = place(a), q = place(b); return p === q ? 0 : p - q; });
+    do this.take(this.landed.shift()!); while (this.landed.length && performance.now() < end);
+    this.count(); this.fill(); this.onTile(); return this.landed.length > 0;
+  }
+  private take({ job, tile: t, raised }: { job: Job; tile: TileData; raised?: Raised | null }) {
+    const { tile, level } = job, id = key(job), [x, y] = corner(this.m, tile), base = this.base.get(tile)!;
+    this.r.addTile(t, base); if (raised) this.surfaces.add(x, y, raised); this.have.add(id); this.tries.delete(id);
+    this.tiles.push({ x, y, key: base, walls: t.prims[0] }); if (level === 0) this.records.set(tile, t.buildings);
+    const at = this.queue.findIndex((q) => q.tile === tile && q.level === level), was = at < 0 ? undefined : this.queue.splice(at, 1)[0];
+    if (was?.seen && !this.cached.has(id)) this.got += size(job);
+    this.cached.add(id);
   }
   private failed(k: string, why?: string) {
     const n = (this.tries.get(k) ?? 0) + 1; this.tries.set(k, n); this.resting.add(k);

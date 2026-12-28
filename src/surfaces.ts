@@ -6,8 +6,8 @@
  */
 import type { Vec3 } from './math.ts';
 
-/** Materials of roof triangles, as numbered in pipeline/decks.py and street.py: road, track, footbridge and stair tops; and concrete and parapets. */
-const TOPS = new Set([16, 32, 33, 34, 35, 36, 43]), SIDES = new Set([37, 45]);
+/** Materials of roof triangles, as numbered in pipeline/decks.py and street.py: road, track, footbridge and stair tops, and tunnel floors; and concrete, parapets and tunnel walls. */
+const TOPS = new Set([16, 32, 33, 34, 35, 36, 43, 48]), SIDES = new Set([37, 45, 47]), CEILING = 46;
 /** Height of the ground's road surface over the bare terrain; see layer() in src/shaders.ts and SURFACE in pipeline/network.py. */
 export const ROAD = .24;
 /** Tiles are indexed in squares this wide, from `EDGE` metres outside them, as a triangle may reach a little beyond its own tile. */
@@ -15,29 +15,29 @@ const CELL = 16, EDGE = 40, SPAN = 1000 + 2 * EDGE, ROW = Math.ceil(SPAN / CELL)
 
 /** Raised surfaces of one tile file, in metres from the tile's corner. Lists `ids[at[c]..at[c + 1]]` name what touches square c. */
 export interface Raised {
-  /** Nine numbers a triangle: three corners. */
-  tops: Float32Array; topAt: Uint32Array; topIds: Uint32Array;
+  /** Nine numbers a triangle: three corners. `lid` marks those that are the roof of a tunnel. */
+  tops: Float32Array; lid: Uint8Array; topAt: Uint32Array; topIds: Uint32Array;
   /** Six numbers for each upright face: x0, y0, x1, y1, bottom, top. */
   sides: Float32Array; sideAt: Uint32Array; sideIds: Uint32Array;
 }
 
 /** Pick the raised surfaces out of a tile file's roof triangles; null if it has none. Runs in the worker. */
 export function raised(tris: Uint32Array): Raised | null {
-  const tops: number[] = [], sides: number[] = [], p = new Float64Array(9);
+  const tops: number[] = [], lid: number[] = [], sides: number[] = [], p = new Float64Array(9);
   for (let i = 0; i < tris.length; i += 6) {
-    const m = tris[i + 4]! >>> 16, top = TOPS.has(m); if (!top && !SIDES.has(m)) continue;
+    const m = tris[i + 4]! >>> 16, top = TOPS.has(m) || m === CEILING; if (!top && !SIDES.has(m)) continue;
     for (let k = 0; k < 3; k++) { const v = tris[i + k]!; p[k * 3] = (v & 0xffff) / 32 - 512; p[k * 3 + 1] = (v >>> 16) / 32 - 512; }
     p[2] = (tris[i + 3]! & 0xffff) / 100 - 60; p[5] = (tris[i + 3]! >>> 16) / 100 - 60; p[8] = (tris[i + 4]! & 0xffff) / 100 - 60;
     const ax = p[3]! - p[0]!, ay = p[4]! - p[1]!, az = p[5]! - p[2]!, bx = p[6]! - p[0]!, by = p[7]! - p[1]!, bz = p[8]! - p[2]!;
     const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx, n = Math.hypot(nx, ny, nz); if (n < 1e-6) continue;
-    if (top) { if (Math.abs(nz) > n * .5) tops.push(...p); continue; }
+    if (top) { if (Math.abs(nz) > n * .5) { tops.push(...p); lid.push(+(m === CEILING)); } continue; }
     if (Math.abs(nz) > n * .2) continue;
     let a = 0, b = 3, far = -1; for (const [u, v] of [[0, 3], [3, 6], [6, 0]] as const) { const d = Math.hypot(p[u]! - p[v]!, p[u + 1]! - p[v + 1]!); if (d > far) { far = d; a = u; b = v; } }
     const lo = Math.min(p[2]!, p[5]!, p[8]!), hi = Math.max(p[2]!, p[5]!, p[8]!); if (far > .05 && hi - lo > .5) sides.push(p[a]!, p[a + 1]!, p[b]!, p[b + 1]!, lo, hi);
   }
   if (!tops.length && !sides.length) return null;
   const [topAt, topIds] = grid(tops, 9, 3, 3), [sideAt, sideIds] = grid(sides, 6, 2, 2);
-  return { tops: Float32Array.from(tops), topAt, topIds, sides: Float32Array.from(sides), sideAt, sideIds };
+  return { tops: Float32Array.from(tops), lid: Uint8Array.from(lid), topAt, topIds, sides: Float32Array.from(sides), sideAt, sideIds };
 }
 const cell = (v: number) => Math.min(ROW - 1, Math.max(0, Math.floor((v + EDGE) / CELL)));
 /** Which records touch which square. Each record of `size` numbers starts with `points` corners, `step` apart. */
@@ -73,24 +73,26 @@ export class Surfaces {
     for (let a = u < EDGE ? -1 : 0; a <= (u > 1000 - EDGE ? 1 : 0); a++) for (let b = v < EDGE ? -1 : 0; b <= (v > 1000 - EDGE ? 1 : 0); b++) for (const t of this.tiles.get(this.key(x + a * 1000, y + b * 1000)) ?? []) f(t.x, t.y, t.r);
   }
   /** Height of every raised surface over a point, in no order. */
-  private each(x: number, y: number, f: (z: number) => void) {
+  private each(x: number, y: number, f: (z: number, lid: boolean) => void) {
     this.near(x, y, (ox, oy, r) => {
       const px = x - ox, py = y - oy, c = cell(py) * ROW + cell(px), t = r.tops;
       for (let q = r.topAt[c]!; q < r.topAt[c + 1]!; q++) {
         const i = r.topIds[q]! * 9, x0 = t[i]!, y0 = t[i + 1]!, ax = t[i + 3]! - x0, ay = t[i + 4]! - y0, bx = t[i + 6]! - x0, by = t[i + 7]! - y0, d = ax * by - ay * bx, u = ((px - x0) * by - (py - y0) * bx) / d, v = (ax * (py - y0) - ay * (px - x0)) / d;
         // corners are rounded to 1/32 m, so neighbours may leave a hairline between them: reach 6 cm past every edge
         const e = .06 / Math.abs(d); if (u < -e * Math.hypot(bx, by) || v < -e * Math.hypot(ax, ay) || u + v > 1 + e * Math.hypot(bx - ax, by - ay)) continue;
-        f(t[i + 2]! + u * (t[i + 5]! - t[i + 2]!) + v * (t[i + 8]! - t[i + 2]!));
+        f(t[i + 2]! + u * (t[i + 5]! - t[i + 2]!) + v * (t[i + 8]! - t[i + 2]!), r.lid[r.topIds[q]!] === 1);
       }
     });
   }
   /**
    * What someone or something at height z has under them: the highest surface no more than `up` metres above z. Pass your own height, so that on
-   * a flyover you get the flyover, and below it the road below. The ground always counts, as at road level.
+   * a flyover you get the flyover, and below it the road below. The ground counts, as at road level, except over an open cutting.
    */
   at(x: number, y: number, z: number, up = .6): Floor {
-    const g = this.ground(x, y) + ROAD; let best = g; this.each(x, y, (h) => { if (h > best && h <= z + up) best = h; });
-    return { z: best, deck: best > g };
+    const g = this.ground(x, y) + ROAD; let best = -Infinity, low = -Infinity, shut = false;
+    this.each(x, y, (h, lid) => { if (lid) shut = true; else if (h <= z + up && h > best) best = h; if (!lid && h < g - .04 && h > low) low = h; });
+    if (g <= z + up && g >= best && (low === -Infinity || shut)) return { z: g, deck: false };
+    return best > -Infinity ? { z: best, deck: true } : low > -Infinity ? { z: low, deck: true } : { z: g, deck: false };
   }
   /** Height of the lowest raised surface more than `up` above z, or Infinity: what is overhead. It is the top of that surface; bridges are .3 to 1.9 m thick. */
   over(x: number, y: number, z: number, up = .6): number { let low = Infinity; this.each(x, y, (h) => { if (h > z + up && h < low) low = h; }); return low; }
@@ -128,7 +130,7 @@ export class Surfaces {
           best = s; met = true;
         }
       });
-      const under = (s: number) => from[2] + dir[2] * s < this.ground(from[0] + dir[0] * s, from[1] + dir[1] * s) + ROAD;
+      const under = (s: number) => { const x = from[0] + dir[0] * s, y = from[1] + dir[1] * s, z = this.ground(x, y) + ROAD; return from[2] + dir[2] * s < z && !this.at(x, y, z).deck; };
       if (t > 0 && under(t)) { let lo = was, hi = t; for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (under(mid)) hi = mid; else lo = mid; } if (hi < best) { best = hi; met = true; } break; }
       was = t;
     }

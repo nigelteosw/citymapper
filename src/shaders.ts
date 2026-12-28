@@ -103,7 +103,7 @@ fn wall(vi: u32, ii: u32) -> V {
 
 /** Stacking order of ground covers. The first twenty are numbered in order; later ones slot in between. */
 fn layer(m: u32) -> f32 {
-  switch m { case 21u: { return 2.4; } case 23u: { return 11.4; } case 24u: { return 10.5; } case 25u: { return 21.0; } case 26u: { return 22.0; } default: { return f32(m); } }
+  switch m { case 21u: { return 2.4; } case 23u: { return 11.4; } case 24u: { return 10.5; } case 25u: { return 21.0; } case 26u: { return 22.0; } case 27u, 28u, 29u: { return 23.0; } default: { return f32(m); } }
 }
 fn triangle(vi: u32, slot: u32, ground: bool) -> V {
   let c = clusters[visible[slot]];
@@ -514,6 +514,9 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
     var s = surface(v.mat, v.uv, v.rel); if (v.mat >= 32u && v.mat <= 36u && v.id != 0u) { s = paint(s, v, fw); }
     c = s.col; glow = s.glow;
   }
+  if (v.mat >= 46u || (v.mat >= 32u && v.mat <= 36u && (v.id & 0x8000000u) != 0u)) {      // inside a tunnel no daylight counts, only its own lamps
+    return finish(c * select(vec3f(0.42, 0.39, 0.33) * (0.75 + 0.25 * abs(n.z)), vec3f(1.6), v.mat == 49u), v.rel);
+  }
   let lit = c * (ambient(n) + scene.sunCol.rgb * sunlight(v.rel, n));
   return finish(lit + glow, v.rel);
 }
@@ -523,9 +526,9 @@ fn noise(p: vec2f) -> f32 {
   return mix(mix(hash(i), hash(i + vec2f(1, 0)), u.x), mix(hash(i + vec2f(0, 1)), hash(i + vec2f(1, 1)), u.x), u.y);
 }
 fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
-  var t = array<u32, 46>(0u, 0xcfcabdu, 0xb9bdaeu, 0x869e60u, 0x7a985au, 0x44633au, 0xe3d6b2u, 0x93b56cu, 0x8fa07au, 0xc3c1bbu, 0x7fae84u, 0x5f93a8u, 0x7cc7d8u, 0x77797bu, 0x8c8e8eu, 0xd9d4c8u, 0x8f9091u, 0x74767au, 0x65686cu, 0x5a5d62u, 0x8f8a84u,
-    0x80985bu, 0u, 0x4f8a80u, 0x8b8a66u, 0x65686cu, 0x65686cu, 0u, 0u, 0u, 0u, 0u, 0x5a5d62u, 0x65686cu, 0x74767au, 0xd3cfc5u, 0x9a958eu, 0xb5b2aau, 0xc9d0cdu, 0x5e6468u, 0xd6d3cbu, 0x7fa3b8u, 0x7d8a86u, 0xb3aea4u, 0x5a7f96u, 0xd6d3ccu);
-  var s: Surf; s.col = hex(t[min(m, 45u)]); s.gloss = 0.0;
+  var t = array<u32, 50>(0u, 0xcfcabdu, 0xb9bdaeu, 0x869e60u, 0x7a985au, 0x44633au, 0xe3d6b2u, 0x93b56cu, 0x8fa07au, 0xc3c1bbu, 0x7fae84u, 0x5f93a8u, 0x7cc7d8u, 0x77797bu, 0x8c8e8eu, 0xd9d4c8u, 0x8f9091u, 0x74767au, 0x65686cu, 0x5a5d62u, 0x8f8a84u,
+    0x80985bu, 0u, 0x4f8a80u, 0x8b8a66u, 0x65686cu, 0x65686cu, 0x74767au, 0x65686cu, 0x5a5d62u, 0u, 0u, 0x5a5d62u, 0x65686cu, 0x74767au, 0xd3cfc5u, 0x9a958eu, 0xb5b2aau, 0xc9d0cdu, 0x5e6468u, 0xd6d3cbu, 0x7fa3b8u, 0x7d8a86u, 0xb3aea4u, 0x5a7f96u, 0xd6d3ccu, 0x9c9a94u, 0xc9c6bcu, 0x5d6064u, 0xfff1d2u);
+  var s: Surf; s.col = hex(t[min(m, 49u)]); s.gloss = 0.0;
   let far = clamp(length(rel) / 6000.0, 0.0, 1.0);
   if (m == 24u) { s.col = mix(hex(0x9a8f70u), hex(0x66794au), smoothstep(0.35, 0.65, mix(noise(p * 0.045), 0.5, far * 0.6))); s.gloss = 0.35; }
   if ((m >= 16u && m <= 19u) || (m >= 25u && m <= 34u)) { let k = clamp(far * 12.0, 0.0, 1.0); var g = 0.5; if (k < 1.0) { g = mix(noise(p * 0.8), 0.5, k); } s.col *= 0.93 + 0.14 * g; }
@@ -539,11 +542,23 @@ fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
   return s;
 }
 /** Road paint, rails and crossings, drawn from the few numbers each quad carries (see info() in pipeline/ground.py). */
+fn lanes_(q: u32) -> u32 { return (q >> 8u) & 15u; }
 fn paint(base: Surf, v: V, fw: vec2f) -> Surf {
   var s = base; let q = v.id; let half = f32((q >> 12u) & 255u) / 16.0; let lanes = f32((q >> 8u) & 15u); let style = (q >> 20u) & 15u;
   let a = v.soft.x; let y = v.soft.y; let fa = max(fw.x, 1e-3); let fy = max(fw.y, 1e-3); let run = y + f32(q & 255u) * 12.0 / 256.0;
   let white = hex(0xf1f1ecu); let yellow = hex(0xe3b83au);
   var w = 0.0; var ye = 0.0;
+  if (style == 7u) {                                                             // a surveyed line: solid, or (painted, cycle) metres
+    var cut = array<vec2f, 9>(vec2f(1, 1), vec2f(2, 6), vec2f(2, 12), vec2f(4, 6), vec2f(1, 2), vec2f(0.2, 0.5), vec2f(0.375, 0.75), vec2f(3, 6), vec2f(1, 4)); let d = cut[min(lanes_(q), 8u)];
+    let wide = f32(q >> 28u) * 0.05; var on = 0.0;
+    if (((q >> 25u) & 1u) != 0u) { on = line(abs(a), wide, wide, fa); } else { on = line(a, 0.0, wide, fa); }
+    if (d.x < d.y) { on *= band(run / d.y, 0.0, d.x / d.y, fy / d.y); }
+    s.col = mix(s.col, select(white, yellow, ((q >> 24u) & 1u) != 0u), on * 0.88);
+    if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }
+    s.glow = hex(0xffb46au) * 0.045 * scene.night; return s;
+  }
+  // guessed lines give way to surveyed ones as far out as those are drawn: see LAYER_LOD in pipeline/bake.py and limits in the culling above
+  let guess = select(1.0, smoothstep(0.75, 1.1, 0.6 / max(0.15 * view.px / max(length(v.rel), 1.0), 1e-4)), v.mat < 32u && (q & 0x8000000u) != 0u);
   if (style == 4u) {                                                             // rail: ballast, sleepers, two steel rails
     s.col = mix(hex(0x8b847bu), hex(0xb9b4aau), 0.8 * band(run / 0.6, 0.0, 0.42, fy / 0.6) * line(a, 0.0, 2.4, fa));
     s.col = mix(s.col, hex(0x5b5552u), line(abs(a), 0.7175, 0.09, fa)); return s;
@@ -564,7 +579,7 @@ fn paint(base: Surf, v: V, fw: vec2f) -> Surf {
     // tyre-polished tracks along each lane
     s.col *= 1.0 - 0.07 * (1.0 - smoothstep(0.2, 0.9, fa)) * cos(fract(u) * 12.566);
   }
-  s.col = mix(mix(s.col, yellow, ye * 0.85), white, w * 0.9);
+  s.col = mix(mix(s.col, yellow, ye * 0.85 * guess), white, w * 0.9 * guess);
   if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }
   if (style < 4u) { s.glow = hex(0xffb46au) * select(0.7, 1.0, style == 2u) * 0.055 * scene.night; }
   return s;
@@ -624,11 +639,18 @@ fn leaves(v: V, fine: bool) -> vec4f {
 @fragment fn fsTreeFine(t: TreeV) -> @location(0) vec4f { return leaves(treeIn(t), true); }
 
 struct Bg { @builtin(position) pos: vec4f, @location(0) p: vec3f }
-@vertex fn vsSea(@builtin(vertex_index) vi: u32) -> Bg {
+struct Sea { @builtin(position) pos: vec4f, @location(0) p: vec3f, @location(1) @interpolate(flat) deep: u32 }
+/** The sea, twice over: at its own level off the coast, and far down under the land, where it must not flood the roads and tunnels dug below it. */
+@vertex fn vsSea(@builtin(vertex_index) vi: u32) -> Sea {
   var q = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1));
-  var o: Bg; o.p = vec3f(q[vi] * 150000.0, -scene.eyeZ); o.pos = view.vp * vec4f(o.p, 1.0); return o;
+  var o: Sea; o.deep = vi / 6u; o.p = vec3f(q[vi % 6u] * 150000.0, -scene.eyeZ - f32(o.deep) * 30.0); o.pos = view.vp * vec4f(o.p, 1.0); return o;
 }
-@fragment fn fsSea(v: Bg) -> @location(0) vec4f { return finish(water(v.p, v.p.xy + (view.camFloor.xy - 30000.0) + view.camFrac.xy, SEA), v.p); }
+@fragment fn fsSea(v: Sea) -> @location(0) vec4f {
+  let p = select(v.p, v.p * scene.eyeZ / (scene.eyeZ + 30.0), v.deep == 1u && scene.eyeZ > 0.0);       // where the line of sight meets sea level
+  let at = p.xy + view.camFloor.xy + view.camFrac.xy; let t = ((at - scene.grid.xy) / scene.grid.z + 0.5) / vec2f(textureDimensions(heightMap));
+  if ((textureSampleLevel(heightMap, linSamp, t, 0.0).r > 0.3) != (v.deep == 1u)) { discard; }
+  return finish(water(p, at - 30000.0, SEA), p);
+}
 @vertex fn vsSky(@builtin(vertex_index) vi: u32) -> Bg {
   let c = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u)) * 2.0 - 1.0;
   var o: Bg; o.pos = vec4f(c, 0.0, 1.0); o.p = scene.inv0.xyz * c.x + scene.inv1.xyz * c.y + scene.inv2.xyz; return o;

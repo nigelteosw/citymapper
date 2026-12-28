@@ -39,6 +39,13 @@ def simplify(p, tol=.2):
 def build():
     """Pieces of road between junctions: end nodes, points, and (class, limit, lanes, one-way, half width in 1/8 m)."""
     N = pickle.load(open(f'{WORK}/network.pkl', 'rb')); L = gpd.read_parquet(f'{WORK}/lines.parquet', columns=['geometry']); ways = []
+    # the middle of the road as measured lies beside the mapped line. Roads that meet agree on how far beside: the widest class there decides
+    shift, tips = {}, defaultdict(list)
+    for i, w in N.items():
+        if w['cls'] not in CLS or w['lane'] is None or len(w['xy']) < 2: continue
+        u, l, r = w['lane']; v = np.gradient(w['xy'], axis=0); v /= np.maximum(np.hypot(*v.T), 1e-6)[:, None]; shift[i] = np.c_[-v[:, 1], v[:, 0]] * np.interp(w['d'], u, (l - r) / 2)[:, None]
+        for e in (0, -1): tips[w['nodes'][e]].append((CLS[w['cls']], shift[i][e]))
+    tips = {n: np.mean([s for c, s in v if c == max(c for c, _ in v)], 0) for n, v in tips.items()}
     for i, w in N.items():
         t = w['tags']; h = t.get('highway')
         if w['cls'] not in CLS or h in ('raceway', 'track') or t.get('access') in ('no', 'private') or t.get('motor_vehicle') in ('no', 'private'): continue
@@ -46,9 +53,15 @@ def build():
         n = tagint(t, 'lanes') or (max(1, round(w['half'] / 1.75)) if w['cls'] in ('express', 'major') else 1 if one else 2)
         kmh = min(max(tagint(t, 'maxspeed') or LIMIT.get(h, 50), 10), 110)
         xy = shapely.get_coordinates(L.geometry.iloc[i]); at = np.r_[0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]     # mapped points; samples were added between them
-        k = np.abs(w['d'][:, None] - at[None]).argmin(0); p = np.c_[w['xy'], w['z']]; nd = list(w['nodes'])
+        k = np.abs(w['d'][:, None] - at[None]).argmin(0); p = np.c_[w['xy'], w['z']]; half = w['half']; nd = list(w['nodes'])
+        if i in shift:
+            half = float(np.median(w['lane'][1] + w['lane'][2])) / 2; o = shift[i].copy(); d = w['d']
+            for e, near in ((0, d - d[0]), (-1, d[-1] - d)): o += np.clip(1 - near / min(25., max(d[-1] / 2, .1)), 0, 1)[:, None] * (tips[nd[e]] - shift[i][e])
+            p[:, :2] += o
+        else:
+            for e in (0, -1): p[e, :2] += tips.get(nd[e], 0)
         if t.get('oneway') == '-1': p, nd, k = p[::-1], nd[::-1], len(p) - 1 - k[::-1]
-        ways.append((nd, k, p, (CLS[w['cls']], kmh, min(n if one else max(2, n), 8), int(one), round(w['half'] * 8))))
+        ways.append((nd, k, p, (CLS[w['cls']], kmh, min(n if one else max(2, n), 8), int(one), min(round(half * 8), 255))))
     use = defaultdict(int)
     for nd, *_ in ways:
         for j, n in enumerate(nd): use[n] += 1 if j in (0, len(nd) - 1) else 2
@@ -150,7 +163,7 @@ def traffic(E):
 def lamps():
     """Lamps stand where LTA says. Each leans over its nearest road, and takes that road's height if it is on a bridge."""
     g = json.load(open(f'{RAW}/lta_lamppost.geojson'))['features']; c = np.array([f['geometry']['coordinates'][:2] for f in g]); x, y = to_svy.transform(c[:, 0], c[:, 1]); p = np.unique(np.round(np.c_[x, y], 2), axis=0)
-    N = [w for w in pickle.load(open(f'{WORK}/network.pkl', 'rb')).values() if w['cls'] != 'rail']; lines = np.array([shapely.linestrings(w['xy']) for w in N]); half = np.array([w['half'] for w in N]); rank = np.array([{'service': 0, 'minor': 1, 'major': 2, 'express': 3}[w['cls']] for w in N])
+    N = [w for w in pickle.load(open(f'{WORK}/network.pkl', 'rb')).values() if w['cls'] != 'rail' and not w['roof']]; lines = np.array([shapely.linestrings(w['xy']) for w in N]); half = np.array([w['half'] if w['lane'] is None else float(np.median(np.maximum(w['lane'][1], w['lane'][2]))) for w in N]); rank = np.array([{'service': 0, 'minor': 1, 'major': 2, 'express': 3}[w['cls']] for w in N])
     tree = shapely.STRtree(lines); pt = shapely.points(p); a, b = tree.query(pt, predicate='dwithin', distance=26); d = shapely.distance(pt[a], lines[b]); edge = d - half[b] + np.where(rank[b] == 0, 6, 0)
     o = np.lexsort((edge, a)); a, b, d, edge = a[o], b[o], d[o], edge[o]; first = np.r_[True, a[1:] != a[:-1]]; near = np.full(len(p), -1); near[a[first]] = b[first]
     z = T(p[:, 0], p[:, 1]) + .1; turn = np.zeros(len(p)); size = np.zeros(len(p), int); reach = np.zeros(len(p)); on = 0

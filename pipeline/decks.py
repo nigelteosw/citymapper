@@ -10,6 +10,9 @@ from network import RANK, SURFACE
 
 TOP = dict(express=33, major=33, minor=34, service=16, rail=36)      # bare surface, in the colour the same road has on the ground
 LINED, CONCRETE, PARAPET = 33, 37, 45
+CEILING, LINING, FLOOR, LAMP = 46, 47, 48, 49       # inside a tunnel: roof, walls, unpainted road, and the strips of light
+INSIDE = np.uint32(1 << 27)          # a painted road under a tunnel's roof, which the shader lights by lamps
+HEAD, ROOF = 5.2, 4.2                # height inside a tunnel, and how deep a road must lie before it can have a roof
 SECOND = np.uint32(1 << 26)          # set on the second triangle of a painted quad, so the shader can tell its corners apart
 PLAIN, TRACK, FINE, LEVEL = 3, 4, 4., 1.8
 
@@ -17,40 +20,76 @@ PLAIN, TRACK, FINE, LEVEL = 3, 4, 4., 1.8
 class Cover:
     """Finds which other roads or tracks lie over a point, and their height there."""
     def __init__(s, N):
-        s.N = N; s.id = np.array(N.use); s.tree = shapely.STRtree(N.geo[s.id]); s.half = np.array([N.half[i] for i in N.use]); s.rank = np.array([RANK[N.cls[i]] * 1000 + N.half[i] for i in N.use]) - s.id * 1e-7
+        s.N = N; s.id = np.array(N.use); s.tree = shapely.STRtree(N.geo[s.id]); s.half = np.array([N.half[i] for i in N.use]); s.far = np.array([max(max(N.K.steady(i, 1.5)[1]), max(N.K.steady(i, 1.5)[2])) if i in N.K.sides else N.half[i] for i in N.use]); s.rank = np.array([RANK[N.cls[i]] * 1000 + N.half[i] for i in N.use]) - s.id * 1e-7
 
     def at(s, p, margin):
         """Pairs (point, way, height of that way there) for points at least `margin` inside its edges."""
-        g = shapely.points(p); a, b = s.tree.query(g, predicate='dwithin', distance=30.); d = shapely.distance(g[a], s.tree.geometries[b]); k = d < s.half[b] - margin; a, b = a[k], b[k]
-        u = shapely.line_locate_point(s.tree.geometries[b], g[a]); z = np.empty(len(a)); o = np.argsort(b, kind='stable'); cut = np.nonzero(np.diff(b[o]))[0] + 1
+        g = shapely.points(p); a, b = s.tree.query(g, predicate='dwithin', distance=30.); d = shapely.distance(g[a], s.tree.geometries[b]); k = d < s.far[b] - margin; a, b, d = a[k], b[k], d[k]
+        u = shapely.line_locate_point(s.tree.geometries[b], g[a]) if len(a) else np.zeros(0); z = np.empty(len(a)); ok = np.ones(len(a), bool); p = np.asarray(p); o = np.argsort(b, kind='stable'); cut = np.nonzero(np.diff(b[o]))[0] + 1
         for q in np.split(o, cut):
-            if len(q): w = s.N.ways[s.id[b[q[0]]]]; z[q] = np.interp(u[q], w[0], w[2])
-        return a, b, z
+            if not len(q): continue
+            i = s.id[b[q[0]]]; w = s.N.ways[i]; z[q] = np.interp(u[q], w[0], w[2])
+            if i in s.N.K.sides:                                         # which side of the line the point lies on, and how far the road reaches there
+                c, n = s.N.K.line(i, u[q]); v = p[a[q]] - c; y = (v * n).sum(1); off, half = s.N.K.lane(i, u[q]); past = np.abs(v[:, 0] * n[:, 1] - v[:, 1] * n[:, 0]) > .3
+                ok[q] = np.where(past, d[q] < half - np.abs(off) - margin, np.abs(y - off) < half - margin)
+            else: ok[q] = d[q] < s.half[b[q]] - margin
+        return a[ok], b[ok], z[ok], u[ok]
+
+
+def joins(spans, size):
+    """Pairs of end sections, one of each span, where one road simply carries on as the next."""
+    at = {}
+    for num, s in enumerate(spans):
+        for e in (0, 1):
+            if isinstance(s['meet'][e], int): at[s['i'], s['meet'][e]] = size[num + 1] - 1 if e else size[num]
+    return np.array([(k, at[j, i]) for (i, j), k in at.items() if (j, i) in at], int).reshape(-1, 2)
+
+
+def ease(off, pin, u, size, ends):
+    """Carry the shift of pinned sections on along each road, fading out at 4 cm a metre, so that a road leaves the one it joins without a step."""
+    off, pin = off.copy(), pin.copy()
+    for turn in range(4):
+        out = off.copy()
+        for a, b in zip(size[:-1], size[1:]):
+            k = np.nonzero(pin[a:b])[0]
+            if not len(k) or len(k) == b - a: continue
+            x, v, w = u[a:b], off[a:b][k], u[a:b][k]; j = np.searchsorted(w, x); l, r = np.maximum(j - 1, 0), np.minimum(j, len(k) - 1); dl, dr = np.where(j > 0, x - w[l], 1e9), np.where(j < len(k), w[r] - x, 1e9)
+            fade = lambda d, v: (lambda t: t * t * (3 - 2 * t))(np.clip(1 - d / np.maximum(np.abs(v) / .04, 8), 0, 1)); f, g = fade(dl, v[l]), fade(dr, v[r]); near = dl + dr < np.maximum(np.maximum(np.abs(v[l]), np.abs(v[r])) / .04, 16)
+            t = np.clip(dl / np.maximum(dl + dr, 1e-6), 0, 1); t = t * t * (3 - 2 * t); y = np.where(near, v[l] * (1 - t) + v[r] * t, v[l] * f + v[r] * g); y[k] = v; out[a:b] = y
+        if not len(ends) or turn == 3: return out
+        i, j = ends.T; go = ~pin[i] & (np.abs(out[j]) > np.abs(out[i]) + .005); off[i[go]] = out[j[go]]; pin[i[go]] = True
+        if not go.any(): return out
+    return out
 
 
 def build(N, gaps, style, info, water, only=None):
-    """Returns deck faces (material, three corners, paint), piers (x, y, half, z0, z1) and the footprints of all raised stretches."""
-    T = N.T; faces, piers, prints = [], [], []; C = Cover(N); order = {i: k for k, i in enumerate(N.use)}
+    """Returns deck faces (material, three corners, paint), piers (x, y, half, z0, z1), the footprints of all raised stretches, and the holes that open cuttings leave in the ground."""
+    T = N.T; faces, piers, prints, holes = [], [], [], []; C = Cover(N); order = {i: k for k, i in enumerate(N.use)}
     def face(mat, a, b, c, d, w=0): faces.extend(((mat, (a, b, c), w), (mat, (a, c, d), w and w | SECOND)))
     ends, through = defaultdict(list), defaultdict(int)
     for i in N.use:
         n = N.nodes[i]; r = N.cls[i] == 'rail'; ends[n[0], r].append((i, 0)); ends[n[-1], r].append((i, 1))
         for m in n[1:-1]: through[m, r] += 1
-    def partner(i, e):
-        """The way that carries straight on from this end, if just one does."""
-        k = (N.nodes[i][-e], N.cls[i] == 'rail'); v = [q for q in ends[k] if q != (i, e)]
-        return v[0] if len(v) == 1 and not through[k] and v[0][0] != i else None
     def out(i, e): p = N.xy[i]; v = p[-1] - p[-2] if e else p[0] - p[1]; return v / max(np.hypot(*v), 1e-6)     # direction leaving the way
+    def fits(p, q):
+        """How well one road carries on as another across a junction: how straight, then how alike."""
+        k = -float(out(*p) @ out(*q)); return k - .02 * abs(N.half[p[0]] - N.half[q[0]]) - .05 * (N.cls[p[0]] != N.cls[q[0]]) if k > .85 else -1
+    def partner(i, e):
+        """The way that carries on from this end: the only other one there, or at a junction the one that fits best, if this one fits it best too."""
+        k = (N.nodes[i][-e], N.cls[i] == 'rail'); v = [q for q in ends[k] if q[0] != i]
+        if through[k] or not v or any(q != (i, e) and q[0] == i for q in ends[k]): return None
+        if len(v) == 1: return v[0]
+        best = max(v, key=lambda q: fits((i, e), q)); return best if fits((i, e), best) > 0 and max((q for q in ends[k] if q[0] != best[0]), key=lambda q: fits(best, q)) == (i, e) else None
 
     spans = []
     for i in N.use:
-        for a, b in N.raised(i):
+        for a, b, dug in [(*v, False) for v in N.raised(i)] + [(*v, True) for v in N.sunk(i)]:
             if only is not None and not only(N, i, a, b): continue
             d, xy, z, h = N.ways[i]; n, st = style(N.tags[i], N.cls[i], N.half[i] * 2); g = gaps(i)
             cuts = [v for u, k in g for v in (u - k, u + k) if a + .5 < v < b - .5]
             u = np.unique(np.r_[a, b, d[(d > a) & (d < b)], np.arange(a, b, FINE)[1:], cuts]); u = u[np.r_[True, np.diff(u) > .4]]; u[-1] = b
             q = np.c_[np.interp(u, d, xy[:, 0]), np.interp(u, d, xy[:, 1])]; v = np.diff(q, axis=0); v /= np.maximum(np.hypot(*v.T), 1e-6)[:, None]; f, t = np.r_[v[:1], v], np.r_[v, v[-1:]]
-            half = np.full(len(u), N.half[i]); meet = [None, None]
+            off, half = N.K.lane(i, u) if i in N.K.sides else (np.zeros(len(u)), np.full(len(u), N.half[i])); off, half = off.copy(), half.copy(); meet = [None, None]
             for e in (0, 1):
                 if (u[-1] < d[-1] - .1) if e else (u[0] > .1): meet[e] = 'ground'; continue
                 m = partner(i, e)
@@ -59,26 +98,54 @@ def build(N, gaps, style, info, water, only=None):
                 if e: t[-1] = w
                 else: f[0] = -w
                 meet[e] = m[0]
-                near = np.clip(1 - (np.abs(u - u[-e])) / 12, 0, 1); half += near * ((N.half[i] + N.half[m[0]]) / 2 - N.half[i])
+                if i in N.K.sides and m[0] in N.K.sides:
+                    o2, h2 = [float(v[0]) for v in N.K.lane(m[0], np.array([N.long[m[0]][-1] if m[1] else 0.]))]; o2 = -o2 if m[1] == e else o2; near = np.clip(1 - (np.abs(u - u[-e])) / 12, 0, 1); half += near * (h2 - half[-e]) / 2; off += near * (o2 - off[-e]) / 2
             s = f + t; l = np.hypot(*s.T); s = np.where(l[:, None] > .2, s / np.maximum(l, 1e-6)[:, None], t); k = 1 / np.clip((s * t).sum(1), .6, 1); nrm = np.c_[-s[:, 1], s[:, 0]] * k[:, None]
-            spans.append(dict(i=i, u=u, q=q, n=nrm, half=half, z=np.interp(u, d, z), g=g, lanes=n, st=st, meet=meet, up=i in N.up)); prints.append((shapely.LineString(np.c_[q, spans[-1]['z']]), N.half[i], N.cls[i]))
-    if not spans: return faces, piers, prints
+            q = q + nrm * off[:, None]; spans.append(dict(i=i, u=u, q=q, n=nrm, half=half, z=np.interp(u, d, z), g=g, lanes=n, st=st, meet=meet, up=i in N.up, dug=dug))
+            if not dug: prints.append((shapely.LineString(np.c_[q, spans[-1]['z']]), float(np.median(half)), N.cls[i]))
+    if not spans: return faces, piers, prints, holes
 
     # --- what lies under or beside every section: heights to share, and edges that need no parapet
     size = np.cumsum([0] + [len(s['u']) for s in spans]); every = lambda f: np.concatenate([f(s) for s in spans])
-    way = np.repeat([order[s['i']] for s in spans], np.diff(size)); mates = [{order[m] for m in s['meet'] if isinstance(m, int)} for s in spans]; span = np.repeat(np.arange(len(spans)), np.diff(size)); z0 = every(lambda s: s['z'])
-    ground = {}
+    way = np.repeat([order[s['i']] for s in spans], np.diff(size)); mates = [{order[m] for m in s['meet'] if isinstance(m, int)} for s in spans]; span = np.repeat(np.arange(len(spans)), np.diff(size)); z0 = every(lambda s: s['z']); dug = np.repeat([s['dug'] for s in spans], np.diff(size))
+    ground = {}; seen = {}; us = every(lambda s: s['u']); ends_ = joins(spans, size)
     for name, sg in (('l', 1), ('c', 0), ('r', -1)):
-        p = every(lambda s: s['q'] + s['n'] * (s['half'] * sg)[:, None]); a, b, zb = C.at(p, .15); ok = (b != way[a]) & (np.abs(zb - z0[a]) < LEVEL); a, b, zb = a[ok], b[ok], zb[ok]
-        ok = np.array([y not in mates[span[x]] for x, y in zip(a, b)], bool); a, b, zb = a[ok], b[ok], zb[ok]
-        z = z0.copy(); best = np.full(len(z), -np.inf); np.maximum.at(best, a, C.rank[b]); win = (C.rank[b] == best[a]) & (C.rank[b] > C.rank[way[a]]); z[a[win]] = zb[win] - .03
-        if sg: z = np.maximum(z, T(p[:, 0], p[:, 1]) + SURFACE - .02)
-        inside = np.zeros(len(z), bool); inside[a] = True; ground[name] = (p, z, inside)
-    wet = shapely.STRtree(water) if len(water) else None; mid = every(lambda s: s['q']); tz = T(mid[:, 0], mid[:, 1]); pool = np.zeros(len(mid), bool)
+        p = every(lambda s: s['q'] + s['n'] * (s['half'] * sg)[:, None]); a, b, zb, ub = C.at(p, .15); ok = (b != way[a]) & (np.abs(zb - z0[a]) < LEVEL); a, b, zb, ub = [v[ok] for v in (a, b, zb, ub)]
+        ok = np.array([y not in mates[span[x]] for x, y in zip(a, b)], bool); seen[name] = p, *[v[ok] for v in (a, b, zb, ub)]
+    fix = np.zeros(len(z0)); mids = {}                                     # how far each centre line has moved to meet the roads it joins; those in turn move the roads that join it
+    for num, s in enumerate(spans): mids.setdefault(way[size[num]], []).append(num)
+    for turn in range(4):
+        for name in 'clr' if turn == 3 else 'c':
+            p, a, b, zb, ub = seen[name]; z = z0.copy(); best = np.full(len(z), -np.inf); np.maximum.at(best, a, C.rank[b]); win = (C.rank[b] == best[a]) & (C.rank[b] > C.rank[way[a]]); move = np.zeros(len(a))
+            for q in np.nonzero(win)[0]:
+                for num in mids.get(b[q], ()):
+                    r = slice(size[num], size[num + 1])
+                    if us[r][0] - .1 <= ub[q] <= us[r][-1] + .1: move[q] = np.interp(ub[q], us[r], fix[r])
+            off = np.zeros(len(z)); pin = np.zeros(len(z), bool); off[a[win]] = zb[win] + move[win] - z0[a[win]]; pin[a[win]] = True; off = ease(off, pin, us, size, ends_)
+            z = z0 + off
+            if name == 'c': fix = off
+            else: z = np.where(dug, z, np.maximum(z, T(p[:, 0], p[:, 1]) + SURFACE - .02))
+            z[pin] -= .03; inside = np.zeros(len(z), bool); inside[a] = True; ground[name] = (p, z, inside)
+    moved = {}
+    for num, s in enumerate(spans):
+        f = fix[size[num]:size[num + 1]]; s['z'] = s['z'] + f; d, _, z, _ = N.ways[s['i']]; k = (d > s['u'][0] - 1e-6) & (d < s['u'][-1] + 1e-6) & (s['i'] not in moved or d > moved[s['i']])
+        z[k] += np.interp(d[k], s['u'], f); moved[s['i']] = s['u'][-1] + 1e-6                      # traffic, lamps and pavements follow the deck as built
+    prints = [(shapely.LineString(np.c_[s['q'], s['z']]), w, c) for s, (_, w, c) in zip([s for s in spans if not s['dug']], prints)]
+    top = {k: T(ground[k][0][:, 0], ground[k][0][:, 1]) + SURFACE for k in 'lcr'}; roofed = np.repeat([s['i'] in N.under for s in spans], np.diff(size)) & (top['c'] - every(lambda s: s['z']) > ROOF)
+    for num, s in enumerate(spans):                                      # the ground is open over a cutting
+        if not s['dug']: continue
+        r = slice(size[num], size[num + 1]); l, m, o = ground['l'][0][r], ground['r'][0][r], roofed[r]
+        for k in range(len(l) - 1):
+            if not (o[k] and o[k + 1]): holes.append(shapely.Polygon([l[k], m[k], m[k + 1], l[k + 1]]).buffer(.04, join_style='mitre'))
+    holes = [g for g in holes if g.area > .1]; water = list(water) + holes; wet = shapely.STRtree(water) if len(water) else None; mid = every(lambda s: s['q']); tz = T(mid[:, 0], mid[:, 1]); pool = np.zeros(len(mid), bool)
     if wet is not None: pool[wet.query(shapely.points(mid), predicate='intersects')[0]] = True
 
+    rails = []; tips = [(num, e) for num, s in enumerate(spans) if s['dug'] for e in (0, -1) if roofed[size[num + 1] - 1 if e else size[num]]]; at_ = np.array([(*spans[n]['q'][e], spans[n]['z'][e]) for n, e in tips]).reshape(-1, 3)
+    near = shapely.STRtree(shapely.points(at_[:, :2])).query(shapely.points(at_[:, :2]), predicate='dwithin', distance=2.5) if len(tips) else ((), ()); carried = {a for a, b in zip(*near) if a != b and abs(at_[a, 2] - at_[b, 2]) < 2}
+    for k, (num, e) in enumerate(tips): spans[num].setdefault('front', []).extend([] if k in carried else [e])       # a roof that begins where one mapped way takes over from another
     for num, s in enumerate(spans):
         r = slice(size[num], size[num + 1]); i, u, hw = s['i'], s['u'], s['half']; c = N.cls[i]; rail = c == 'rail'
+        if s['dug']: trench(s, r, ground, top, roofed[r], way[size[num]], TOP[c], face, rails, faces, info); s.update(depth=np.zeros(len(u)), w=2 * float(np.median(hw))); continue
         L, R = [np.c_[ground[k][0][r], ground[k][1][r]] for k in 'lr']; il, ic, ir = [ground[k][2][r] for k in 'lcr']; z, tg, wat = s['z'], tz[r], pool[r]; h = z - tg - SURFACE
         joint = np.zeros(len(u), bool)
         for a, k in s['g']: joint |= np.abs(u - a) < k + .5
@@ -106,10 +173,7 @@ def build(N, gaps, style, info, water, only=None):
                     if low[k] and 0 <= other < len(u) or low[k] and k in (0, len(u) - 1): v = (L[k], R[k], foot[1][k], foot[0][k]); face(CONCRETE, *(v if turn else v[::-1]))
             if s['up'] and not rail or max(h[a], h[b]) > .8:
                 for e, ins, sg in ((L, il, 1), (R, ir, -1)):
-                    if ins[a] and ins[b]: continue
-                    off = lambda k, o_, dz: (*(e[k, :2] - nr[k] * sg * o_), e[k, 2] + dz)
-                    line = [(0, 0), (-.02, curb), (.28, curb), (.28, 0)]
-                    for (o0, d0), (o1, d1) in zip(line[:-1], line[1:]): face(PARAPET, off(a, o0, d0), off(b, o0, d0), off(b, o1, d1), off(a, o1, d1))
+                    if not (ins[a] and ins[b]): rails.append((way[size[num]], None, e[a], e[b], nr[a] * sg, nr[b] * sg, curb))
         for e in (0, 1):
             k = -e; key = (N.nodes[i][-e], rail)
             if s['meet'][e] is not None: continue
@@ -123,24 +187,71 @@ def build(N, gaps, style, info, water, only=None):
                 t = [(*q[k], zr), (*f, zr), (*g, zr)]
                 if (f[0] - q[k][0]) * (g[1] - q[k][1]) - (f[1] - q[k][1]) * (g[0] - q[k][0]) < 0: t = [t[0], t[2], t[1]]
                 faces.append((mat, tuple(t), 0))
-        s.update(u=u, z=z, q=q, depth=depth, w=2 * N.half[i])
+        s.update(u=u, z=z, q=q, depth=depth, w=2 * float(np.median(hw)))
+
+    # --- parapets, cut wherever they would stand in another road
+    if rails:
+        n = [max(int(np.hypot(*(q[3] - q[2])[:2]) / .7), 1) for q in rails]; t = [(np.arange(k) + .5) / k for k in n]; at = np.concatenate([q[2] + (q[3] - q[2]) * f[:, None] - np.c_[q[4] + (q[5] - q[4]) * f[:, None], np.zeros(len(f))] * .15 for q, f in zip(rails, t)])
+        own = np.repeat([q[0] for q in rails], n); a, b, zb, _ = C.at(at[:, :2], .25); wall = np.repeat([q[1] is not None for q in rails], n); k = (b != own[a]) & (np.abs(zb - at[a, 2]) < np.where(wall[a], .4, 1.2)); kin = {}
+        for w, m in zip(way[size[:-1]], mates): kin.setdefault(w, set()).update(m)
+        k &= np.array([y not in kin.get(x, ()) for x, y in zip(own[a], b)], bool);     # the road it carries on as is no other road, though its end may be wider
+        clear = np.ones(len(at), bool); clear[a[k]] = False; cut = np.cumsum([0] + n)
+        for q, x, y in zip(rails, cut[:-1], cut[1:]):
+            c = np.r_[False, clear[x:y], False].astype(int); m = y - x; _, up_, A, B, na, nb, curb = q
+            for f, g in zip(np.nonzero(np.diff(c) > 0)[0] / m, np.nonzero(np.diff(c) < 0)[0] / m):
+                if up_:                                                  # a cutting's wall, up to the tunnel's roof or to the ground, where a parapet stands behind its edge
+                    mat, za, zb_ = up_; a0, b0 = [A + (B - A) * v for v in (f, g)]; h0, h1 = za + (zb_ - za) * f, za + (zb_ - za) * g; v = (a0, b0, (*b0[:2], h1), (*a0[:2], h0)); face(mat, *v)
+                    if mat == LINING or max(h0 - a0[2], h1 - b0[2]) < .8: continue
+                    A_, B_ = np.array([*A[:2], za]), np.array([*B[:2], zb_]); ends_at = [(A_ + (B_ - A_) * v, -(na + (nb - na) * v)) for v in (f, g)]
+                else: ends_at = [(A + (B - A) * v, na + (nb - na) * v) for v in (f, g)]
+                off = lambda k, o_, dz: (*(ends_at[k][0][:2] - ends_at[k][1] * o_), ends_at[k][0][2] + dz); line = [(0, 0), (-.02, curb), (.28, curb), (.28, 0)]
+                for (o0, d0), (o1, d1) in zip(line[:-1], line[1:]): face(PARAPET, off(0, o0, d0), off(1, o0, d0), off(1, o1, d1), off(0, o1, d1))
+                for v, end in ((0, f > 0), (1, g < 1)):                  # a flat end where the road opens
+                    if end: w = [off(v, *p) for p in line]; face(PARAPET, *(w if v else w[::-1]))
 
     # --- piers, standing clear of whatever runs below
     want = []
     for num, s in enumerate(spans):
         u = s['u']
-        for v in np.arange(u[0] + 17., u[-1] - 5, 32.):
+        for v in np.arange(u[0] + 17., u[-1] - 5, 32.) if not s['dug'] else ():
             for t in (0, 5, -5, 10, -10, 15, -15):
                 if u[0] + 2 < v + t < u[-1] - 2: want.append((num, v, v + t))
     if want:
-        x = np.array([[np.interp(v, spans[n]['u'], spans[n]['q'][:, k]) for k in (0, 1)] for n, _, v in want]); zt = np.array([np.interp(v, spans[n]['u'], spans[n]['z'] - spans[n]['depth']) for n, _, v in want]); a, b, zb = C.at(x, -1.4)
+        x = np.array([[np.interp(v, spans[n]['u'], spans[n]['q'][:, k]) for k in (0, 1)] for n, _, v in want]); zt = np.array([np.interp(v, spans[n]['u'], spans[n]['z'] - spans[n]['depth']) for n, _, v in want]); a, b, zb, _ = C.at(x, -1.4)
         me = np.array([order[spans[n]['i']] for n, _, _ in want]); bad = np.zeros(len(want), bool); bad[a[(b != me[a]) & (zb < zt[a] - 1.5)]] = True; done = set(); zg = T(x[:, 0], x[:, 1])
         for k, (n, v, at) in enumerate(want):
             if bad[k] or (n, v) in done: continue
             done.add((n, v)); s = spans[n]
             if zt[k] - zg[k] > 2.5:
                 e = np.array([np.interp(at + .5, s['u'], s['q'][:, j]) for j in (0, 1)]) - x[k]; e /= max(np.hypot(*e), 1e-6); pier(face, piers, x[k], np.array([-e[1], e[0]]), s['w'], float(zg[k]), float(zt[k]))
-    return faces, piers, prints
+    return faces, piers, prints, holes
+
+
+def trench(s, r, ground, top, roofed, own, plain, face, rails, faces, info):
+    """A road below ground: its surface, walls to either side, and a lit roof once it is deep enough for one."""
+    u, hw, z, nr, q = s['u'], s['half'], s['z'], s['n'], s['q']; L, R = [np.c_[ground[k][0][r], ground[k][1][r]] for k in 'lr']; tl, tc, tr = [top[k][r] for k in 'lcr']; joint = np.zeros(len(u), bool)
+    for a, k in s['g']: joint |= np.abs(u - a) < k + .5
+    lid = np.minimum(z + HEAD, np.minimum(np.minimum(tl, tr), tc) - .35); keep = [0]
+    for k in range(1, len(u) - 1):
+        a = keep[-1]; f = (u[a + 1:k + 1] - u[a]) / (u[k + 1] - u[a]); far = max(np.abs(e[a + 1:k + 1] - e[a] - f[:, None] * (e[k + 1] - e[a])).max() for e in (L, R, np.c_[tl, tr, lid]))
+        if far > .06 or u[k + 1] - u[a] > 40 or roofed[k] != roofed[k + 1] or roofed[k] != roofed[k - 1] or joint[k] != joint[k + 1] or joint[k] != joint[k - 1]: keep.append(k)
+    keep.append(len(u) - 1); up = lambda e, h: (e[0], e[1], h)
+    for a, b in zip(keep[:-1], keep[1:]):
+        shut = roofed[a] and roofed[b]
+        if joint[a] and joint[b] or s['st'] == PLAIN: mat, w = FLOOR if shut else plain, 0
+        else: mat, w = LINED, info(u[a] % 12, s['lanes'], (hw[a] + hw[b]) / 2, s['st']) | (INSIDE if shut else np.uint32(0))
+        face(mat, R[a], R[b], L[b], L[a], w)
+        for e, sg, t in ((L, 1, tl), (R, -1, tr)):
+            if shut: rails.append((own, (LINING, lid[a], lid[b]), e[a], e[b], nr[a] * sg, nr[b] * sg, 0))
+            else: rails.append((own, (CONCRETE, max(t[a], e[a][2]), max(t[b], e[b][2])), e[a], e[b], nr[a] * sg, nr[b] * sg, .9))
+        if shut:
+            face(CEILING, up(L[a], lid[a]), up(L[b], lid[b]), up(R[b], lid[b]), up(R[a], lid[a]))
+            for f in ((-.5, .5) if hw[a] > 4 else (0,)):
+                e = [q[k] + nr[k] * hw[k] * f + nr[k] * v for k in (a, b) for v in (.16, -.16)]; face(LAMP, up(e[0], lid[a] - .06), up(e[2], lid[b] - .06), up(e[3], lid[b] - .06), up(e[1], lid[a] - .06))
+    n = len(u); fronts = [a if roofed[a] else a + 1 for a in range(n - 1) if roofed[a] != roofed[a + 1]] + [n - 1 if e else 0 for e in s.get('front', ())]
+    for k in fronts:                                                     # the front over each entrance
+            out = nr[k] * .28; l, m = L[k][:2] + out, R[k][:2] - out; face(CONCRETE, up(l, lid[k]), up(m, lid[k]), up(m, tr[k] + .9), up(l, tl[k] + .9))
+    s.update(u=u[keep], z=z[keep], q=q[keep])
 
 
 def pier(face, piers, c, n, w, zg, zt):

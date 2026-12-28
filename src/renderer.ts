@@ -304,7 +304,7 @@ export class Renderer {
     });
     const lit = rough ? this.quick!.lit : this.lit, back = rough ? this.quick!.back : this.back;
     this.drawAll(p, lit, this.litBind, 0);
-    p.setPipeline(back[0]!); p.draw(6); p.setPipeline(back[1]!); p.draw(3);
+    p.setPipeline(back[0]!); p.draw(12); p.setPipeline(back[1]!); p.draw(3);
     const way = rough ? 'quick' : 'smooth'; for (const l of this.scenery) { l.prepare(cam, this.night); l.draw(p, way); }
     if (rough && this.moving) { this.moving.prepare(cam, this.night); this.moving.draw(p, way); } p.end();
     this.fresh = keep; if (keep) this.over(enc, cam, time);

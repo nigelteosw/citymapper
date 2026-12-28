@@ -80,7 +80,7 @@ road = [i for i, t in enumerate(lt) if t.get('highway') in HALF and not buried(t
 flat = [i for i in road if not yes(lt[i], 'bridge')]
 crossed = [geo[i] for i in flat if lt[i]['highway'] != 'service'] + [g for g, t in zip(geo, lt) if t.get('railway') in ('rail', 'light_rail', 'subway') and not buried(t) and not yes(t, 'bridge')]
 XT = shapely.STRtree(crossed)
-KERB = shapely.STRtree(shapely.buffer(np.array([geo[i] for i in flat]), [max(HALF[lt[i]['highway']], num(lt[i], 'lanes', 0) * 1.7) + .4 for i in flat], cap_style='flat'))
+KERB = pickle.load(open(f'{WORK}/ground.pkl', 'rb'))['polys']; KERB = shapely.STRtree(np.concatenate([KERB[k] for k in ('express', 'major', 'minor')]))      # carriageways as far as their real kerbs
 RAISED = [v for v in pickle.load(open(f'{WORK}/raised.pkl', 'rb')) if v[2] != 'rail']; RAT = shapely.STRtree([v[0] for v in RAISED])
 def road_top(p, reach):
     """Height of the nearest raised road within `reach` of its edge, for each point, or nan."""
@@ -187,7 +187,7 @@ def lift(n):
     if comp[n] not in tall: return .25 if n in dg else CLEAR
     if n in high: return high[n]
     return top[comp[n]] * (dg[n] / (dg[n] + dh[n]) if n in dg else 1)
-nd = nb = 0; named, tips = defaultdict(list), defaultdict(list)          # centre lines of the bridges that landmarks.py models, and where each lands
+nd = nb = astray = 0; named, tips = defaultdict(list), defaultdict(list)          # centre lines of the bridges that landmarks.py models, and where each lands
 for i in ds:
     if title(i): tips[title(i)] += [pts[i][0], pts[i][-1]]
 for n, v in tips.items(): v = np.array(v); far = np.hypot(*(v[:, None] - v[None]).transpose(2, 0, 1)); tips[n] = v[list(np.unravel_index(far.argmax(), far.shape))]
@@ -206,6 +206,7 @@ for i in [*use, *fixed]:
         _, _, _, half, level, _ = landmarks.BRIDGES[name]; half /= 2
         if level: far = np.hypot(*(q[:, None] - tips[name][None]).transpose(2, 0, 1)); k = np.clip(far.min(1) / 50, 0, 1); k = k * k * (3 - 2 * k); zz = T(*tips[name][far.argmin(1)].T) * (1 - k) + level * k + .1
     covered = t.get('covered') == 'yes'
+    if steps(i) and zz.min() - T(*q[zz.argmin()]) < 1.5 and geo[i].intersection(shapely.union_all(KERB.geometries[KERB.query(geo[i], predicate='intersects')])).length > .35 * geo[i].length: astray += 1; continue      # mapped out into the road, where nobody could climb it
     if steps(i) and abs(zz[-1] - zz[0]) > .4:
         k = max(2, int(abs(zz[-1] - zz[0]) / .2)); v = np.linspace(u[0], u[-1], k + 1); h = np.linspace(zz[0], zz[-1], k + 1)
         x = np.c_[np.interp(v, u, q[:, 0]), np.interp(v, u, q[:, 1])]; l, r, _ = sides(x, half)
@@ -226,7 +227,7 @@ for i in [*use, *fixed]:
         for v in np.unique(np.r_[np.arange(1., u[-1], 14.), max(u[-1] - 1, 1)]):
             x, y, h, g = [np.interp(v, u, w) for w in (q[:, 0], q[:, 1], zz, base)]
             if h - g > 2.4 and not on_road(x, y): posts.append((x, y, .3, float(T(x, y)) - .5, h - .4))
-print('pavements on road bridges', len(fixed)); print('footbridge decks', nd, 'stairs', nb, 'crossing something', len(tall))
+print('pavements on road bridges', len(fixed)); print('stairs left out of the road', astray); print('footbridge decks', nd, 'stairs', nb, 'crossing something', len(tall))
 
 # --- covered walkways, outside buildings only
 B = gpd.read_parquet(f'{WORK}/buildings.parquet').reset_index(drop=True); solid = B.keep.values & ~(B.kind.values == 'roof') & (B.base.values <= 0)

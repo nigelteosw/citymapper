@@ -12,6 +12,7 @@ import shapely
 from scipy.sparse import coo_matrix
 from scipy.spatial import cKDTree
 from common import *
+from kerbs import Kerbs
 
 RC = {'motorway': ('express', 14), 'trunk': ('express', 11), 'motorway_link': ('express', 7), 'trunk_link': ('express', 7),
       'primary': ('major', 10.5), 'secondary': ('major', 9), 'primary_link': ('major', 6.5), 'secondary_link': ('major', 6), 'tertiary': ('minor', 8), 'tertiary_link': ('minor', 6),
@@ -53,6 +54,11 @@ def hidden(t):
     return layer(t) < 0 and (small or t.get('tunnel', 'no') != 'no')
 
 
+def tunnel(t):
+    """A public road below ground, which is built with its floor, walls and roof."""
+    k = kind(t); return k is not None and k[0] in ('minor', 'major', 'express') and hidden(t) and t.get('indoor') != 'yes'
+
+
 def length(p): return np.r_[0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))]
 
 
@@ -60,9 +66,9 @@ class Network:
     """ways[i] = (d, xy, z, h) along OSM line i: distance, position, surface height, and height above the ground's own road surface."""
     def __init__(s, L, tags, nodes, T):
         s.tags, s.T, s.geo = tags, T, L.geometry.values; s.nodes = nodes; s.xy = [shapely.get_coordinates(g) for g in s.geo]
-        s.use = [i for i, t in enumerate(tags) if (k := kind(t)) and k[0] != 'path' and not hidden(t) and len(s.xy[i]) == len(nodes[i]) and s.geo[i].length > .5]
-        s.cls = {i: kind(tags[i])[0] for i in s.use}; s.half = {i: kind(tags[i])[1] / 2 for i in s.use}
-        s.lifted(); s.crossings(); s.sample(); s.solve()
+        s.use = [i for i, t in enumerate(tags) if (k := kind(t)) and (k[0] != 'path' and not hidden(t) or tunnel(t)) and len(s.xy[i]) == len(nodes[i]) and s.geo[i].length > .5]
+        s.under = {i for i in s.use if hidden(tags[i])}; s.cls = {i: kind(tags[i])[0] for i in s.use}; s.half = {i: kind(tags[i])[1] / 2 for i in s.use}
+        s.links = {}; s.long = {i: length(s.xy[i]) for i in s.use}; s.lifted(); s.K = Kerbs(s); s.crossings(); s.sample(); s.solve()
 
     def lifted(s):
         t = s.tags; s.up = {i for i in s.use if isbridge(t[i]) or layer(t[i]) > 0 and s.cls[i] not in ('service', 'rail') and t[i].get('tunnel', 'no') == 'no'}; s.lay = {i: layer(t[i]) if 'layer' in t[i] else float(i in s.up) for i in s.use}
@@ -133,13 +139,13 @@ class Network:
         return Z
 
     def solve(s):
-        n = len(s.P); deck = np.zeros(n, bool); ground = np.zeros(n, bool); G = s.G; s.isup = deck
+        s.sink(); n = len(s.P); deck = np.zeros(n, bool); ground = np.zeros(n, bool); G = s.G; s.isup = deck
         rise = np.full(n, 6.5)
         for i in s.use: (deck if i in s.up else ground)[s.idx[i]] = True
         for i in s.up:
             if s.cls[i] == 'rail': rise[s.idx[i]] = RISE['rail']
         for i, t in enumerate(s.tags):                                  # a tunnel mouth is at ground level too
-            if hidden(t) and kind(t) and kind(t)[0] != 'path' and layer(t) <= 0 and t.get('tunnel') != 'building_passage':
+            if hidden(t) and i not in s.under and kind(t) and kind(t)[0] != 'path' and layer(t) <= 0 and t.get('tunnel') != 'building_passage':
                 for k in s.nodes[i]:
                     if (k, kind(t)[0] == 'rail') in s.node: ground[s.node[k, kind(t)[0] == 'rail']] = True
         # climb from the ground along the viaduct; a short span over a canal stays flat
@@ -161,7 +167,7 @@ class Network:
             far.append(m)
         tall = np.where(deck, np.clip((np.array(far + [0.])[comp] - 30) / 70, 0, 1), 0) * rise; H = np.minimum(H, tall)
         Z = np.where(deck, G + H, G); need = np.full(n, -np.inf)
-        side = s.beside(deck)
+        side = s.beside(deck)[:2]
         for turn in range(5):
             for _ in range(4):                                          # stacked crossings settle from the bottom up
                 hit = []
@@ -175,20 +181,86 @@ class Network:
                 Z = s.spread(Z, set(hit) if turn or _ else np.nonzero(deck)[0].tolist())
                 if not hit: break
             if turn == 4: break
+            if turn > 1:                                                # by now it is known which roads climb: those that run into them, tagged as bridges or not, climb along
+                up = Z > G + .3; a, b, c, d = s.beside(up | np.isin(np.arange(n), [q for k in np.nonzero(up)[0].tolist() for q, _, _ in s.adj[k]]), up); side = a, b
+                for _ in range(3):
+                    hi, lo = np.where(Z[c] > Z[d], c, d), np.where(Z[c] > Z[d], d, c); k = Z[hi] - Z[lo] > .05; k &= (Z[hi] - Z[lo] < 1.5) | s.linked(hi, lo, k); np.maximum.at(Z, lo[k], Z[hi[k]].copy()); Z = s.spread(Z, set(lo[k].tolist()))
             free = deck | (Z > G + .02); free &= ~(ground & deck & (Z <= G + .02))
             Z = s.smooth(Z, free, np.maximum(G, need), side, 25)
         s.Z = Z; s.free = free; s.need = need
-        s.ways = {i: (s.d[i], s.P[s.idx[i]], Z[s.idx[i]], Z[s.idx[i]] - G[s.idx[i]]) for i in s.use}
+        s.ways = {i: (s.d[i], s.P[s.idx[i]], Z[s.idx[i]], Z[s.idx[i]] - G[s.idx[i]]) for i in s.use}; s.deep = {i: s.drop[s.idx[i]] for i in s.use}
 
-    def beside(s, deck):
-        """Pairs of samples on different ways whose surfaces overlap side by side, such as a slip road joining or twin tracks."""
-        own = np.full(len(s.P), -1); dr = np.zeros((len(s.P), 2)); hf = np.zeros(len(s.P))
-        for i in s.use: k = s.idx[i]; own[k] = i; dr[k] = np.gradient(s.P[k], axis=0); hf[k] = s.half[i]
-        dr /= np.maximum(np.hypot(*dr.T), 1e-6)[:, None]; near = np.nonzero(deck)[0]; p = cKDTree(s.P[near]).query_pairs(16, output_type='ndarray'); a, b = near[p].T
-        v = s.P[b] - s.P[a]; across = np.abs(v[:, 0] * -dr[a, 1] + v[:, 1] * dr[a, 0]); along = np.abs((v * dr[a]).sum(1))
+    def sink(s, grade=.08, most=130.):
+        """Lower the ground itself under tunnels and roads in cuttings, and along the ways that lead down to them. The rest of the solver then
+        measures from there, so a road that crosses a cutting stays level instead of climbing over it."""
+        n = len(s.P); aim = np.zeros(n); inside = np.zeros(n, bool); dirs = defaultdict(list)
+        below = shapely.STRtree(s.geo[sorted(s.under)]); names = sorted(s.under)
+        def over(i): return any(not set(s.nodes[i]) & set(s.nodes[names[k]]) for k in below.query(s.geo[i].buffer(1), predicate='intersects'))      # the road on top of a tunnel sees the kerbs of the tunnel
+        for i in s.use:
+            if s.cls[i] == 'rail' or i in s.up: continue
+            k = s.idx[i]
+            if i in s.under: aim[k] = np.maximum(aim[k], 6.2 * min(max(1, -s.lay[i]), 3)); inside[k] = True
+            elif s.cls[i] in ('express', 'major') and s.K.sunk[i].any() and not over(i):
+                u, *_ = s.K.sides[i]; v = np.convolve(np.pad(s.K.sunk[i].astype(float), 4, mode='edge'), np.ones(9) / 9, 'valid') > .6; aim[k] = np.maximum(aim[k], np.where(np.interp(s.d[i], u, v) > .5, 5.9, 0))
+            w = np.gradient(s.P[k], axis=0); w /= np.maximum(np.hypot(*w.T), 1e-6)[:, None]
+            for a, v in zip(k.tolist(), w): dirs[a].append(v)
+        def straight(k):
+            v = dirs.get(k, []); return all(abs(float(v[0] @ b)) > .87 for b in v)
+        for k in np.nonzero(aim)[0]:
+            if not inside[k] and not straight(k): aim[k] = 0
+        cand = aim > 0; deck = {int(q) for i in s.up for q in s.idx[i]}; own = np.zeros(n, int)
+        for i in s.use: own[s.idx[i]] = RANK[s.cls[i]] if i not in s.up else -1
+        # the way down: outwards along the same line of road until it would drag a side road with it
+        far = {int(k): float(aim[k]) for k in np.nonzero(cand)[0]}; pq = [(-v, 0., k) for k, v in far.items()]; heapq.heapify(pq)
+        while pq:
+            h, r, a = heapq.heappop(pq)
+            if -h < far.get(a, 0) - 1e-6 or r > most or not inside[a] and not straight(a): continue
+            for b, d, _ in s.adj[a]:
+                v = -h - grade * d
+                if v > .05 and b not in deck and own[b] >= 2 and own[b] < 5 and v > far.get(b, 0) + .01: far[b] = v; heapq.heappush(pq, (-v, r + d, b))
+        for k, v in far.items(): aim[k] = max(aim[k], v)
+        # no deeper than the road can get down to from where it is still on the ground
+        D = np.where(aim > 0, aim, 0); free = np.nonzero(aim > 0)[0]; low = set(free.tolist()); cap = np.where(aim > 0, np.inf, 0); pq = [(0., int(k)) for k in {b for a in low for b, _, _ in s.adj[a]} - low]
+        while pq:
+            v, a = heapq.heappop(pq)
+            if v > cap[a] + 1e-9: continue
+            for b, d, _ in s.adj[a]:
+                if b in low and v + grade * d < cap[b] - 1e-9: cap[b] = v + grade * d; heapq.heappush(pq, (cap[b], b))
+        D = np.minimum(D, cap); Z = s.G - D; mask = D > .02
+        if mask.any():
+            side = s.beside(mask)[:2]; k = mask[side[0]] & mask[side[1]]; side = side[0][k], side[1][k]; a, b = side
+            for _ in range(6): lo = np.minimum(Z[a], Z[b]); near = np.abs(Z[a] - Z[b]) < 4; np.minimum.at(Z, a[near], lo[near]); np.minimum.at(Z, b[near], lo[near])
+            top = np.where(D > 1, s.G - D + .3, s.G - .4 * D); Z = -s.smooth(-Z, mask, -top, side, 60)
+        s.drop = np.maximum(s.G - Z, 0) * mask; s.G = s.G - s.drop; s.hid = inside
+
+    def linked(s, a, b, some, reach=150.):
+        """Whether each pair of samples is joined by road within `reach` metres: then one surface runs into the other, and they are not one above the other by design."""
+        out = np.zeros(len(a), bool)
+        for k in np.nonzero(some)[0]:
+            if (key := (int(a[k]), int(b[k]))) not in s.links:
+                far = {key[0]: 0.}; pq = [(0., key[0])]; s.links[key] = False
+                while pq:
+                    u, x = heapq.heappop(pq)
+                    if x == key[1]: s.links[key] = True; break
+                    for y, d, _ in s.adj[x]:
+                        if u + d < min(far.get(y, 1e9), reach): far[y] = u + d; heapq.heappush(pq, (u + d, y))
+            out[k] = s.links[key]
+        return out
+
+    def beside(s, deck, touch=None):
+        """Pairs of samples on different ways whose surfaces overlap side by side, such as a slip road joining or twin tracks. With `touch`, also those pairs of
+        which one is in it and the middle of the other lies well inside its road."""
+        own = np.full(len(s.P), -1); dr = np.zeros((len(s.P), 2)); hf = np.zeros(len(s.P)); off = np.zeros(len(s.P))       # half widths, and how far the middle lies to the left of the line
+        for i in s.use:
+            k = s.idx[i]; own[k] = i; dr[k] = np.gradient(s.P[k], axis=0); hf[k] = s.half[i]; off[k] = 0
+            if i in s.K.sides: off[k], hf[k] = s.K.lane(i, s.d[i])
+        dr /= np.maximum(np.hypot(*dr.T), 1e-6)[:, None]; near = np.nonzero(deck)[0] if touch is None else np.unique(np.concatenate(cKDTree(s.P).query_ball_point(s.P[deck], 16))); p = cKDTree(s.P[near]).query_pairs(16, output_type='ndarray'); a, b = near[p].T
+        v = s.P[b] - s.P[a]; turn = (dr[a] * dr[b]).sum(1); across = np.abs(v[:, 0] * -dr[a, 1] + v[:, 1] * dr[a, 0] + off[b] * turn - off[a]); along = np.abs((v * dr[a]).sum(1))
         k = (own[a] != own[b]) & (np.abs((dr[a] * dr[b]).sum(1)) > .92) & (across < hf[a] + hf[b] + .5) & (along < 8); a, b = a[k], b[k]
-        rail, lay = np.array([s.cls[i] == 'rail' for i in own]), np.array([s.lay[i] for i in own]); same = rail[a] == rail[b]; top = (lay[a] > lay[b]) | (lay[a] == lay[b]) & rail[a]; s.over = np.where(top, a, b)[~same], np.where(top, b, a)[~same]      # one deck above another, as the railway over Tuas Viaduct
-        return a[same], b[same]
+        rail, lay = np.array([s.cls[i] == 'rail' for i in own]), np.array([s.lay[i] for i in own]); same = rail[a] == rail[b]; top = (lay[a] > lay[b]) | (lay[a] == lay[b]) & rail[a]; 
+        if touch is None: s.over = np.where(top, a, b)[~same], np.where(top, b, a)[~same]      # one deck above another, as the railway over Tuas Viaduct
+        if touch is None: return a[same], b[same]
+        v = s.P[b] - s.P[a]; turn = (dr[a] * dr[b]).sum(1); across = np.minimum(np.abs(v[:, 0] * -dr[a, 1] + v[:, 1] * dr[a, 0] + off[b] * turn - off[a]), np.abs(-v[:, 0] * -dr[b, 1] - v[:, 1] * dr[b, 0] + off[a] * turn - off[b])); k = same & (touch[a] | touch[b]) & (across < hf[a] + hf[b] - .3); return a[same], b[same], a[k], b[k]
 
     def smooth(s, Z, free, floor, side, turns):
         a, b = side; n = len(Z)
@@ -201,7 +273,17 @@ class Network:
         """Stretches (a, b) of way i that leave the ground."""
         d, _, _, h = s.ways[i]
         if i in s.up: return [(0., float(d[-1]))]
-        k = np.nonzero((h[1:] > tol) | (h[:-1] > tol))[0]; out = []
+        return s.runs(d, np.where(s.deep[i] > .05, 0, h) > tol)
+
+    def sunk(s, i):
+        """Stretches (a, b) of way i below the ground."""
+        d = s.ways[i][0]
+        if i in s.up or s.cls[i] == 'rail': return []
+        return [(0., float(d[-1]))] if i in s.under else s.runs(d, s.deep[i] > .05)
+
+    @staticmethod
+    def runs(d, on):
+        k = np.nonzero(on[1:] | on[:-1])[0]; out = []
         for a in k:
             if out and out[-1][1] >= d[a] - 1e-6: out[-1][1] = float(d[a + 1])
             else: out.append([float(d[a]), float(d[a + 1])])

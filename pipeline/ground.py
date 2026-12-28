@@ -8,6 +8,7 @@ import shapely
 import shapely.ops
 import landmarks
 import decks as D
+import markings
 from common import *
 from network import RANK, RC, Network, check, hidden, isbridge, kind, width
 
@@ -66,11 +67,11 @@ def level_parts(i):
     """Stretches of way i that stay on the ground."""
     if i not in NET.ways: return [(0., L.geometry.iloc[i].length)]
     end = NET.ways[i][0][-1]; at_ = 0.; out = []
-    for a, b in NET.raised(i) + [(end, end)]:
+    for a, b in sorted(NET.raised(i) + NET.sunk(i)) + [(end, end)]:
         if a - at_ > .5: out.append((at_, a))
-        at_ = b
+        at_ = max(at_, b)
     return out
-ribbons = defaultdict(list)
+ribbons, fitted = defaultdict(list), defaultdict(list)            # guessed widths, and roads measured to their kerbs
 for i, (g, t) in enumerate(zip(L.geometry, lt)):
     if hidden(t): continue
     if k := kind(t):
@@ -84,6 +85,7 @@ for i, (g, t) in enumerate(zip(L.geometry, lt)):
         continue
     else: continue
     parts = level_parts(i); whole = len(parts) == 1 and parts[0][1] - parts[0][0] > g.length - .1
+    if i in NET.K.sides: s_ = NET.K.strips(i, parts); polys[c] += s_; fitted[c].append((i, parts, s_)); continue
     ribbons[(c, round(w, 1))] += [g] if whole else [shapely.ops.substring(g, a, b) for a, b in parts]
 for (c, w), gs in ribbons.items():
     polys[c] += list(shapely.buffer(np.array(gs), w / 2, quad_segs=2, cap_style='round'))
@@ -103,7 +105,7 @@ def style(t, c, w):
     one = t.get('oneway') == 'yes' or h.endswith('_link')
     return n, ONEWAY if one else TWOWAY if n > 1 else PLAIN
 coords = NET.xy
-drive = [i for i, t in enumerate(lt) if i in NET.ways and NET.cls[i] != 'rail']
+drive = [i for i, t in enumerate(lt) if i in NET.ways and NET.cls[i] != 'rail']           # tunnels too
 at_node = defaultdict(list)
 for i in drive:
     c, w = RC[lt[i]['highway']]; w = width(lt[i], c, w)
@@ -123,7 +125,7 @@ def gaps(i, c):
 signal = [g for g, t in zip(L.geometry, lt) if t.get('footway') == 'crossing' and t.get('crossing') == 'traffic_signals']
 SIG = shapely.STRtree(signal)
 def height(i, n):
-    d, _, _, h = NET.ways[i]; return float(np.interp(shapely.line_locate_point(L.geometry.iloc[i], shapely.Point(coords[i][nodes_[i].index(n)])), d, h))
+    d, _, _, h = NET.ways[i]; h = h + NET.deep[i]; return float(np.interp(shapely.line_locate_point(L.geometry.iloc[i], shapely.Point(coords[i][nodes_[i].index(n)])), d, h))
 def along(p, d, a, b, step):
     s = np.unique(np.r_[a, d[(d > a + .3) & (d < b - .3)], np.arange(a, b, step)[1:], b]); s = s[np.r_[True, np.diff(s) > .2]]
     return s, np.c_[np.interp(s, d, p[:, 0]), np.interp(s, d, p[:, 1])]
@@ -132,19 +134,32 @@ def edges(q, half):
     d = np.diff(q, axis=0); d /= np.maximum(np.hypot(*d.T), 1e-6)[:, None]; a, b = np.r_[d[:1], d], np.r_[d, d[-1:]]
     m = a + b; m /= np.maximum(np.hypot(*m.T), 1e-6)[:, None]; k = 1 / np.clip((m * a).sum(1), .6, 1)
     n = np.c_[-m[:, 1], m[:, 0]] * (half * k)[:, None]; return q + n, q - n
-mq, mi, mm = [], [], []          # quads (right a, right b, left b, left a), info, material
+mq, mi, mm, mw = [], [], [], []          # quads (right a, right b, left b, left a), info, material
 def level_step(q, half):
     """Whether quads this long still lie flat on the terrain, down the middle and along both edges."""
     for p in (q, *edges(q, half)):
         m = (p[1:] + p[:-1]) / 2; z = T(p[:, 0], p[:, 1])
         if np.abs(T(m[:, 0], m[:, 1]) - (z[1:] + z[:-1]) / 2).max() > .04: return False
     return True
-def paint(p, d, a, b, n, half, st, mat, stop=(0, 0)):
+def paint(p, d, a, b, n, half, st, mat, stop=(0, 0), way=None):
     if b - a < 1.5: return
+    if way in NET.K.sides:                                          # follows the kerbs: cut where the width or the middle changes
+        u = NET.K.sides[way][0]; u = np.r_[a, u[(u > a + 1) & (u < b - 1)], b]; x, y = along(p, d, a, b, 30.); o, h = NET.K.lane(way, u); keep = [0]
+        for k in range(1, len(u) - 1):
+            j = keep[-1]; f = (u[j + 1:k + 1] - u[j]) / (u[k + 1] - u[j])
+            if u[k + 1] - u[j] > 30 or max(np.abs(e[j + 1:k + 1] - e[j] - f * (e[k + 1] - e[j])).max() for e in (o, h)) > .12: keep.append(k)
+        s = np.unique(np.r_[x, u[keep], b]); s = s[np.r_[True, np.diff(s) > .3]]; s[-1] = b
+        for turn in range(2):
+            q, nrm = NET.K.line(way, s); o, h = NET.K.lane(way, s); q = q + nrm * o[:, None]
+            if turn or level_step(q, h): break
+            s = np.unique(np.r_[s, np.arange(a, b, 8.)[1:]]); s = s[np.r_[True, np.diff(s) > .3]]; s[-1] = b
+        l, r = edges(q, h); e = len(s) - 1; h = (h[:-1] + h[1:]) / 2
+        mq.append(np.stack([r[:-1], r[1:], l[1:], l[:-1]], 1)); mm.extend([mat] * e); mw.extend([way] * e)
+        mi.extend(info(v % 12, n, h[k], st, (stop[0] if k == 0 else 0) | (stop[1] if k == e - 1 else 0) << 1) for k, v in enumerate(s[:-1])); return
     s, q = along(p, d, a, b, 30.)
     if not level_step(q, half): s, q = along(p, d, a, b, 8.)
     l, r = edges(q, half); e = len(s) - 1
-    mq.append(np.stack([r[:-1], r[1:], l[1:], l[:-1]], 1)); mm.extend([mat] * e)
+    mq.append(np.stack([r[:-1], r[1:], l[1:], l[:-1]], 1)); mm.extend([mat] * e); mw.extend([-2 if st == SIGNAL else -1] * e)
     mi.extend(info(v % 12, n, half, st, (stop[0] if k == 0 else 0) | (stop[1] if k == e - 1 else 0) << 1) for k, v in enumerate(s[:-1]))
 for i, (p, t) in enumerate(zip(coords, lt)):
     if hidden(t) or isbridge(t) and kind(t) and kind(t)[0] == 'path': continue
@@ -165,22 +180,28 @@ for i, (p, t) in enumerate(zip(coords, lt)):
         end = min(u - k, d[-1])
         lit = u < 1e8 and end > at_ and len(SIG.query(shapely.Point(np.interp(u, d, p[:, 0]), np.interp(u, d, p[:, 1])).buffer(32), predicate='intersects')) > 0
         for a, b in flat_:
-            a, b = max(a, at_), min(b, end); paint(p, d, a, b, n, w / 2, st, MARK, (first if a == at_ else 0, int(lit) if b == end else 0))
+            a, b = max(a, at_), min(b, end); paint(p, d, a, b, n, w / 2, st, MARK, (first if a == at_ else 0, int(lit) if b == end else 0), i)
         if c == 'express' and u < 1e8:                                  # a link's bare stretch at a junction, in the same asphalt as the rest
-            for a, b in flat_: paint(p, d, max(a, end, 0), min(b, u + k, d[-1]), 0, w / 2, PLAIN, MARK)
+            for a, b in flat_: paint(p, d, max(a, end, 0), min(b, u + k, d[-1]), 0, w / 2, PLAIN, MARK, way=i)
         at_ = max(u + k, at_); first = int(lit)
 print('marking quads', len(mi))
 
 # --- planted verges beside roads and lawns between flats, left out where the ground is paved over
 paved = shapely.union_all([g for g, t in zip(A.geometry, at) if t.get('landuse') in ('commercial', 'retail', 'industrial', 'construction', 'railway', 'garages', 'landfill', 'brownfield') or t.get('aeroway') in ('aerodrome', 'apron')]); shapely.prepare(paved)
-verge = [g.buffer(w / 2 + v, quad_segs=2, cap_style='flat') for (c, w), gs in ribbons.items() if c in ('express', 'major', 'minor') for v in [dict(express=8, major=5.5, minor=3)[c]] for g in gs]
+verge = [g.buffer(v, quad_segs=2, cap_style='flat') for c, v in dict(express=8, major=5.5, minor=3).items() for _, _, gs in fitted[c] for g in gs]
 verge = np.array(verge, dtype=object); verge = verge[~shapely.intersects(paved, verge)]
 polys['turf'] = list(verge) + [g for g, t in zip(A.geometry, at) if t.get('landuse') == 'residential' or t.get('leisure') == 'golf_course']
 print({k: len(v) for k, v in polys.items()})
 
 # --- everything that leaves the ground: bridges, viaducts and the ramps up to them
-decks, piers, prints = D.build(NET, lambda i: gaps(i, NET.cls[i])[0] if NET.cls[i] != 'rail' else [], style, info, polys['water'] + polys['pond'])
+decks, piers, prints, holes = D.build(NET, lambda i: gaps(i, NET.cls[i])[0] if NET.cls[i] != 'rail' else [], style, info, polys['water'] + polys['pond'])
 print('deck triangles', len(decks), 'piers', len(piers), 'raised stretches', len(prints))
+
+# --- the real lane lines, close up. Guessed ones make way for them where both are known, and show only from further off.
+lq, li, lc, done, dots = markings.place(NET, prints, holes, np.concatenate([np.asarray(polys[k], dtype=object) for k in ('service', 'minor', 'major', 'express')]), dict(service=27, minor=27, major=28, express=29))
+mi, mw, mm = np.array(mi, 'u4'), np.array(mw), np.array(mm); all_ = np.concatenate(mq); mi[np.isin(mw, list(done))] |= np.uint32(1 << 27)
+twice = np.nonzero(mw == -2)[0]; twice = twice[np.unique(shapely.STRtree(dots).query(shapely.points(all_[twice].mean(1)), predicate='dwithin', distance=3)[0])]; mi[twice] |= np.uint32(1 << 27)
+marks = np.concatenate([all_, lq]), np.r_[mi, li], np.r_[mm, lc]
 
 # --- trees: mapped ones, mapped rows, canopy in mapped forest, and the street, park and estate planting that maps leave out.
 # Species follow where each grows in Singapore. Columns: x, y, crown radius, species, height variation.
@@ -190,7 +211,7 @@ nd_ = gpd.pd.read_parquet(f'{WORK}/nodes.parquet'); tag = [json.loads(s) for s i
 tr = nd_[is_tree][['x', 'y']].values; palm = np.array([('palm' in json.dumps(t).lower()) for t, k in zip(tag, is_tree) if k])
 rows = [shapely.get_coordinates(shapely.line_interpolate_point(g, np.arange(0, g.length, 9.))) for g, t in zip(L.geometry, lt) if t.get('natural') == 'tree_row']
 B = gpd.read_parquet(f'{WORK}/buildings.parquet'); BT = shapely.STRtree(B.geometry.values[B.keep.values])
-HARD = shapely.STRtree(np.concatenate([np.array(polys[k], dtype=object) for k in ('water', 'pond', 'express', 'major', 'minor', 'service', 'pave', 'rail', 'runway', 'taxi', 'pitch', 'pool')] + [shapely.buffer(np.array([g for g, *_ in prints], dtype=object), np.array([w for _, w, _ in prints]) + 2)]
+HARD = shapely.STRtree(np.concatenate([np.array(polys[k], dtype=object) for k in ('water', 'pond', 'express', 'major', 'minor', 'service', 'pave', 'rail', 'runway', 'taxi', 'pitch', 'pool')] + [shapely.buffer(np.array([g for g, *_ in prints], dtype=object), np.array([w for _, w, _ in prints]) + 2), shapely.buffer(np.array(holes, dtype=object), 2)]
                                      + [np.array([g.buffer(16 if t.get('name') in landmarks.BRIDGES else 3) for g, t in zip(L.geometry, lt) if isbridge(t) and RC.get(t.get('highway'), '')[:1] == ('path',)], dtype=object)]))
 def clear(p, keep_off=1.2):
     """Points on open ground: not in the road, in water, under a viaduct or in a building."""
@@ -212,14 +233,12 @@ mg = grid(shapely.buffer(wet_, 9), 8.5, .62); mg = mg[clear(mg, .3)]
 park = shapely.difference(shapely.union_all(polys['park'] + polys['grass'] + polys['golf']), shapely.union_all([wood, wet_])); pk = grid(park, 21., .55); pk = pk[clear(pk)]
 estate = shapely.union_all([g for g, t in zip(A.geometry, at) if t.get('landuse') == 'residential']); es = grid(estate, 24., .5); es = es[clear(es, 1.5)]
 street, wide = [], []
-for (c, w), gs in ribbons.items():
-    if c not in ('express', 'major', 'minor'): continue
-    gap, off = dict(express=(15., 5.5), major=(14., 3.8), minor=(19., 2.4))[c]
-    for g in gs:
-        if g.length < 25: continue
-        u = np.arange(8, g.length - 6, gap); u = u + rng.uniform(-2.5, 2.5, len(u)); a, b = [shapely.get_coordinates(shapely.line_interpolate_point(g, u + e)) for e in (0, .5)]
-        t = b - a; t /= np.maximum(np.hypot(*t.T), 1e-6)[:, None]; n = np.c_[-t[:, 1], t[:, 0]]
-        for sg in (1, -1): street.append(a + n * sg * (w / 2 + off)); wide.append(np.full(len(a), c != 'minor'))
+for c, (gap, off) in dict(express=(15., 5.5), major=(14., 3.8), minor=(19., 2.4)).items():
+    for i, parts, _ in fitted[c]:
+        for a, b in parts:
+            if b - a < 25: continue
+            u = np.arange(a + 8, b - 6, gap); u = u + rng.uniform(-2.5, 2.5, len(u)); q, n = NET.K.line(i, u); v, l, r = NET.K.sides[i]
+            for e, sg in ((l, 1), (r, -1)): street.append(q + n * sg * (np.interp(u, v, e) + off)[:, None]); wide.append(np.full(len(u), c != 'minor'))
 street, wide = np.concatenate(street), np.concatenate(wide); k = clear(street, 1.4); street, wide = street[k], wide[k]
 k = rng.random(len(street)) < np.where(shapely.contains_xy(paved, street[:, 0], street[:, 1]), .45, .85); street, wide = street[k], wide[k]
 cell = np.unique(np.floor(street / 7).astype(int), axis=0, return_index=True)[1]; street, wide = street[cell], wide[cell]    # opposite verges of a dual carriageway meet
@@ -236,8 +255,8 @@ trees = np.concatenate([made(known, room(known, np.where(kp, u(2.4, 3.2, known),
                         mixed(pk, False), mixed(es, True), made(street, room(street, np.where(sp == RAIN, u(7.5, 11, street), np.where(sp == PALM, u(2.4, 3.1, street), u(3.4, 5.2, street)))), sp)])
 trees = trees[trees[:, 2] > 1.6]
 print('trees mapped', len(known), 'forest', len(fc), 'mangrove', len(mg), 'parks', len(pk), 'estates', len(es), 'streets', len(street))
-pickle.dump(dict(polys={k: np.array(v, dtype=object) for k, v in polys.items()}, M=M, decks=decks, piers=piers, trees=trees, SG=SG, marks=(np.concatenate(mq), np.array(mi, 'u4'), np.array(mm))), open(f'{WORK}/ground.pkl', 'wb'))
+pickle.dump(dict(polys={k: np.array(v, dtype=object) for k, v in polys.items()}, M=M, decks=decks, piers=piers, trees=trees, SG=SG, holes=np.array(holes, dtype=object), marks=marks), open(f'{WORK}/ground.pkl', 'wb'))
 pickle.dump(prints, open(f'{WORK}/raised.pkl', 'wb'))          # (centre line with heights, half width, class) for street.py
 # Solved centre lines for anything that follows the network: OSM line index -> class, half width, tags, node ids, distance along, x y, and surface height z.
 # z is absolute and is the road's own surface, on the ground as well as on bridges. Ways that share a node share its z.
-pickle.dump({i: dict(cls=NET.cls[i], half=NET.half[i], tags=lt[i], nodes=nodes_[i], raised=NET.raised(i), d=d, xy=xy, z=z) for i, (d, xy, z, _) in NET.ways.items()}, open(f'{WORK}/network.pkl', 'wb'))
+pickle.dump({i: dict(cls=NET.cls[i], half=NET.half[i], tags=lt[i], nodes=nodes_[i], raised=NET.raised(i), sunk=NET.sunk(i), roof=i in NET.under, lane=NET.K.steady(i, 1.5) if i in NET.K.sides else None, d=d, xy=xy, z=z) for i, (d, xy, z, _) in NET.ways.items()}, open(f'{WORK}/network.pkl', 'wb'))

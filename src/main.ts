@@ -82,10 +82,10 @@ async function start() {
   function step(now: number) {
     if (r.inflight > 1) { requestAnimationFrame(frame); return; }   // the GPU is behind: queueing more would only add lag
     const gap = now - last, dt = Math.max(0, Math.min(.1, gap / 1000)); last = now;
-    const walking = walker.tick(dt), moving = cam.update(dt) || walking, must = moving || dirty;
+    const more = loader.land(), walking = walker.tick(dt), moving = cam.update(dt) || walking, must = moving || dirty;
     const live = !!cars && cars.advance(now, eye());   // traffic is in sight, so frames go on while the view rests
     if (must || live && !r.smooth) {
-      dirty = false; frames++; let again = false;
+      dirty = false; frames++; let again = more;
       if (cam.walk) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
       if (now - looked > 200) { looked = now; loader.look(); void lamps(); }
       if (moving) { idle = 0; steady(gap); r.scale = motion; r.smooth = false; }

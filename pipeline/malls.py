@@ -550,6 +550,179 @@ def imm(s, p):
         if e.contains(shapely.Point(q)): s.add(0x5f8a45, bush(*q, s.z + 10.6, s.rng.uniform(1.4, 3.), s.rng.uniform(2, 5), 6), 16.)
 
 
+STROKES = {'a': '1,2.3 0,2.3 0,0 2,0 2,3 0,3', 'c': '2,3 0,3 0,0 2,0', 'd': '2,5 2,0 0,0 0,3 2,3', 'e': '0,1.5 2,1.5 2,3 0,3 0,0 2,0', 'g': '2,3 0,3 0,0 2,0|2,3 2,-1.4 0,-1.4', 'h': '0,0 0,5|0,3 2,3 2,0', 'i': '1,0 1,3', 'k': '0,0 0,5|2,3 0,1.4 2,0', 'l': '1,0 1,5',
+           'n': '0,0 0,3 2,3 2,0', 'o': '0,0 0,3 2,3 2,0 0,0', 'p': '0,-1.4 0,3 2,3 2,0 0,0', 'r': '0,0 0,3 2,3', 's': '2,3 0,3 0,1.5 2,1.5 2,0 0,0', 't': '1,4.4 1,0 2,0|0,3 2,3', 'u': '0,3 0,0 2,0 2,3', 'w': '0,3 .5,0 1,2 1.5,0 2,3', 'x': '0,0 2,3|0,3 2,0', 'y': '0,3 0,0 2,0|2,3 2,-1.4 0,-1.4'}
+CAPS = {'A': '0,0 1,5 2,0|.4,2 1.6,2', 'C': '2,5 0,5 0,0 2,0', 'D': '0,0 0,5 1.4,5 2,4 2,1 1.4,0 0,0', 'E': '2,5 0,5 0,0 2,0|0,2.5 1.6,2.5', 'G': '2,5 0,5 0,0 2,0 2,2.4 1.1,2.4', 'I': '1,0 1,5', 'J': '2,5 2,0 0,0 0,1.4', 'K': '0,0 0,5|2,5 0,2.2 2,0', 'L': '0,5 0,0 2,0', 'M': '0,0 0,5 1,2.5 2,5 2,0', 'N': '0,0 0,5 2,0 2,5', 'O': '0,0 0,5 2,5 2,0 0,0',
+        'P': '0,0 0,5 2,5 2,2.4 0,2.4', 'Q': '0,0 0,5 2,5 2,0 0,0|1.2,1.2 2.3,-.4', 'R': '0,0 0,5 2,5 2,2.5 0,2.5 2,0', 'S': '2,5 0,5 0,2.5 2,2.5 2,0 0,0', 'T': '1,0 1,5|0,5 2,5', 'U': '0,5 0,0 2,0 2,5', 'W': '0,5 .5,0 1,3.4 1.5,0 2,5', 'Y': '0,5 1,2.5 2,5|1,2.5 1,0'}
+
+
+def word(s, text, p, n, h, size, rgb, out=.7):
+    """A sign in plain strokes. p is the middle of the sign on the wall, n the way the wall faces, size the height of a capital."""
+    n = np.array(n, float) / np.hypot(*n); t = np.array([-n[1], n[0]]); k = size / 5; p = np.array(p, float) + n * out - t * (len(text) * 3 - 1) * k / 2; rgb = [rgb] * len(text) if isinstance(rgb, int) else rgb
+    for i, ch in enumerate(text):
+        for line in ({**STROKES, **CAPS}.get(ch) or '').split('|'):
+            q = [tuple(map(float, v.split(','))) for v in line.split()]
+            for a, b in zip(q[:-1], q[1:]): s.add(rgb[i], _beam((*(p + t * (i * 3 + a[0]) * k), s.z + h + a[1] * k), (*(p + t * (i * 3 + b[0]) * k), s.z + h + b[1] * k), .62 * k), 14.)
+
+
+def garden(s, poly, h, n, inset=3., big=2.6, keep=None):
+    """Bushes on a roof."""
+    e = grow(poly, -inset); x0, y0, x1, y1 = e.bounds; shapely.prepare(e)
+    for _ in range(n):
+        q = (s.rng.uniform(x0, x1), s.rng.uniform(y0, y1))
+        if shapely.contains_xy(e, *q) and (keep is None or not shapely.contains_xy(keep, *q)): s.add(0x5f8a45 if s.rng.random() < .7 else 0x74994f, bush(*q, s.z + h, s.rng.uniform(big * .5, big), s.rng.uniform(big * .6, big * 1.4), 6), 16.)
+
+
+def hanging(s, poly, h, step=2.2, drop=(1., 2.6), keep=lambda m, n: True, out=.5):
+    """Plants that spill over an edge."""
+    for a, b, n in s.run(poly, step, keep):
+        d = s.rng.uniform(*drop); c = [a + n * out, b + n * out]; s.add(int(s.rng.choice((0x5f8a45, 0x6f9a4c, 0x547d3f))), _quad((*c[0], s.z + h - d), (*c[1], s.z + h - d * s.rng.uniform(.6, 1.2)), (*c[1], s.z + h + .5), (*c[0], s.z + h + .5)) + _quad((*a, s.z + h + .5), (*c[0], s.z + h + .5), (*c[1], s.z + h + .5), (*b, s.z + h + .5)), 16.)
+
+
+def oriented(*q): return shapely.geometry.polygon.orient(shapely.Polygon([tuple(v) for v in q]))
+
+
+def nex(s, p):
+    """Grey panels in three shades over teal glass: a box with a sloping shoulder at the south end, ending in a frame hung with creepers, terraces in the middle, a box raised on columns over lime green walls, and a car park at the back."""
+    g = clean(s.geom, .3); grey = (0x8d9193, 0x9da1a2, 0x7f8486, 0xb2b5b5); teal, pale = 0x4f8186, 0xb9bcbc; d = np.array([.617, -.787]); n = np.array([.787, .617]); N = np.array([32359., 37043.])
+    strip = lambda u0, u1, v0, v1: clean(shapely.intersection(g, oriented(N + d * u0 - n * v0, N + d * u1 - n * v0, N + d * u1 - n * v1, N + d * u0 - n * v1)), .2)
+    south, raised = strip(90, 200, -4, 60), strip(-6, 42, -2, 34); west = cut(g, 32200, 36890, 32300, 37030); rest = clean(shapely.difference(g, shapely.union_all([south, west]).buffer(.05)), .3)
+    s.lit(grow(rest, -.6), 0, 21, teal, 5, 0xb9bbb6); s.panels(rest, 5.4, 9.6, 3., 2.1, grey, .3, 1., .06, fine=14.); s.band(rest, 14.6, 15.4, .8, pale); s.band(rest, 20.4, 21.6, .8, pale); s.rail(rest, 21.6); garden(s, rest, 21, 40, 5., 2., raised)
+    s.lit(grow(west, -.4), 0, 36, 0x8f9496 | MASONRY, 6, 0xb0b3b2); s.box(cut(west, 32232, 36925, 32282, 36995), 35, 41, 0xa3a7a8, 0xb5b8b7)
+    for h in np.arange(6, 34, 4.4): s.band(west, h, h + 1.5, .5, 0xc3c6c5, 26.)
+    s.panels(west, 5, 36.4, 5., 4.4, grey, .7, 1., .06, lambda m, o: o[1] > .3 or m[0] < 32234, fine=16.)
+    s.lit(grow(south, -.5), 0, 32, teal, 5, 0xb0b3b2)                                                     # the south box; the panels climb towards the end
+    for a, b, o in s.run(south, 2.4):
+        u = ((a + b) / 2 - N) @ d; hi = 33. if u > 112 or o @ n < .5 else 13 + (u - 92)
+        for h in np.arange(5, hi, 4.): s.add(int(s.rng.choice(grey)), _quad((*(a + o * .3), s.z + h), (*(b + o * .3), s.z + h), (*(b + o * .3), s.z + min(h + 3.95, hi)), (*(a + o * .3), s.z + min(h + 3.95, hi))), 14.)
+    s.band(south, 32.4, 33.6, .5, pale); s.box(grow(south, -9), 32, 38, 0x9da1a2, 0xb5b8b7)
+    s.lit(grow(raised, -.6), 22, 34, teal, 5, 0xb0b3b2); s.slab(grow(raised, 1.6), 22.4, 0x74797b, 1.4); s.panels(grow(raised, 1.2), 22, 30, 3., 2.7, grey, .3, 1., .06, fine=14.); s.band(raised, 33.6, 35, 1.4, pale); s.panels(grow(raised, -3), 9.6, 21.4, 2.6, 11.8, (0x9dba2f, 0xb7c94a, 0x7fa32a, 0xc9d46a), 3.4, 1., .05, lambda m, o: o @ n > .6)
+    s.cols(raised, 0, 22, 11., .7, 0xa9adae, -.9, lambda m, o: o @ n > .6)
+    e = np.array([32455., 36884.]); q = clean(shapely.intersection(g, shapely.Point(e).buffer(19)), .4); f = grow(q, 1.4)                       # the creepers
+    for a, b, o in s.run(f, 3., lambda m, o: shapely.distance(shapely.Point(m), g.exterior) < 2.2 and not g.contains(shapely.Point(m))): s.add(0x8c9091, _beam((*a, s.z + 5), (*a, s.z + 35), .35), 12.)
+    for h in (35, 27, 19, 11): hanging(s, f, h, 1.6, (5., 9.), lambda m, o: not g.contains(shapely.Point(m)), .3)
+    face = max(((a, b, o) for a, b, o in s.run(south, 60., lambda m, o: o @ n < -.6)), key=lambda r: np.hypot(*(r[1] - r[0]))); m = face[1] - (face[1] - face[0]) * .3
+    for c, o in ((m, face[2]), (N + d * 21, n)): word(s, 'nex', c, o, 26, 6.5, (0x3b6fb0, 0x57b04a, 0xd6403f), 2.2)
+
+
+def waterway_point(s, p):
+    """Long decks with planted edges that step round the bay, shops behind glass, and a skin of small blue, white and grey tiles towards the railway."""
+    g = clean(s.geom, .3); up = 0xe4e2dc; bay = lambda m, n: n[1] > .1 and m[1] > 43170; s.lit(grow(g, -2.2), 0, 15, 0x5e7480, 5, 0xc3c4bc)
+    for h, o in ((5.4, .6), (10.2, .1), (15, -.5)): s.band(g, h - 1.2, h, o, up, 26.); hanging(s, grow(g, o), h, 2.6, (.3, 1.), bay)
+    s.panels(g, 5.6, 14, 2.2, 1.7, (0x2f6f9a, 0x5b95b5, 0xd9dcdc, 0xb4babd, 0x8fa3ae, 0xe6e6e2, 0x1f4f78), .1, 1., .05, lambda m, n: not bay(m, n), fine=12.)
+    s.cols(g, 0, 4.4, 9., .45, up, 1.2); s.rail(g, 15)
+    for a, b, n in s.run(grow(g, -3.4), 5.): q = a + (b - a) * s.rng.uniform(.2, .8); s.add(0x5f8a45, bush(*q, s.z + 15, s.rng.uniform(1.1, 2.1), s.rng.uniform(1.4, 3.2), 6), 16.)
+    a, b, n = max((r for r in s.run(g, 200., lambda m, n: m[0] > 35720 and m[1] > 43190 and n[0] < -.5)), key=lambda r: np.hypot(*(r[1] - r[0]))); word(s, 'WATERWAY POINT', (a + b) / 2, n, 10.8, 3.4, 0x3f78e0, 1.4)
+
+
+def jurong_point(s, p):
+    """Long white walls in rough stone courses beside the station, a tall glass porch on branching columns, and the swooping red J."""
+    g = clean(s.geom, .3); white = (0xeeeeea, 0xe4e4e0, 0xf3f3f0, 0xdcdcd8); east, west = clean(p['w1567244395'], .3), clean(p['w1567244387'], .3); old = cut(east, 13862, 35640, 13980, 35880)
+    for q, h in ((west, 12.), (old, 21.)):
+        s.lit(grow(q, -1.2), 0, 5, 0x5c6a70, 5, 0xc4c5c0); s.box(grow(q, -.2), 4.6, h, 0xdededa, 0xc4c5c0); s.panels(q, 4.6, h, 7., .85, white, .06, 1., .05, fine=14.); s.band(q, h - .2, h + 1., .3, 0xe9e9e5); s.slab(grow(q, 2.4), 4.6, 0xcfd6d8, .3)
+    s.lit(p['w463191769'], 20, 26, 0xd3d4d0 | MASONRY, 5, 0xc4c5c0); s.lit(grow(old, -14), 20.5, 24, 0x9db3b8, 4, 0xaec3c8)
+    a, b, n = max((r for r in s.run(west, 200., lambda m, n: n[1] < -.8 and 13795 < m[0] < 13850)), key=lambda r: np.hypot(*(r[1] - r[0]))); t = np.array([-n[1], n[0]]); m = min((a, b), key=lambda q: q @ t) + t * 6; f = lambda u, h: (*(m + n * .9 + t * u), s.z + h); red = 0xd9412f
+    pts = [(-3.4, 11.8), (-.6, 14.2), (.2, 13.2), (-1.6, 8.8), (-3.6, 5.6), (-5.2, 5.4), (-4.6, 7.4), (-1.8, 9.8), (1.8, 11.6)]; [s.add(red, _beam(f(*u), f(*v), .55), 16.) for u, v in zip(pts[:-1], pts[1:])]; s.add(0xb02a5c, _beam(f(2.4, 13), f(4, 15), .5) + _beam(f(2.4, 15), f(4, 13), .5) + _beam(f(3.2, 12.6), f(3.2, 15.4), .5))
+    word(s, 'JURONG', m + t * 7, n, 9.4, 2.1, red, .7); word(s, 'POINT', m + t * 7, n, 6.4, 2.1, 0x6b7074, .7)
+    c = m - t * 30 + n * 2; porch = oriented(c - t * 14 - n * 14, c + t * 14 - n * 14, c + t * 14 + n * 6, c - t * 14 + n * 6); s.lit(grow(porch, -2.5), 0, 14, 0x84a9ae, 5, 0xc9d3d3); s.slab(porch, 16.4, 0xe9ebea, 1., 0xc9d3d3)
+    for u in (-10, -3.4, 3.4, 10):
+        q = c + t * u + n * 4.4; s.add(0xe9ebea, _lathe(*q, [(.7, 0), (.6, 11)], s.z, 10), 14.); [s.add(0xe9ebea, _beam((*q, s.z + 10.6), (*(q + t * dx + n * dy), s.z + 15.6), .3), 9.) for dx, dy in ((-3, 1), (3, 1), (-3, -5), (3, -5))]
+
+
+def tampines_mall(s, p):
+    """A curved glass front in five bands between folded grey metal ledges, thin upright fins along the sides, and white boxes for the cinema and car park."""
+    g = clean(s.geom, .3); metal = (0xa6abae, 0x8e9497, 0xbcc0c2, 0x767c80); front = lambda m, n: m[0] > 40418 and m[1] < 37215; s.lit(grow(g, -1.4), 0, 27, 0x3f8088, 5, 0xb9bcba); s.cols(g, 0, 5, 7., .6, 0x9ba0a2, .4, front)
+    for h in (4.6, 9.8, 15, 20.2, 25.4):                                                  # each ledge is a row of folded plates
+        H = 3.4 if h > 25 else 1.7; s.band(g, h, h + H, -.3, 0x9ba0a3, 26.)
+        for a, b, n in s.run(g, 2.8, front): u, v = s.rng.uniform(.15, 1.1, 2); s.add(int(s.rng.choice(metal)), _quad((*(a + n * .2), s.z + h), (*(b + n * .2), s.z + h), (*(b + n * v), s.z + h + H), (*(a + n * u), s.z + h + H)), 18.)
+    s.box(grow(g, -.9), 27, 28.8, 0x9ba0a3, 0xb9bcba); side = lambda m, n: not front(m, n)
+    for a, b, n in s.run(g, 2.4, side): o = s.rng.uniform(.5, 1.3); c = (a + b) / 2 + n * o; s.add(int(s.rng.choice((0xb0b5b8, 0xa5aaad, 0xbdc2c4))), _quad((*a, s.z + 4.8), (*c, s.z + 4.8), (*c, s.z + 28.6), (*a, s.z + 28.6)) + _quad((*c, s.z + 4.8), (*b, s.z + 4.8), (*b, s.z + 28.6), (*c, s.z + 28.6)), 20.)
+    for k, h in (('w320763916', 38), ('w320763917', 34)): q = clean(p[k], .2); s.box(q, 28, h, 0xe6e7e4, 0xc9cbc8); s.panels(q, 28.4, h - .4, 5., 2.6, (0xe6e7e4, 0xdcddda, 0xefefec), .08, 1., .1); s.band(q, h - .2, h + .7, .2, 0xd4d6d3)
+    a, b, n = max((r for r in s.run(g, 200., lambda m, n: n[0] > .5 and m[1] > 37200)), key=lambda r: np.hypot(*(r[1] - r[0]))); t = (b - a) / np.hypot(*(b - a)); L = np.hypot(*(b - a)); f = lambda u, v, h: (*(a + t * u + n * v), s.z + h)
+    s.add(0x9fc4c4, _quad(f(2, .5, 11), f(L - 2, .5, 11), f(L - 2, 8, 13), f(2, 8, 13)) + _quad(f(2, 8, 12.9), f(L - 2, 8, 12.9), f(L - 2, .5, 10.9), f(2, .5, 10.9)), 16.)               # the canopy and its lattice
+    k = max(2, round(L / 7)); W = (L - 4) / k; [s.add(0x5b6063, _beam(f(2 + W * i, .5, 11.1), f(2 + W * (i + 1), 8, 13.1), .5) + _beam(f(2 + W * (i + 1), .5, 11.1), f(2 + W * i, 8, 13.1), .5), 12.) for i in range(k)]; [s.add(0x9ba0a2, _lathe(*f(2 + W * i, 7, 0)[:2], [(.5, 0), (.5, 12.8)], s.z, 8), 12.) for i in range(0, k + 1, 2)]
+
+
+def northpoint_city(s, p):
+    """White planted terraces with green fins curving under the flats, a plain white panelled block to the north, and a rust coloured canopy like a row of trees at the bus stop."""
+    north, g = clean(p['w154142373'], .3), clean(p['w349390434'], .4); white = 0xeeeeea; green = (0x3f7d52, 0x2f6a46, 0x6da56f, 0x57935c); s.lit(grow(g, -2.4), 0, 8.4, 0x4c5659, 5, 0xb9bdb0); s.band(g, 4.4, 5.6, .5, 0x8b8e8b, 26.); hanging(s, grow(g, .5), 5.6, 3., (.8, 1.8))
+    s.lit(grow(g, -1.4), 8, 12.6, 0x6f8a86, 5, 0x86a05f); s.band(g, 7.4, 9., .2, white, 26.); s.band(g, 11.8, 13.2, .7, white, 26.); s.cols(g, 0, 7.6, 11., .6, 0x6e7371, .8); hanging(s, grow(g, .7), 13.2, 3., (.6, 1.8)); s.rail(g, 13.2)
+    for a, b, n in s.run(g, 1.5): s.add(int(s.rng.choice(green)), _quad((*a, s.z + 9), (*(a + n * .7), s.z + 9), (*(a + n * .7), s.z + 11.8), (*a, s.z + 11.8)), 9.)
+    for a, b, n in s.run(grow(g, -3.4), 6.): q = a + (b - a) * s.rng.uniform(.2, .8); s.add(0x5f8a45, bush(*q, s.z + 12.6, s.rng.uniform(1.2, 2.4), s.rng.uniform(1.8, 4.), 6), 18.)
+    s.lit(grow(north, -1.), 0, 7, 0x5a666c, 6, 0xc9cac6); s.box(grow(north, -.2), 6, 23, 0xe2e2de, 0xc9cac6); s.panels(north, 6, 23, 4., 2.8, (0xf0f0ec, 0xe8e8e4, 0xf5f5f2), .08, 1., .12, fine=16.); s.band(north, 22.6, 23.8, .2, 0xe2e2de); s.slab(grow(north, 2.2), 5.6, 0xd6d8d6, .5)
+    x = min(v[0] for v in shapely.get_coordinates(north)); s.add(0x2c3034, _solid(shapely.box(x - .7, 45746, x - .1, 45760), s.z + 9, s.z + 20)); s.add(0xc9587e, _solid(shapely.box(x - .8, 45747, x - .7, 45759), s.z + 9.6, s.z + 19.4))
+    rust = 0xb5674a; X = 28238.; top = lambda y: 9.2 + 2.6 * math.cos((y - 45645) / 26 * math.pi) ** 2                          # the canopy
+    ys = np.linspace(45616, 45674, 21); [s.add(0x7d8a8c, _quad((X - 8, a, s.z + top(a)), (X + 5, a, s.z + top(a) + .8), (X + 5, b, s.z + top(b) + .8), (X - 8, b, s.z + top(b))) + _quad((X - 8, b, s.z + top(b) - .1), (X + 5, b, s.z + top(b) + .7), (X + 5, a, s.z + top(a) + .7), (X - 8, a, s.z + top(a) - .1)), 18.) for a, b in zip(ys[:-1], ys[1:])]
+    for a, b in zip(ys[:-1], ys[1:]): s.add(rust, _beam((X - 8, a, s.z + top(a)), (X - 8, b, s.z + top(b)), .7) + _beam((X + 5, a, s.z + top(a) + .8), (X + 5, b, s.z + top(b) + .8), .5) + _beam((X - 8, a, s.z + top(a)), (X + 5, b, s.z + top(b) + .8), .35), 16.)
+    for y in np.arange(45619, 45674, 13.): s.add(rust, _beam((X - 3, y, s.z), (X - 3, y, s.z + 5), 1.1) + [t for dx, dy in ((-4, -4), (-4, 4), (6, -4), (6, 4)) for t in _beam((X - 3, y, s.z + 4.6), (X - 3 + dx, y + dy, s.z + top(np.clip(y + dy, 45616, 45674)) - .2), .55)], 16.)
+    word(s, 'Northpoint City', (X - 8, 45645), (-1, 0), 11.6, 3.6, (0x4b4a86,) * 11 + (0x5fa64a,) * 4, .2)
+
+
+def causeway_point(s, p):
+    """White stone walls with rounded corners and dark slots for the car park, a drum of blue glass under a steel ring at the road corner, and tall blue glass panels between dark louvres towards the station."""
+    g = clean(s.geom, .3); white = (0xe9e9e5, 0xdfdfdb, 0xf1f1ee); s.lit(grow(g, -1.6), 0, 5.4, 0x545f64, 5, 0xc3c4c0); s.box(grow(g, -.2), 5, 30, 0xe1e1dd, 0xc3c4c0); s.panels(g, 5, 30, 5., 1.7, white, .06, 1., .06, fine=14.); s.slab(grow(g, 2.6), 5.2, 0xb9bfc1, .5); s.band(g, 29.6, 30.8, .2, 0xe9e9e5)
+    corner = lambda m, n: shapely.distance(shapely.Point(m), shapely.Point(22676, 46368)) < 26; station = lambda m, n: n[1] > .75 and m[0] < 22740
+    for h in (22.4, 26.4): s.panels(g, h, h + 1.5, 4.2, 1.5, (0x3a3f42,), .16, 1., .9, lambda m, n: not corner(m, n) and not station(m, n), fine=12.)
+    for a, b, n in s.run(g, 2.4, corner): s.add(int(s.rng.choice((0x6da8ba, 0x7db6c6, 0x5f98ab))), _quad((*(a + n * .5), s.z + 5.4), (*(b + n * .5), s.z + 5.4), (*(b + n * .5), s.z + 27), (*(a + n * .5), s.z + 27)), 20.); s.add(0xdfe3e4, _beam((*(a + n * .7), s.z + 5.4), (*(a + n * .7), s.z + 31.6), .3), 14.); s.add(0xdfe3e4, _beam((*(a + n * .7), s.z + 31.6), (*(b + n * .7), s.z + 31.6), .45) + _beam((*(a + n * .7), s.z + 27.2), (*(b + n * .7), s.z + 31.6), .22), 14.)
+    for a, b, n in s.run(g, 4.2, station):                                                 # the blue panels lean a little in their frames
+        m = a + (b - a) * .58
+        for i, h in enumerate((6, 11.4, 16.8, 22.2)):
+            k = (b - a) * .1 * (-1) ** i; f = lambda q, y: (*(q + n * .5), s.z + y); s.add(0x74b2c6 if s.rng.random() < .7 else 0x8cc3d2, _quad(f(a + k, h), f(m + k, h), f(m - k, h + 5), f(a - k, h + 5)), 14.); s.add(0x343a40, _quad(f(m + k, h), f(b + k, h), f(b - k, h + 5), f(m - k, h + 5)), 14.)
+    for h in (5.8, 11.2, 16.6, 22, 27.4):
+        for a, b, n in s.run(g, 12., station): s.add(0x8f979b, _beam((*(a + n * .6), s.z + h), (*(b + n * .6), s.z + h), .45), 14.)
+    s.box(oriented((22690, 46400), (22728, 46414), (22720, 46436), (22682, 46422)), 30, 36, 0xdfdfdb, 0xc3c4c0); shades = (0x57a04a,) * 8 + (0xe0a63c,) * 6
+    for keep, h in ((station, 28.4), (lambda m, n: n[0] < -.85, 17.)):
+        a, b, n = max(s.run(g, 200., keep), key=lambda r: np.hypot(*(r[1] - r[0]))); word(s, 'Causeway Point', (a + b) / 2, n, h, 3.4, shades, 1.)
+
+
+def parkway_parade(s, p):
+    """A pale stone office tower with cut corners and dark ribbon windows, a tall wall of green glass over the entrance, and a blind stone box beside it."""
+    g = clean(p['w561552045'], .3); stone = (0xcfc8c0, 0xc6bfb7, 0xd8d2ca); s.lit(grow(g, -1.2), 0, 6, 0x5a6064, 6, 0xbdbab4); s.box(grow(g, -.2), 5.4, 26, 0xcac3bb, 0xbdbab4); s.panels(g, 5.4, 26, 4.4, 1.9, stone, .06, 1., .08, fine=14.); s.band(g, 25.6, 27, .3, 0xd8d2ca); s.slab(grow(g, 2.2), 5.4, 0xb4b1ac, .5)
+    for h in (12, 17, 22): s.panels(g, h, h + 1.3, 5., 1.3, (0x4a4f52,), .14, 1., .8, lambda m, n: n @ s.f < .3, fine=12.)
+    t = clean(p['w561552049'], 1.); s.lit(t, 0, 84, 0x43494d, 6, 0xbdbab4)
+    for h in np.arange(5, 84, 4.): s.band(t, h, h + 1.9, .35, 0xd2cac2, 34.)
+    s.band(t, 81, 86, .4, 0xd2cac2, 40.)
+    for a, b in _edges(t):                                                                  # solid corners
+        L = np.hypot(*(b - a)); d = (b - a) / L; n = np.array([d[1], -d[0]]); w = min(2.4, L / 4)
+        for q, r in ((a, a + d * w), (b - d * w, b)): s.add(0xd2cac2, _quad((*(q + n * .4), s.z + 5), (*(r + n * .4), s.z + 5), (*(r + n * .4), s.z + 86), (*(q + n * .4), s.z + 86)), 40.)
+    a, b = np.array([35969., 31611.]), np.array([35905., 31567.]); d = (b - a) / np.hypot(*(b - a)); n = np.array([d[1], -d[0]]); a, b = a + d * 1., a + d * 42; f = lambda q, v, h: (*(q + n * v), s.z + h); s.add(0x2f8a76, _quad(f(a, 1.2, 7), f(b, 1.2, 7), f(b, 1.2, 25.4), f(a, 1.2, 25.4)), 30.)
+    for i in range(15): q = a + (b - a) * i / 14; s.add(0x8fbfb2, _beam(f(q, 1.3, 7), f(q, 1.3, 25.4), .22), 9.)
+    for h in np.linspace(7, 25.4, 8): s.add(0x8fbfb2, _beam(f(a, 1.3, h), f(b, 1.3, h), .22), 9.)
+    s.add(0x9da3a5, _solid(oriented(a + n * .2, b + n * .2, b + n * 7, a + n * 7), s.z + 5.6, s.z + 6.6) + _cap(oriented(a + n * .2, b + n * .2, b + n * 7, a + n * 7), s.z + 5.6), 20.); word(s, 'Parkway Parade', a + d * 57, n, 18, 1.9, 0x37618f, .6)
+    a, b, n = max(s.run(t, 200., lambda m, n: n[1] > .5), key=lambda r: np.hypot(*(r[1] - r[0]))); word(s, 'PP', (a + b) / 2, n, 81.6, 3.8, (0x57a04a, 0x3b6fb0), .8)
+    south = max(s.run(g, 200., lambda m, n: n[1] < -.8), key=lambda r: np.hypot(*(r[1] - r[0]))); word(s, 'PARKWAY PARADE', (south[0] + south[1]) / 2, south[2], 20, 3.4, 0x4468b4, .7)
+
+
+def great_world(s, p):
+    """Pale concrete panels between dark upright rods, and a deep funnel of timber round the glass entrance with the name in teal."""
+    g = clean(s.geom, .4); pale = (0xd3d4d2, 0xc9cac8, 0xdcdddb); s.lit(grow(g, -1.), 0, 5.6, 0x4d565b, 5, 0xc3c4c0); s.box(grow(g, -.3), 5, 17, 0xbfc0be, 0xc3c4c0); s.panels(g, 5, 17, 5.2, 12, pale, .1, .72, .5, fine=16.); s.band(g, 16.6, 18, .25, 0x5b6063); s.slab(grow(g, 1.6), 5, 0x4a4f52, .4)
+    for a, b, n in s.run(g, 1.3): s.add(0x4a4f52, _beam((*(a + n * .05), s.z + 5.4 + s.rng.uniform(0, 2.6)), (*(a + n * .05), s.z + 16.6), .28), 7.)
+    a, b, n = min((r for r in s.run(g, 24., lambda m, n: n[0] > .7)), key=lambda r: np.hypot(*((r[0] + r[1]) / 2 - (27862, 30728)))); m = (a + b) / 2; t = np.array([-n[1], n[0]]); f = lambda u, v, h: (*(m + t * u + n * v), s.z + h); wood = 0x9a5a34
+    out = [(-15, 6), (15, 6), (15, 18.4), (-15, 18.4)]; inn = [(-3, 6), (12, 6), (12, 12.6), (-3, 12.6)]; [s.add(wood if i != 2 else 0x86492a, _quad(f(*(out[i][0], 2.4, out[i][1])), f(out[(i + 1) % 4][0], 2.4, out[(i + 1) % 4][1]), f(inn[(i + 1) % 4][0], .5, inn[(i + 1) % 4][1]), f(inn[i][0], .5, inn[i][1])), 24.) for i in range(4)]
+    s.add(0x5e7f86, _quad(f(-3, .5, 6), f(12, .5, 6), f(12, .5, 12.6), f(-3, .5, 12.6)), 20.); [s.add(0x3f4447, _beam(f(*u), f(*v), .7), 24.) for u, v in (((-15, 2.2, 5.6), (-15, 2.2, 18.8)), ((15, 2.2, 5.6), (15, 2.2, 18.8)), ((-15, 2.2, 18.6), (15, 2.2, 18.6)))]
+    s.add(0x4a4f52, _solid(oriented(m - t * 21, m + t * 21, m + t * 21 + n * 7, m - t * 21 + n * 7), s.z + 4.8, s.z + 5.4) + _cap(oriented(m - t * 21, m + t * 21, m + t * 21 + n * 7, m - t * 21 + n * 7), s.z + 4.8), 20.); word(s, 'GREAT', m + t * 4.5, n, 9.6, 2.3, 0x35c1b5, .9); word(s, 'WORLD', m + t * 4.5, n, 6.8, 2.3, 0x35c1b5, .9)
+
+
+def city_square_mall(s, p):
+    """A wide curved glass front under two sweeping roofs, a glass box in a brown stone frame beside it, a pale mesh car park with the four coloured petals, and dark walls round an open corner at the back."""
+    g = clean(s.geom, .3); n = np.array([-.76, .65]); t = np.array([-n[1], n[0]]); o = np.array([30550., 32665.]); at = lambda u, v: o + t * u + n * v; zone = lambda u0, u1, v0, v1: clean(shapely.intersection(g, oriented(at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1))), .3)
+    front = lambda m, k: k @ n > .5; s.lit(grow(g, -1.4), 0, 6, 0x5d5a57, 6, 0xb9b9b4); s.box(grow(g, -.3), 5.4, 30, 0x5b5f63, 0xb9b9b4); s.panels(g, 5.4, 30, 3.6, 2.4, (0x5b5f63, 0x666a6e, 0x52565a), .06, 1., .08, lambda m, k: not front(m, k), fine=14.); s.band(g, 29.6, 31, .3, 0x74787b)
+    U = [at_ @ t - o @ t for at_ in shapely.get_coordinates(g) if (at_ - o) @ n > -12]; lo, hi = min(U), max(U); L = hi - lo; w = lambda x: lo + L * x
+    glass = lambda poly, h0, h1, frame, rgb=0x5f8fae: (s.lit(poly, h0, h1, rgb, 5, 0xb9b9b4), [s.band(poly, h, h + .5, .15, frame, 20.) for h in np.arange(h0 + 4, h1, 4.6)])
+    car = zone(w(-.2), w(.26), -60, 40); box = zone(w(.66), w(1.2), -34, 40); mid = zone(w(.22), w(.7), -40, 40)
+    s.box(grow(car, .2), 6, 33, 0xc3c7c8, 0xb9b9b4); s.panels(grow(car, .2), 6, 33, 2.4, 1.5, (0xcfd3d4, 0xbcc1c2, 0xd9dcdc), .1, 1., .14, front)
+    glass(grow(box, .3), 6, 27, 0x9a7462); s.band(box, 25.6, 28, .9, 0x9a7462, 26.); s.band(box, 5.6, 7.2, .9, 0x9a7462, 26.); s.cols(box, 0, 6, 9., .8, 0x9a7462, .4, front)
+    c = np.linspace(-1, 1, 13); bow = lambda k, depth, v0: oriented(*[at(w(.46) + x * L * k, v0 + depth * (1 - x * x)) for x in c], at(w(.46) + L * k, -34), at(w(.46) - L * k, -34)); base = max((q - o) @ n for q in shapely.get_coordinates(mid)) - 5.
+    a, b = bow(.25, 3., base + 3), bow(.24, 4., base - 4); glass(a, 6, 31, 0xa9b4b9); glass(b, 30, 38, 0xa9b4b9)
+    for q, h, d in ((bow(.33, 6., base - 1), 40.4, 1.4), (bow(.27, 4., base + 4.4), 31.6, .8)): s.slab(q, h, 0xd7d9d5, d, 0xc6c8c3)
+    k = at(w(.12), max((q - o) @ n for q in shapely.get_coordinates(car))); m = k; f = lambda u, v, h: (*(m + t * u + n * v), s.z + h)
+    for u, h, rgb in ((-5.4, 25.6, 0xe0379a), (-2.8, 25.9, 0x3fae5a), (-5.1, 22.9, 0x35a7dd), (-2.4, 23.2, 0xf2b632)): s.add(rgb, _quad(f(u - 1.3, .8, h - 1.1), f(u + 1.1, .8, h - 1.4), f(u + 1.4, .8, h + 1.1), f(u - 1.1, .8, h + 1.4)), 16.)
+    word(s, 'CITY', m + t * 3.2, n, 26, 1.7, 0x4a4d50, .8); word(s, 'SQUARE', m + t * 4.3, n, 23.8, 1.7, 0x4a4d50, .8); word(s, 'MALL', m + t * 3.2, n, 21.6, 1.7, 0x4a4d50, .8)
+    v = np.array([30591., 32566.]); e = clean(shapely.intersection(g, shapely.Point(v).buffer(22, quad_segs=1)), .3)                       # the open corner
+    for h in (12, 18, 24): s.band(e, h, h + 1., .8, 0xd8b98c, 20.)
+    s.lit(grow(e, .5), 6.4, 28, 0xc7a878, 5, 0xb9b9b4); s.band(e, 28, 31.4, 1., 0x3f4347, 26.); s.box(cut(g, 30600, 32600, 30655, 32665), 30, 36, 0x74787b, 0xb9b9b4)
+
+
 #: bearing the front faces, height, storeys (0 where not known), year opened, shape
 MODELS = {'w46515799': (28., 88., 0, 1993, ngee_ann), 'w231917869': (28., 30., 0, 2009, ion), 'w46671408': (180., 28., 0, 2006, vivocity), 'w172518499': (242., 22.4, 5, 1982, tangs),
           'w160969934': (242., 89., 0, 1982, marriott), 'w48031573': (132., 38., 0, 2009, bugis_plus), 'w41889999': (15., 47.5, 0, 2009, orchard_central),
@@ -558,11 +731,14 @@ MODELS = {'w46515799': (28., 88., 0, 1993, ngee_ann), 'w231917869': (28., 30., 0
           'w432515092': (120., 42.9, 0, 2019, funan), 'w47198841': (225., 21.8, 0, 0, mustafa), 'w178437069': (225., 21.8, 0, 0, mustafa),
           'w46503590': (195., 58., 0, 2006, cathay), 'w172518492': (208., 96., 0, 0, lucky_plaza), 'r4131188': (295., 27., 0, 0, far_east_plaza), 'w728368561': (28., 110., 0, 2009, mandarin_gallery),
           'w172521292': (208., 85., 0, 0, heeren), 'w46503585': (198., 31., 0, 1983, centrepoint), 'w172364977': (318., 62., 0, 1995, bugis_junction), 'w30527021': (222., 30., 0, 0, sim_lim_square),
-          'w303311927': (207., 20., 0, 1986, marina_square), 'w747734200': (270., 47., 0, 1995, millenia_walk), 'w158234014': (150., 98., 0, 2013, westgate), 'r13156866': (45., 77., 0, 2013, jem), 'w33543880': (240., 33., 0, 0, imm)}
+          'w303311927': (207., 20., 0, 1986, marina_square), 'w747734200': (270., 47., 0, 1995, millenia_walk), 'w158234014': (150., 98., 0, 2013, westgate), 'r13156866': (45., 77., 0, 2013, jem), 'w33543880': (240., 33., 0, 0, imm),
+          'w174035941': (52., 41., 0, 2010, nex), 'w301736937': (20., 15., 0, 2016, waterway_point), 'r21400876': (160., 26., 0, 0, jurong_point), 'w166194030': (120., 38., 0, 1995, tampines_mall), 'w707600485': (270., 23., 0, 1992, northpoint_city),
+          'w1395633020': (200., 36., 0, 0, causeway_point), 'w44121572': (325., 86., 0, 0, parkway_parade), 'w161136289': (60., 18., 0, 0, great_world), 'w102429452': (310., 40., 0, 2009, city_square_mall)}
 #: buildings with a mapped height worth keeping, and pieces that stay as they are mapped
 NAMES = {'w46671408': 'VivoCity', 'w160969934': 'Singapore Marriott Tang Plaza Hotel'}      # not named on the mapped building
-MAPPED, LEAVE = {'w160969934', 'w39487263'}, {'w231917896'}
-WHOLE = {'w303311927'}                                                                  # its mapped pieces all stay
+MAPPED, LEAVE = {'w160969934', 'w39487263'}, {'w231917896', *(f'w{463191756 + i}' for i in range(12))}
+WHOLE = {'w303311927', 'w161136289'}                                                    # all of their mapped pieces stay
+DROP = {'w361112097'}                                                                   # mapped a second time inside City Square Mall
 
 
 def find(B, parent, keep, base, h, s):
@@ -573,7 +749,7 @@ def find(B, parent, keep, base, h, s):
             kids = [k for k in np.nonzero(parent == i)[0] if ids[k] not in LEAVE and osm not in WHOLE]; out[osm] = {ids[k]: shapely.to_wkt(B.geometry.values[k], rounding_precision=2) for k in kids}
             keep[kids] = False; keep[i] = True
             if osm not in MAPPED: base[i] = 0; h[i] = high; s[i] = 4
-    json.dump(out, open(f'{WORK}/malls.json', 'w')); print('malls', len(out), 'not found:', [o for o in MODELS if o not in out])
+    keep[np.isin(ids, list(DROP))] = False; json.dump(out, open(f'{WORK}/malls.json', 'w')); print('malls', len(out), 'not found:', [o for o in MODELS if o not in out])
 
 
 def load():

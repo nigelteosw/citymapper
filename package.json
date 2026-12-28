@@ -6,6 +6,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "deploy": "./deploy.sh",
     "test": "node --test 'test/*.test.ts'",
     "data:download": ".venv/bin/python pipeline/overture.py && node pipeline/download.ts",
     "data:build": "cd pipeline && for s in terrain osm_extract footprints heights ground street bake index; do ../.venv/bin/python $s.py || exit 1; done"

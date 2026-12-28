@@ -77,6 +77,23 @@ for x, y, e, n in peaks:
         w = np.exp(-((XX[j-12:j+13, i-12:i+13] - x) ** 2 + (YY[j-12:j+13, i-12:i+13] - y) ** 2) / (2 * 70 ** 2))
         g[j-12:j+13, i-12:i+13] += short * w
 print('anchored', used, 'summits')
+
+# Puaka Hill carries no spot height in OSM, and the 30 m radar grid blurs its narrow crest away. Published height: 74 m.
+KNOWN = {'Puaka Hill': 74.}
+for o in osmium.FileProcessor(f'{RAW}/osm.pbf', osmium.osm.NODE).with_filter(osmium.filter.TagFilter(('natural', 'peak'))):
+    e = KNOWN.get(o.tags.get('name', ''))
+    if e is None: continue
+    x, y = to_svy.transform(o.lon, o.lat); r2 = (XX - x) ** 2 + (YY - y) ** 2
+    g += np.maximum(e - g[int((y - Y0) / res), int((x - X0) / res)], 0) * np.exp(-r2 / (2 * 85 ** 2))
+    k = np.unravel_index(np.argmin(np.where((np.arange(H)[:, None] % S == 0) & (np.arange(W) % S == 0), r2, np.inf)), g.shape); g[k] = e   # the crest must survive resampling
+
+# Lakes, quarries and ponds are level: hold each at the lowest ground on its shore.
+lake = poly[(poly.FOLDERPATH == 'Layers/Hydrographic') & ~poly.NAME.fillna('').str.contains('SUNGEI|RIVER|CANAL|SEA')]
+lake = lake[lake.area > 8000]; ids = rasterize(zip(shapely.force_2d(lake.geometry.values), range(1, len(lake) + 1)), (H, W), transform=affine, all_touched=True, dtype='int32')
+for i in range(1, len(lake) + 1):
+    m = ids == i
+    if m.any(): g[m] = np.percentile(g[m], 10)
+print('levelled', len(lake), 'lakes')
 err = []
 for x, y, e, n in peaks:
     i, j = int((x - X0) / res), int((y - Y0) / res)

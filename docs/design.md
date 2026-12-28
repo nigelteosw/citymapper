@@ -10,7 +10,7 @@
 ## Accuracy: best source wins, per building
 Footprint: HDB's own survey polygons for public housing; OpenStreetMap elsewhere, including `building:part` massing for landmarks. Overture's machine-detected outlines fill gaps only where the satellite raster also shows a building.
 
-Shapes were checked against photos (Wikimedia Commons). The Flyer, Supertrees and ArtScience Museum are modelled by hand in `pipeline/landmarks.py`.
+Shapes were checked against photos (Wikimedia Commons). The Flyer, Supertrees, ArtScience Museum, Singapore Indoor Stadium and Our Tampines Hub are modelled by hand in `pipeline/landmarks.py`, as are The Helix, Henderson Waves, Alexandra Arch and the Tanjong Rhu, Cavenagh and Anderson bridges.
 
 Height, first available:
 1. OSM `height`
@@ -19,7 +19,7 @@ Height, first available:
 4. measured from Google Open Buildings 2.5D (2023 raster), calibrated
 5. estimate from building type
 
-The source used is stored with every building and shown in the UI. Terrain is a satellite DEM constrained to the 20 m bands of SLA's contours.
+The source used is stored with every building and shown in the UI. Terrain is a satellite DEM constrained to the 20 m bands of SLA's contours. Lakes and quarries are held level, and Puaka Hill, which the DEM blurs away, is raised to its published 74 m.
 
 ## Rendering
 - **Wall** = 16 bytes; the vertex shader expands it to a quad.
@@ -27,6 +27,30 @@ The source used is stored with every building and shown in the UI. Terrain is a 
 - Primitives are grouped in clusters of 64. A compute pass culls clusters (frustum, projected size) for the camera and each shadow cascade, and writes indirect draws. The CPU issues a constant handful of draw calls whatever the view.
 - Reversed-Z float depth, MSAA, cascaded sun shadows, procedural facades driven by real storey counts.
 - The app renders only when something changes.
+
+## Trees, roads and water
+
+**Trees** are 8 bytes: position, crown radius, species and height variation. The vertex shader grows six forms (forest, rain tree, broadleaf, palm, mangrove, forest emergent) at three levels of detail. Mapped trees come first; `pipeline/ground.py` then plants roadsides, parks, estates and forest where the map is silent, keeping clear of roads, buildings and water.
+
+**Road paint** is drawn per pixel. Each stretch of carriageway is one quad whose last word holds dash phase, lane count, half width, style and stop lines, taken from OSM `lanes` and `oneway`. Lines break where roads meet. Zebra and signal crossings sit where they are mapped.
+
+**Viaducts** are box girders with parapets on hammerhead piers that stand clear of the roads below.
+
+**Water** has three kinds: open water, inland ponds and quarry lakes, and tidal creeks that dry out, which are drawn as mud and mangrove. Without the last, Pulau Ubin looks flooded.
+
+## Interface
+
+White panels turn dark after sunset. Labels follow the street: green plates for towns, brown for attractions, line-coloured codes for stations. The typeface is Hanken Grotesk, served from `src/fonts`.
+
+## Loading and frame rate
+
+**Downloads.** Each tile's URL carries a hash of its contents and is kept in the browser's cache storage, so only new or changed tiles are fetched. A notice shows the size whenever something must be downloaded. Failed tiles are retried until they arrive; tiles that do not match the manifest are rejected before they reach the GPU. The bake writes to a staging folder and swaps files in at the end.
+
+**Pacing.** At most two frames are queued on the GPU and one shadow map is redrawn per frame. Resolution drops while moving only if frames actually arrive late. `test/smooth.ts` measures this, and `test/stability.ts` serves the build with faults.
+
+## Night lights
+
+Window colour is chosen per development in `pipeline/lights.py`: homes and hotels are warm, offices and industry mostly cool. Parts of one building, structures resting on others, and numbered towers sharing a name get the same colour. The colours are typical, not surveyed.
 
 ## Street structures and façades
 

@@ -1,5 +1,5 @@
-import { Camera, type Pose } from './camera.ts';
-import { fetchGz, fetchGzJson, HEIGHT_SOURCES, KINDS, type Manifest } from './format.ts';
+import { Camera, FOV, type Pose } from './camera.ts';
+import { fetchGz, fetchGzJson, retry, HEIGHT_SOURCES, KINDS, type Manifest } from './format.ts';
 import { bindControls } from './controls.ts';
 import { type Entry, Labels } from './labels.ts';
 import { cityUrl, Loader } from './loader.ts';
@@ -24,6 +24,9 @@ const TOUR: [string, string, Pose][] = [
   ['Changi Airport', 'Jewel and terminals', { x: 45400, y: 37900, dist: 2300, yaw: .6, pitch: .55 }],
   ['Punggol', 'Waterfront HDB town', { x: 36100, y: 43300, dist: 2400, yaw: .2, pitch: .55 }],
   ['Bukit Timah Hill', 'Highest point, 164 m', { x: 21700, y: 37100, dist: 2600, yaw: .7, pitch: .4 }],
+  ['Pulau Ubin', 'Puaka Hill and the old quarries', { x: 41990, y: 43330, dist: 1100, yaw: 2.4, pitch: .25 }],
+  ['Kallang', 'Indoor Stadium and Sports Hub', { x: 32560, y: 31480, dist: 480, yaw: .4, pitch: .42 }],
+  ['Our Tampines Hub', 'Community hub round a football pitch', { x: 39918, y: 37250, dist: 420, yaw: .4, pitch: .6 }],
 ];
 const parse = (h: string) => { const v = h.slice(1).split(',').map(Number); return v.length >= 5 && v.every(Number.isFinite) ? v : null; };
 
@@ -31,38 +34,63 @@ function fail(title: string, text: string) { const f = $('fail'); f.hidden = fal
 
 async function start() {
   if (!navigator.gpu) throw new Error('no-webgpu');
-  const [m, hgt] = await Promise.all([fetch(cityUrl('manifest.json')).then((r) => { if (!r.ok) throw new Error('City data is missing. Run npm run data:download, then npm run data:build.'); return r.json() as Promise<Manifest>; }), fetchGz(cityUrl('terrain.bin'))]);
+  const m = await retry(async () => {
+    const res = await fetch(cityUrl('manifest.json'), { cache: 'no-cache' });
+    if (!res.ok || !res.headers.get('content-type')?.includes('json')) throw new Error('The map data could not be reached. Check your connection and reload. (Running it yourself? Build the data first: see the README.)');
+    return res.json() as Promise<Manifest>;
+  });
+  const hgt = await retry(() => fetchGz(cityUrl('terrain.bin', m.v), (raw) => { if (raw.length !== m.gw * m.gh * 2) throw new Error('The terrain data is incomplete.'); return raw; }));
   const terrain = new Terrain(m, hgt), canvas = $<HTMLCanvasElement>('gl');
   const r = await Renderer.create(canvas, m, terrain.h);
 
   const saved = parse(location.hash);
   const cam = new Camera(saved ? { x: saved[0]!, y: saved[1]!, dist: saved[2]!, yaw: saved[3]!, pitch: saved[4]! } : HOME, (x, y) => terrain.at(x, y));
   const labels = new Labels($<HTMLCanvasElement>('labels'));
-  let hour = saved?.[5] ?? 10, dirty = true, running = false, last = 0, motion = 1, pace = 16, idle = 0, frames = 0, fpsAt = 0, fps = 0;
+  let hour = saved?.[5] ?? 10, dirty = true, running = false, last = 0, motion = 1, late = 0, calm = 0, calmed = 0, patience = 90, idle = 0, frames = 0, fpsAt = 0, fps = 0;
   const day = Math.floor((Date.now() - Date.UTC(new Date().getUTCFullYear(), 0, 1)) / 864e5) + 1;
 
   const invalidate = () => { dirty = true; if (!running) { running = true; last = performance.now(); fpsAt = last; frames = 0; requestAnimationFrame(frame); } };
-  const setSun = () => { r.sun = sunDirection(day, hour); $('clock').textContent = `${String(Math.floor(hour) % 24).padStart(2, '0')}:${String(Math.floor(hour % 1 * 60 + .01)).padStart(2, '0')}`; invalidate(); };
+  const time = (h: number) => `${String(Math.floor(h) % 24).padStart(2, '0')}:${String(Math.floor(h % 1 * 60 + .01)).padStart(2, '0')}`;
+  const setSun = () => { r.sun = sunDirection(day, hour); $('clock').textContent = time(hour); document.documentElement.classList.toggle('night', r.sun[2] < -.02); invalidate(); };
+  const [sunrise, sunset] = [[5, 1], [21, -1]].map(([h, step]) => { let t = h!; while (sunDirection(day, t)[2] < -.0145) t += step! / 120; return t; }) as [number, number];
   const resize = () => { cam.w = innerWidth; cam.h = innerHeight; invalidate(); };
 
-  // Frames are drawn only while something changes. If the GPU falls behind while moving, resolution drops, then recovers at rest.
-  function frame(now: number) {
-    const raw = now - last, dt = Math.min(.05, raw / 1000); last = now;
+  // Frames are drawn only while something changes. While moving, resolution drops a step when frames keep arriving late, and returns when they stop; at rest it is always full.
+  // GPU timings are no guide here: the GPU lowers its clock when lightly loaded, so easy frames look slow.
+  const STEPS = [.5, .6, .7, .8, .9, 1];
+  function steady(gap: number) {
+    if (gap > 250) { late = calm = 0; return; }                          // a pause, not a slow frame
+    late = Math.max(0, late + (gap > 21 ? 1 : -.04)); calm = gap > 21 ? 0 : calm + 1;
+    const at = STEPS.indexOf(motion);
+    if (late >= 3 && at > 0) { patience = calmed < 120 ? Math.min(1200, patience * 2) : 90; motion = STEPS[at - (gap > 33 && at > 1 ? 2 : 1)]!; late = calm = calmed = 0; }
+    else if (calm > patience && at < STEPS.length - 1) { motion = STEPS[at + 1]!; calm = calmed = 0; } else calmed++;   // calmed: frames since the last change
+  }
+  function frame(now: number) { try { step(now); } catch (e) { running = false; throw e; } }   // one bad frame must not stop later ones
+  function step(now: number) {
+    if (r.inflight > 1) { requestAnimationFrame(frame); return; }   // the GPU is behind: queueing more would only add lag
+    const gap = now - last, dt = Math.min(.1, gap / 1000); last = now;
     const walking = walker.tick(dt), moving = cam.update(dt) || walking;
     if (moving || dirty) {
       dirty = false; frames++;
-      if (moving) { idle = 0; pace += (Math.min(raw, 100) - pace) * .12; if (pace > 24) motion = Math.max(.5, motion * .97); else if (pace < 18.5) motion = Math.min(1, motion * 1.01); r.scale = motion; }
-      r.render(cam); labels.draw(cam, r.sun[2] < 0); mini.draw(cam); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
-      tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D';
+      if (moving) { idle = 0; steady(gap); r.scale = motion; }
+      r.render(cam); dirty = r.pending; labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
+      tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
       if (now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
     } else if (++idle === 8 && r.scale < 1) { r.scale = 1; dirty = true; }
     if (moving || dirty || idle < 10) requestAnimationFrame(frame);
     else { running = false; fps = 0; showStats(); save(); }
   }
+  let barHtml = '';
+  /** Name what is in view, and draw a scale bar for the middle of the screen. */
+  function place() {
+    const { x, y, dist } = cam.cur; where.textContent = dist > 22000 ? 'Singapore' : labels.nearest(x, y, dist > 6000) ?? 'Singapore';
+    const m1 = dist * 2 * Math.tan(FOV / 2) / cam.h, raw = m1 * 90, e = 10 ** Math.floor(Math.log10(raw)), len = (raw / e >= 5 ? 5 : raw / e >= 2 ? 2 : 1) * e;
+    const html = cam.walk ? '' : `${len >= 1000 ? `${len / 1000} km` : `${len} m`}<i style="width:${Math.round(len / m1)}px"></i>`; if (html !== barHtml) bar.innerHTML = barHtml = html;
+  }
   const link = () => { const g = cam.goal; return '#' + [Math.round(g.x), Math.round(g.y), Math.round(g.dist), g.yaw.toFixed(3), g.pitch.toFixed(3), hour].join(','); };
   const save = () => { if (!cam.walk) history.replaceState(null, '', link()); };
   const loader = new Loader(m, r, () => [cam.goal.x, cam.goal.y], () => { idle = 0; invalidate(); showStats(); });
-  const needle = document.querySelector<SVGElement>('#north svg')!, tilt = $('tilt'), walkBtn = $('walk'), hint = $('hint');
+  const needle = document.querySelector<SVGElement>('#north svg')!, tilt = $('tilt'), where = $('where'), bar = $('bar'), walkBtn = $('walk'), hint = $('hint');
   const walker = new Walker(cam, () => loader.tiles, (x, y) => terrain.at(x, y));
   let hintTimer = 0;
   const say = (text: string, ms = 5000) => { clearTimeout(hintTimer); hint.textContent = text; hint.hidden = !text; if (ms) hintTimer = window.setTimeout(() => { hint.hidden = true; }, ms); };
@@ -80,7 +108,7 @@ async function start() {
   let placing = false;
   const arm = (on: boolean) => { placing = on; canvas.classList.toggle('place', on); walkBtn.setAttribute('aria-pressed', String(on || cam.walk)); };
   function street(on: boolean) {
-    cam.walk = on; walker.stop(); arm(false); document.body.classList.toggle('street', on); walkBtn.textContent = on ? 'Exit' : 'Walk'; if (!on) say('', 0);
+    cam.walk = on; walker.stop(); arm(false); document.body.classList.toggle('street', on); walkBtn.querySelector('span')!.textContent = on ? 'Exit' : 'Walk'; if (!on) say('', 0);
   }
   function land(x: number, y: number) {
     save(); const [a, b] = walker.open(x, y); arm(false); say('', 0);
@@ -111,10 +139,19 @@ async function start() {
     canvas.addEventListener('pointerdown', seen, { once: true }); canvas.addEventListener('wheel', seen, { once: true, passive: true });
   }
 
+  /** Say what is being downloaded, but only when something has to be. */
+  function showDownload(left: number) {
+    const box = $('data'), need = Math.ceil(loader.need), stuck = loader.stuck > 0; box.hidden = !left || !(need > 1 || stuck); if (box.hidden) return;
+    const title = stuck ? 'Some of the map is not loading' : `Downloading the map: ${Math.min(need, Math.floor(loader.got))} of ${need} MB`;
+    const text = stuck ? 'Still trying. If this stays, check your connection or reload the page.' : 'Buildings appear as they arrive. The map is saved in this browser, so your next visit is quicker.';
+    const [b, s] = box.children as unknown as [HTMLElement, HTMLElement]; if (b.textContent !== title) b.textContent = title; if (s.textContent !== text) s.textContent = text;
+  }
   function showStats() {
     const left = loader.remaining, s = r.stats, parts: string[] = [];
-    if (left) parts.push(`Loading ${Math.round((1 - left / m.tiles.length) * 100)}%`);
-    if (loader.failed) parts.push(`${loader.failed} tiles failed to load`);
+    const done = Math.round((1 - left / m.tiles.length) * 100), load = $('load'); load.hidden = !left; load.setAttribute('aria-valuenow', String(done)); (load.firstElementChild as HTMLElement).style.width = done + '%';
+    if (left) parts.push(`Loading ${done}%`);
+    if (loader.stuck) parts.push(`${loader.stuck} tiles are being retried`);
+    showDownload(left);
     if (fps > 1) parts.push(`${Math.round(fps)} fps`);
     if (s.gpuMs) parts.push(`${s.gpuMs.toFixed(1)} ms GPU`);
     if (s.tris) parts.push(`${(s.tris / 1e6).toFixed(1)}M triangles`);
@@ -130,11 +167,13 @@ async function start() {
     if (!hit) { card.hidden = true; select(NONE); return; }
     select(id);
     const [b0, b1, size, extra] = hit.rec as unknown as [number, number, number, number], [name, addr, postal, osm, lat, lng] = hit.meta, kind = KINDS[b0 >>> 24 & 15]!;
-    const year = extra & 0xffff, src = b1 >>> 24 & 15, rows: [string, string][] = [['Height', `${((size & 0xffff) / 10).toFixed(src === 0 ? 1 : 0)} m`], ['Storeys', `${src >= 3 ? 'about ' : ''}${size >>> 16}`]];
-    if (year) rows.push(['Completed', String(year)]);
-    rows.push(['Height from', HEIGHT_SOURCES[src]!], ['Outline from', osm.startsWith('auto:') ? `${osm.slice(5)} (machine-detected)` : osm ? 'OpenStreetMap' : 'HDB']);
+    const year = extra & 0xffff, src = b1 >>> 24 & 15, about = src >= 3 ? '<small>about</small> ' : '', bridge = KINDS[b0 >>> 24 & 15] === 'Structure';
+    const rows: [string, string][] = [['Height', `${about}${((size & 0xffff) / 10).toFixed(src === 0 ? 1 : 0)} m`]];
+    if (!bridge && size >>> 16) rows.push(['Storeys', `${about}${size >>> 16}`]);
+    if (year) rows.push([bridge ? 'Opened' : 'Completed', String(year)]);
+    const from = bridge ? 'Modelled from photos on its mapped line.' : `${HEIGHT_SOURCES[src] ?? 'Modelled from photos'}. Outline from ${osm.startsWith('auto:') ? `${osm.slice(5)}, machine-detected` : osm ? 'OpenStreetMap' : 'HDB'}.`;
     const title = name || addr || kind, sub = [name && addr, postal, title !== kind && kind].filter(Boolean).join(', ');
-    card.innerHTML = `<button class="x" aria-label="Close">✕</button><h2>${esc(title)}</h2><small>${esc(sub)}</small><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl><a href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lng}" target="_blank" rel="noreferrer">Compare with street photos</a>`;
+    card.innerHTML = `<button class="x" aria-label="Close">✕</button><h2>${esc(title)}</h2><p>${esc(sub)}</p><dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl><p class="src">${esc(from)}</p><a href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lng}" target="_blank" rel="noreferrer">Compare with street photos</a>`;
     card.hidden = false; card.querySelector('button')!.onclick = () => { card.hidden = true; select(NONE); };
   }
   bindControls(canvas, cam, walker, invalidate, async (x, y) => {
@@ -148,6 +187,9 @@ async function start() {
 
   // --- toolbar
   const hourEl = $<HTMLInputElement>('hour'); hourEl.value = String(hour);
+  const along = (h: number) => `calc(12px + (100% - 24px) * ${(h / 24).toFixed(4)})`, stop = (c: string, h: number) => `${c} ${along(h)}`;
+  hourEl.style.setProperty('--sky', `linear-gradient(90deg,${[stop('#16263f', sunrise - .9), stop('#e58a4e', sunrise), stop('#8cc4e6', sunrise + 1.4), stop('#8cc4e6', sunset - 1.4), stop('#e58a4e', sunset), stop('#16263f', sunset + .9)]})`);
+  for (const [id, h] of [['rise', sunrise], ['set', sunset]] as const) { $(id).textContent = time(h); $(id).style.left = along(h); $(id).title = id === 'rise' ? 'Sunrise' : 'Sunset'; }
   hourEl.oninput = () => { hour = +hourEl.value; setSun(); };
   const RAMP = 'linear-gradient(90deg,#2b3a67,#2f6f8f,#3fa38a,#a9c25a,#f0b44c,#e4572e)', legend = $('legend'), modeEl = $<HTMLSelectElement>('mode');
   modeEl.onchange = () => {
@@ -164,19 +206,24 @@ async function start() {
   north.onclick = () => { if (turned < 4) { cam.fly({ yaw: Math.round(cam.goal.yaw / (2 * Math.PI)) * 2 * Math.PI }); invalidate(); } turned = 0; };
   tilt.onclick = () => { cam.fly({ pitch: cam.goal.pitch > 1.4 ? .55 : 1.57 }); invalidate(); };
   const info = $<HTMLDialogElement>('info'), tot = m.heightSources.reduce((a, b) => a + b, 0);
-  info.innerHTML = `<h2>Where this map comes from</h2><p>${tot.toLocaleString()} building shapes in Singapore's own survey grid (SVY21). Click any building to see which source its height uses.</p>
+  info.firstElementChild!.innerHTML = `<h2>Where this map comes from</h2><p>${tot.toLocaleString()} building shapes in Singapore's own survey grid (SVY21). Click any building to see which source its height uses.</p>
     <h3>Building heights</h3><table>${m.heightSources.map((n, i) => `<tr><td>${HEIGHT_SOURCES[i]}</td><td>${(n / tot * 100).toFixed(0)}%</td></tr>`).join('')}</table>
     <h3>Data, by date last updated</h3><table>${m.sources.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
-    <h3>What is illustrative</h3><p>Windows, forest trees and bridge heights are generated from the data, not surveyed. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
-    <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA.</small></p>
-    <form method="dialog"><button>Close</button></form>`;
+    <h3>What is illustrative</h3><p>Windows, most trees, lane markings and bridge heights are generated from the data, not surveyed. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
+    <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typeface: Hanken Grotesk (SIL Open Font License).</small></p>`;
   $('about').onclick = () => info.showModal();
 
   addEventListener('resize', resize); resize(); setSun();
-  r.device.lost.then((l) => { if (l.reason !== 'destroyed') fail('The graphics device was lost', 'Reload the page to continue.'); });
+  // Drivers reset now and then. Reload into the same view, but not over and over.
+  r.device.lost.then((l) => {
+    if (l.reason === 'destroyed') return;
+    save(); const at = +(sessionStorage.getItem('lost') ?? 0); sessionStorage.setItem('lost', String(Date.now()));
+    if (Date.now() - at > 60_000) location.reload(); else fail('The graphics card stopped responding', 'Close other heavy tabs or apps, then reload the page.');
+  });
   r.device.addEventListener('uncapturederror', (e) => console.error('GPU', (e as GPUUncapturedErrorEvent).error.message));
-  const entries = await fetchGzJson<Entry[]>(cityUrl('search.bin'));
+  const entries = await retry(() => fetchGzJson<Entry[]>(cityUrl('search.bin', m.v))).catch((e) => { console.error(e); return [] as Entry[]; });
   labels.set(entries); invalidate();
+  void Promise.all(['600', '650', '700'].map((w) => document.fonts.load(`${w} 13px 'Hanken Grotesk'`))).then(() => { labels.remeasure(); invalidate(); });
   const tour = new Map(TOUR.map(([n, d, p]): [Entry, Pose] => [[n, d, p.x, p.y, 'tour', 0, 0], p]));
   bindSearch($<HTMLInputElement>('q'), $('results'), entries, [...tour.keys()], (e) => { const p = tour.get(e); if (p) visit(p); else visitEntry(e); });
   Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker } });

@@ -7,9 +7,9 @@ import { CULL, LIT, PICK, SHADOW } from './shaders.ts';
 const SHADOW_SIZE = 2048, CASCADES = 3;
 /** Views culled on the GPU: the camera, three shadow cascades, and the pick ray. */
 const VIEWS = 1 + CASCADES + 1, PICK_VIEW = VIEWS - 1;
-/** Draw kinds: wall, roof/deck, ground, near tree, far tree. */
-const DRAWS = 5;
-const VERTS = [6, 3, 3, 108, 36].map((v) => v * CLUSTER_SIZE);
+/** Draw kinds: wall, roof/deck, ground, near tree, far tree, close-up tree. */
+const DRAWS = 6;
+const VERTS = [6, 3, 3, 144, 39, 666].map((v) => v * CLUSTER_SIZE);
 const VIEW_STRIDE = 256, SAMPLES = 4, DEPTH: GPUTextureFormat = 'depth32float';
 export const NONE = 0xffffffff;
 
@@ -21,7 +21,12 @@ export class Renderer {
   sun: Vec3 = [0, 0, 1]; mode = 0; selected = NONE; scale = 1;
   stats: Stats = { gpuMs: 0, clusters: 0, tris: 0, scale: 1 };
   loaded = 0;
-  private shadowKeys: string[] = []; private staleShadows: number[] = [];
+  /** What each shadow map currently holds, and which one to redraw this frame. */
+  private maps: { key: string; r: number; c: Vec3; L: Vec3; at: number }[] = []; private staleShadows: number[] = [];
+  /** Shadow maps still waiting for their turn: draw again soon. */
+  pending = false;
+  /** Frames handed to the GPU and not finished. */
+  inflight = 0; private frame = 0;
   onStats?: () => void;
 
   private ctx: GPUCanvasContext;
@@ -90,9 +95,9 @@ export class Renderer {
     this.depthBind = device.createBindGroup({ layout: depthL, entries: baseE });
     this.litBind = device.createBindGroup({ layout: litL, entries: [...baseE, { binding: 5, resource: sm.createView({ dimension: '2d-array' }) }, { binding: 6, resource: device.createSampler({ compare: 'greater-equal', magFilter: 'linear', minFilter: 'linear' }) },
       { binding: 7, resource: hm.createView() }, { binding: 8, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) }] });
-    this.primBinds = [0, 1, 2, 3, 3].map((k) => device.createBindGroup({ layout: primL, entries: [{ binding: 0, resource: { buffer: this.prims[k]! } }] }));
+    this.primBinds = [0, 1, 2, 3, 3, 3].map((k) => device.createBindGroup({ layout: primL, entries: [{ binding: 0, resource: { buffer: this.prims[k]! } }] }));
 
-    const VS = ['vsWall', 'vsRoof', 'vsGround', 'vsTree', 'vsTreeFar'], FS = ['fsWall', 'fsRoof', 'fsGround', 'fsTree', 'fsTree'];
+    const VS = ['vsWall', 'vsRoof', 'vsGround', 'vsTree', 'vsTreeFar', 'vsTreeFine'], FS = ['fsWall', 'fsRoof', 'fsGround', 'fsTree', 'fsTree', 'fsTreeFine'];
     const mod = (code: string) => device.createShaderModule({ code });
     const lit = mod(LIT), sh = mod(SHADOW), pk = mod(PICK);
     const litP = device.createPipelineLayout({ bindGroupLayouts: [litL, primL] }), depP = device.createPipelineLayout({ bindGroupLayouts: [depthL, primL] });
@@ -101,7 +106,7 @@ export class Renderer {
       multisample: { count: SAMPLES }, depthStencil: { format: DEPTH, depthWriteEnabled: depthWrite, depthCompare: cmp } });
     this.lit = VS.map((v, i) => pipe(v, FS[i]!));
     this.sea = pipe('vsSea', 'fsSea'); this.skyPipe = pipe('vsSky', 'fsSky', false);
-    this.shadow = VS.map((v, i) => i === 2 ? null : device.createRenderPipeline({ layout: depP, vertex: { module: sh, entryPoint: v }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater', depthBias: -2, depthBiasSlopeScale: -2 } }));
+    this.shadow = VS.map((v, i) => i === 2 || i === 5 ? null : device.createRenderPipeline({ layout: depP, vertex: { module: sh, entryPoint: v }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater', depthBias: -2, depthBiasSlopeScale: -2 } }));
     this.pickPipes = VS.map((v, i) => i > 2 ? null : device.createRenderPipeline({ layout: depP, vertex: { module: pk, entryPoint: v }, fragment: { module: pk, entryPoint: 'fsPick', targets: [{ format: 'r32uint' }] }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' } }));
     this.pickTex = device.createTexture({ size: [1, 1], format: 'r32uint', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
     this.pickDepth = device.createTexture({ size: [1, 1], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT });
@@ -149,16 +154,20 @@ export class Renderer {
     const day = clamp((up + .04) / .22, 0, 1), night = 1 - clamp((up + .1) / .2, 0, 1), dusk = Math.exp(-((up - .04) ** 2) / .02);
     const key: Vec3 = up > -.03 ? this.sun : norm([.4, -.35, .85]);   // moonlight stands in after sunset
     // cascades: spheres around what the camera is looking at, snapped to whole texels
-    const L = key, side = norm(cross(Math.abs(L[2]) > .98 ? [0, 1, 0] : [0, 0, 1], L)), top = cross(L, side), rot = viewRotation(side, top, [-L[0], -L[1], -L[2]]);
     const d = cam.walk ? 150 : Math.hypot(cam.cur.x - eye[0], cam.cur.y - eye[1], eye[2]);
-    // Sun and city are static, so a cascade is redrawn only when its (coarsely snapped) coverage changes.
-    this.staleShadows = [];
-    [.75, 2.4, 8].forEach((k, i) => {
+    // Sun and city are static, so a cascade is redrawn only when its (coarsely snapped) coverage changes, and only one per frame to keep frames even.
+    this.staleShadows = []; this.frame++;
+    const want = [.75, 2.4, 8].map((k, i) => {
       const r = 2 ** (Math.ceil(Math.log2(Math.max(120, d * k)) * 2) / 2) * 1.12, reach = clamp(d * [.85, 1.9, 5.5][i]!, 0, 24000), flat = norm([cam.fwd[0], cam.fwd[1], 0]);
-      const ahead = Math.max(0, reach - d) * Math.cos(cam.cur.pitch), grid = r / 6, tex = 2 * r / SHADOW_SIZE;
+      const ahead = Math.max(0, reach - d) * Math.cos(cam.cur.pitch), grid = r / 6;
       const c: Vec3 = [Math.round((cam.cur.x + flat[0] * ahead) / grid) * grid, Math.round((cam.cur.y + flat[1] * ahead) / grid) * grid, 0];
-      const key_ = [r, c[0], c[1], ...L, this.loaded].join();
-      if (key_ !== this.shadowKeys[i]) { this.shadowKeys[i] = key_; this.staleShadows.push(i); }
+      return { key: [r, c[0], c[1], ...key, this.loaded].join(), r, c, L: key, at: this.frame };
+    });
+    const stale = want.map((_, i) => i).filter((i) => want[i]!.key !== this.maps[i]?.key).sort((a, b) => (this.maps[a]?.at ?? -1) - (this.maps[b]?.at ?? -1));
+    this.staleShadows = this.maps.length ? stale.slice(0, 1) : stale; for (const i of this.staleShadows) this.maps[i] = want[i]!;
+    this.pending = stale.length > this.staleShadows.length;
+    this.maps.forEach(({ r, c, L }, i) => {
+      const side = norm(cross(Math.abs(L[2]) > .98 ? [0, 1, 0] : [0, 0, 1], L)), top = cross(L, side), rot = viewRotation(side, top, [-L[0], -L[1], -L[2]]), tex = 2 * r / SHADOW_SIZE;
       const snap = (v: Vec3) => Math.floor(dot(c, v) / tex) * tex - dot(eye, v), depth = r + 700;
       const t = Float64Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -snap(side), -snap(top), -(dot(c, L) - dot(eye, L)), 1);
       const vp = mul(mul(ortho(r, depth), t), rot);
@@ -207,7 +216,8 @@ export class Renderer {
     p.setPipeline(this.sea); p.draw(6); p.setPipeline(this.skyPipe); p.draw(3); p.end();
     if (time) { enc.resolveQuerySet(ts!.set, 0, 2, ts!.resolve, 0); enc.copyBufferToBuffer(ts!.resolve, 0, ts!.read, 0, 16); }
     const stat = !this.statBusy; if (stat) enc.copyBufferToBuffer(this.args, 0, this.statRead, 0, DRAWS * 16);
-    this.device.queue.submit([enc.finish()]);
+    const t0 = performance.now(), alone = this.inflight === 0; this.device.queue.submit([enc.finish()]); this.inflight++;
+    void this.device.queue.onSubmittedWorkDone().catch(() => {}).then(() => { this.inflight--; if (!ts && alone) { this.stats.gpuMs = performance.now() - t0; } });
     this.stats.scale = this.scale;
     if (time) { ts!.busy = true; void ts!.read.mapAsync(GPUMapMode.READ).then(() => { const t = new BigUint64Array(ts!.read.getMappedRange()); const ms = Number(t[1]! - t[0]!) / 1e6; ts!.read.unmap(); ts!.busy = false; if (ms > 0 && ms < 1000) this.stats.gpuMs = ms; this.onStats?.(); }).catch(() => {}); }
     if (stat) { this.statBusy = true; void this.statRead.mapAsync(GPUMapMode.READ).then(() => { const a = new Uint32Array(this.statRead.getMappedRange()); let c = 0, t = 0; for (let k = 0; k < DRAWS; k++) { c += a[k * 4 + 1]!; t += a[k * 4 + 1]! * VERTS[k]! / 3; } this.statRead.unmap(); this.statBusy = false; this.stats.clusters = c; this.stats.tris = t; }).catch(() => {}); }

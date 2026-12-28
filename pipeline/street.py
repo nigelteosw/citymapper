@@ -8,6 +8,7 @@ from collections import defaultdict
 import geopandas as gpd
 import numpy as np
 import shapely
+import landmarks
 from common import *
 
 T = Terrain()
@@ -150,12 +151,22 @@ def lift(n):
     if comp[n] not in tall: return .25 if n in dg else CLEAR
     if n in high: return high[n]
     return top[comp[n]] * (dg[n] / (dg[n] + dh[n]) if n in dg else 1)
-nd = nb = 0
+nd = nb = 0; named, tips = defaultdict(list), defaultdict(list)          # centre lines of the bridges that landmarks.py models, and where each lands
+def title(i): return next((n for n in (lt[i].get('name'), lt[i].get('bridge:name')) if i in ds and n in landmarks.BRIDGES), '')
+for i in ds:
+    if title(i): tips[title(i)] += [pts[i][0], pts[i][-1]]
+for n, v in tips.items(): v = np.array(v); far = np.hypot(*(v[:, None] - v[None]).transpose(2, 0, 1)); tips[n] = v[list(np.unravel_index(far.argmax(), far.shape))]
 for i in use:
     ids, s = pos[i]; p = pts[i]; z = np.array([lift(n) for n in ids]); t = lt[i]
     q, u, _ = resample(p, 6.); e = T(p[[0, -1], 0], p[[0, -1], 1]); rise = np.interp(u, s, z)
+    name = title(i)
+    if name and landmarks.BRIDGES[name][5]: rise = rise * 0
     base = np.interp(u, [0, u[-1]], e) if rise.max() > 1 or i in ds else T(q[:, 0], q[:, 1])
-    zz = base + rise + .1; half = np.clip(num(t, 'width', 2.8 if i in ds else 2.2), 1.2, 8) / 2; covered = t.get('covered') == 'yes'
+    zz = base + rise + .1; half = np.clip(num(t, 'width', 2.8 if i in ds else 2.2), 1.2, 8) / 2
+    if name:
+        _, _, _, half, level, _ = landmarks.BRIDGES[name]; half /= 2
+        if level: far = np.hypot(*(q[:, None] - tips[name][None]).transpose(2, 0, 1)); k = np.clip(far.min(1) / 50, 0, 1); k = k * k * (3 - 2 * k); zz = T(*tips[name][far.argmin(1)].T) * (1 - k) + level * k + .1
+    covered = t.get('covered') == 'yes'
     if steps(i) and abs(zz[-1] - zz[0]) > .4:
         k = max(2, int(abs(zz[-1] - zz[0]) / .2)); v = np.linspace(0, u[-1], k + 1); h = np.linspace(zz[0], zz[-1], k + 1)
         x = np.c_[np.interp(v, u, q[:, 0]), np.interp(v, u, q[:, 1])]; l, r, _ = sides(x, half)
@@ -165,6 +176,7 @@ for i in use:
         for e in (l, r): strip(SIDE, e, h - .35, e, h + .12)
         strip(SIDE, l, h - .35, r, h - .35); nb += 1
     else: slab(DECK, q, zz, half, .55 if rise.max() > 1 else .3, SIDE); nd += 1
+    if name: named[name].append(np.c_[q, zz]); continue
     railing(q, zz, half - .05)
     if covered: cover(q, zz, half - .05, foot=0)
     if rise.max() > 2.5:
@@ -213,4 +225,4 @@ ar = shapely.area(B.geometry.values); small = np.nonzero((B.kind.values == 'othe
 house = B.kind.values == 'landed'; house[small[np.unique(shapely.STRtree(R).query(shapely.centroid(B.geometry.values[small]), predicate='within')[0])]] = True
 print('houses', int(house.sum()))
 D = np.round(np.array(tris, 'f8'), 3); print('triangles', len(D), 'posts', len(posts))
-pickle.dump(dict(tris=D, mat=np.array(tm), posts=np.array(posts, 'f8'), house=house), open(f'{WORK}/street.pkl', 'wb'))
+pickle.dump(dict(tris=D, mat=np.array(tm), posts=np.array(posts, 'f8'), house=house, named=dict(named)), open(f'{WORK}/street.pkl', 'wb'))

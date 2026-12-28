@@ -10,19 +10,23 @@ from concurrent.futures import ProcessPoolExecutor
 import geopandas as gpd
 import mapbox_earcut as earcut
 import landmarks
+import lights
 import numpy as np
 import shapely
 import warnings
+import zlib
 from common import *
 
 warnings.filterwarnings('ignore', 'invalid value encountered in oriented_envelope')
 KIND = ['residential', 'hdb', 'landed', 'commercial', 'industrial', 'civic', 'religious', 'transport', 'carpark', 'roof', 'tank', 'construction', 'other', 'infra']
 CSS = dict(white=0xf2f0ea, grey=0x9a9a98, gray=0x9a9a98, black=0x2c2c2e, red=0xa8453a, brown=0x7d5a44, blue=0x5d7fa8, green=0x6f8f6a, yellow=0xd9c06a, orange=0xc9824a,
            beige=0xd9cdb4, silver=0xb9bcc0, lightgrey=0xc6c6c4, lightgray=0xc6c6c4, darkgrey=0x66686a, darkgray=0x66686a, tan=0xc9b48f, cream=0xeee5cd, maroon=0x6e2f2c, pink=0xd9a9a4, gold=0xc6a24f, purple=0x7f6a94)
+NEXT = f'{WORK}/city-next'          # tiles are written here, then moved into place together, so a running app never sees them missing
 Q, ZQ, Z0 = 32.0, 100.0, 60.0       # xy: 1/32 m from tile corner - 512 m; z: 1 cm from -60 m
 CL = 64
 WALL, ROOF, GROUND, TREE = 0, 1, 2, 3
-LAYER_LOD = {15: 2, 16: 4, 17: 6.5, 18: 10, 19: 12, 12: 5, 20: 5}
+LAYER_LOD = {15: 2, 16: 4, 17: 6.5, 18: 10, 19: 12, 12: 5, 20: 5, 21: 9, 25: 1.6, 26: 1.2}
+CROWN = np.array([2.7, 2.05, 2.5, 5.2, 2.6, 4.6])        # tallest a tree of each species grows, in crown radii (see tree() in src/shaders.ts)
 
 
 def colour(v):
@@ -182,8 +186,9 @@ def init():
     G = pickle.load(open(f'{WORK}/ground.pkl', 'rb'))
     c = shapely.get_coordinates(shapely.centroid(B.geometry.values)); BT = np.floor((c - [X0, Y0]) / TILE).astype(int)
     PT = {k: shapely.STRtree(v) for k, v in G['polys'].items() if len(v)}
-    global HOUSE, PARENTS; PARENTS = set(B.parent[B.keep].tolist()); SX = pickle.load(open(f'{WORK}/street.pkl', 'rb')); HOUSE = SX['house']
-    DM = np.r_[[d[0] for d in G['decks']], SX['mat']]; D = np.concatenate([np.array([d[1] for d in G['decks']]), SX['tris']]); G['D'] = D
+    global HOUSE, PARENTS; PARENTS = set(B.parent[B.keep].tolist()); SX = pickle.load(open(f'{WORK}/street.pkl', 'rb')); HOUSE = SX['house']; global COOL; COOL = np.load(f'{WORK}/lights.npy')
+    DM = np.r_[[d[0] for d in G['decks']], SX['mat']]; global DI, MT, SP; DI = np.r_[np.array([d[2] for d in G['decks']], 'u4'), np.zeros(len(SX['mat']), 'u4')]
+    MT = np.floor((G['marks'][0].mean(1) - [X0, Y0]) / TILE).astype(int); SP = list(landmarks.bridges(SX['named'], TERR)); D = np.concatenate([np.array([d[1] for d in G['decks']]), SX['tris']]); G['D'] = D
     DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
     PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
     shapely.prepare(G['SG'])
@@ -202,6 +207,11 @@ def bake(ij):
         if mat > 2 and name not in ('water', 'pave'): u = shapely.intersection(u, G['SG'])
         if mat > 2: u = shapely.simplify(u, .2)
         drape(s, u, mat, not sg)
+    k = (MT[:, 0] == i) & (MT[:, 1] == j)
+    if k.any():
+        q, inf, mt = [a[k] for a in G['marks']]; o = np.argsort(mt * 4096 + morton((q[:, 0, 0] - s.x) / 32, (q[:, 0, 1] - s.y) / 32), kind='stable'); q, inf, mt = q[o], inf[o], mt[o]
+        q = np.dstack([q, TERR(q[:, :, 0], q[:, :, 1])]); t = np.stack([q[:, [0, 1, 2]], q[:, [0, 2, 3]]], 1).reshape(-1, 3, 3); mt = np.repeat(mt, 2)
+        for v in (25, 26): w = mt == v; s.tris(GROUND, t[w], mt[w], np.stack([inf, inf | 1 << 26], 1).ravel()[w], np.full(w.sum(), LAYER_LOD[v]))
     bl, meta = [], []
     rows = np.nonzero((BT[:, 0] == i) & (BT[:, 1] == j) & B.keep.values)[0]
     cen = shapely.get_coordinates(shapely.centroid(B.geometry.values[rows])) if len(rows) else np.zeros((0, 2))
@@ -212,9 +222,12 @@ def bake(ij):
         b = B.iloc[r]; t = json.loads(b.t)
         if b.osm in landmarks.OWNED:
             gz = float(TERR(b.geometry.centroid.x, b.geometry.centroid.y))
-            for rgb, tr in landmarks.build(b.osm, b.geometry, b.h, gz):
-                RT.append(tr); RB += [len(bl)] * len(tr); RL += [30.] * len(tr)
-                bl.append((rgb | KIND.index('other') << 24 | 3 << 30, rgb | int(b.s) << 24 | 1 << 30, int(round(b.h * 10)) | 1 << 16, int(b.year) | int(round(gz * 10 + 600)) << 16))
+            core = landmarks.core(b.osm, b.geometry); floors, year = landmarks.FACTS.get(b.osm, (0, 0))
+            for p in shapely.get_parts(core) if core is not None else ():
+                for q in rings(p): n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]]); WZ0 += [gz - 1] * n; WZ1 += [gz + 4.6] * n; WB += [0] * n; WL += [1.] * n
+            for rgb, tr, *lod in landmarks.build(b.osm, b.geometry, b.h, gz):
+                RT.append(tr); RB += [len(bl)] * len(tr); RL += (lod or [30.]) * len(tr)
+                bl.append((rgb | KIND.index('other') << 24 | 3 << 30, rgb | (5 if b.osm == landmarks.TAMPINES else int(b.s)) << 24 | 1 << 30, int(round(b.h * 10)) | floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16))
                 meta.append([t.get('name:en') or t.get('name') or 'Supertree', t.get('addr:street', ''), '', b.osm, *ll(b.geometry)])
             continue
         geom = shapely.simplify(b.geometry, .12)
@@ -256,23 +269,30 @@ def bake(ij):
                 n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]])
                 WZ0 += [bot] * n; WZ1 += [top if fl else top - rh] * n; WB += [bid] * n; WL += [b.h - b.base] * n
         wc, rc = colour(t.get('building:colour')), colour(t.get('roof:colour'))
-        flag = 1 << 30 if wc is not None else 0
+        flag = (1 << 30 if wc is not None else 0) | int(COOL[r]) << 28
         if t.get('building:material') in ('grass', 'metal', 'steel') and b.kind == 'other' or t.get('building') == 'stadium' or 'man_made' in t or 'artwork_type' in t or (b.h - b.base) < 2.2 or b.geometry.area < 9: flag |= 1 << 31   # no windows
+        pt = json.loads(B.t.iloc[b.parent]) if b.parent >= 0 else {}
+        if pt.get('leisure') == 'stadium' or pt.get('building') == 'stadium': flag |= 1 << 31                      # stepped rings of a dome, not storeys
         bl.append(((wc or 0) | KIND.index(b.kind) << 24 | flag, (rc or 0) | int(b.s) << 24 | (1 << 30 if rc is not None else 0),
                    int(round(b.h * 10)) | int(b.nlev) << 16, int(b.year) | int(np.clip(round((g0 + b.base) * 10 + 600), 0, 65535)) << 16))
-        pt = json.loads(B.t.iloc[b.parent]) if b.parent >= 0 else {}
         nm = t.get('name:en') or t.get('name') or pt.get('name:en') or pt.get('name') or ''
         no = b.blk or t.get('addr:housenumber') or pt.get('addr:housenumber') or ''
         st = b.street or t.get('addr:street') or pt.get('addr:street') or ''
         pc = b.postal or t.get('addr:postcode') or pt.get('addr:postcode') or ''
         meta.append([nm, f'{no} {st}'.strip(), pc if pc not in ('nan', 'None') else '', b.osm or '', *ll(b.geometry)])
+    for name, year, where, x, y, parts in SP:
+        if (math.floor((x - X0) / TILE), math.floor((y - Y0) / TILE)) != (i, j): continue
+        gz = float(TERR(x, y)); hi = max(t[:, :, 2].max() for _, t, _ in parts) - gz
+        for rgb, tr, lod in parts:
+            RT.append(tr); RB += [len(bl)] * len(tr); RL += [lod] * len(tr)
+            bl.append((rgb | KIND.index('infra') << 24 | 3 << 30, rgb | 2 << 24 | 1 << 30, int(round(hi * 10)) | 1 << 16, year | int(round(gz * 10 + 600)) << 16)); meta.append([name, where, '', '', *ll(shapely.Point(x, y))])
     if W: s.walls(np.concatenate(W), np.array(WZ0), np.array(WZ1), np.array(WB), np.array(WL))
     if RT:
         s.tris(ROOF, np.concatenate(RT), np.zeros(len(RB), int), np.array(RB), np.array(RL))
     k = np.nonzero((DT[:, 0] == i) & (DT[:, 1] == j))[0]
     if len(k):
-        lod = np.array([{32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7}[m] for m in DM[k]], float)
-        s.tris(ROOF, G['D'][k], DM[k], np.zeros(len(k), 'u4'), lod)
+        lod = np.array([{32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6}[m] for m in DM[k]], float)
+        s.tris(ROOF, G['D'][k], DM[k], DI[k], lod)
     pk = np.floor((PI[:, :2] - [X0, Y0]) / TILE).astype(int); k = PI[(pk[:, 0] == i) & (pk[:, 1] == j)]
     if len(k):
         w = []
@@ -281,9 +301,9 @@ def bake(ij):
         n = len(k); s.walls(np.concatenate(w), np.repeat(k[:, 3], 4), np.repeat(k[:, 4], 4), np.zeros(4 * n, 'u4'), np.repeat(np.where(k[:, 2] < .2, k[:, 2] * 7, 4.), 4))
     k = TR[(TM[:, 0] == i) & (TM[:, 1] == j)]
     if len(k):
-        k = k[np.argsort(morton((k[:, 0] - s.x) / 8, (k[:, 1] - s.y) / 8))]; z = TERR(k[:, 0], k[:, 1]); r = k[:, 2]
-        q = s.qxy(k[:, :2]); rec = np.c_[q[:, 0] | q[:, 1] << 16, s.qz(z) | np.round(r * 16).astype('u4') << 16].astype('u4')
-        s.add(TREE, rec, np.c_[k[:, :2] - r[:, None], z], np.c_[k[:, :2] + r[:, None], z + 2.6 * r], r)
+        k = k[np.argsort(morton((k[:, 0] - s.x) / 8, (k[:, 1] - s.y) / 8))]; z = TERR(k[:, 0], k[:, 1]); r = np.minimum(k[:, 2], 15.9); sp = k[:, 3].astype(int)
+        q = s.qxy(k[:, :2]); rec = np.c_[q[:, 0] | q[:, 1] << 16, s.qz(z) | (np.round(r * 16).astype('u4') | sp.astype('u4') << 8 | (k[:, 4] * 31).astype('u4') << 11) << 16].astype('u4')
+        s.add(TREE, rec, np.c_[k[:, :2] - r[:, None], z], np.c_[k[:, :2] + r[:, None], z + CROWN[sp] * r], np.where(sp == 3, r * 1.6, r))
     if not s.cl: return None
     cl = np.zeros(len(s.cl), dtype=[('first', 'u4'), ('cnt', 'u4'), ('lod', 'f4'), ('bbase', 'u4'), ('lo', 'f4', 3), ('ox', 'f4'), ('hi', 'f4', 3), ('oy', 'f4')])
     for n, (kd, first, cnt, lo, hi, lod) in enumerate(s.cl): cl[n] = (first, cnt | kd << 16, lod, 0, lo, s.x, hi, s.y)
@@ -292,19 +312,26 @@ def bake(ij):
     head = np.array([0x31474753, len(bl), s.count[0], s.count[1], s.count[2], s.count[3], len(cl), 0], 'u4')
     raw = b''.join([head.tobytes(), pack(bl, 4), *[pack(d, w) for d, w in zip(dat, (4, 6, 6, 2))], pack(cl.view('u4'), 12)])
     name_ = f'{i}_{j}'
-    open(f'{OUT}/{name_}.bin', 'wb').write(gzip.compress(raw, 9, mtime=0))
-    if len(meta) > 1: open(f'{OUT}/{name_}.meta', 'wb').write(gzip.compress(json.dumps(meta, separators=(',', ':'), ensure_ascii=False).encode(), 9, mtime=0))
+    gz = gzip.compress(raw, 9, mtime=0); mj = json.dumps(meta, separators=(',', ':'), ensure_ascii=False).encode()
+    open(f'{NEXT}/{name_}.bin', 'wb').write(gz)
+    if len(meta) > 1: open(f'{NEXT}/{name_}.meta', 'wb').write(gzip.compress(mj, 9, mtime=0))
     mx = max(c[4][2] for c in s.cl)
-    return dict(id=name_, n=[len(bl), *[s.count[k] for k in range(4)], len(cl)], sg=bool(sg), top=round(float(mx), 1), bytes=len(raw))
+    return dict(id=name_, n=[len(bl), *[s.count[k] for k in range(4)], len(cl)], sg=bool(sg), top=round(float(mx), 1), bytes=len(raw), gz=len(gz), v=f'{zlib.crc32(mj, zlib.crc32(raw)):08x}')
 
 
 if __name__ == '__main__':
-    import os, sys, glob
+    import os, sys, glob, shutil
+    shutil.rmtree(NEXT, ignore_errors=True); os.makedirs(NEXT)
     todo = [(i, j) for i in range(NX) for j in range(NY)]
     if len(sys.argv) > 1: todo = [tuple(map(int, a.split('_'))) for a in sys.argv[1:]]
-    else:
-        for f in glob.glob(f'{OUT}/*_*.*'): os.remove(f)
+    A = gpd.read_parquet(f'{WORK}/buildings.parquet').reset_index(drop=True)
+    np.save(f'{WORK}/lights.npy', lights.cool(A, [json.loads(t) for t in A.t], pickle.load(open(f'{WORK}/street.pkl', 'rb'))['house']))
     with ProcessPoolExecutor(min(14, os.cpu_count()), initializer=init) as ex: res = [r for r in ex.map(bake, todo) if r]
-    tot = np.array([r['n'] for r in res]).sum(0); gz = sum(os.path.getsize(f) for f in glob.glob(f'{OUT}/*.bin'))
+    new = set(os.listdir(NEXT))
+    for f in new: os.replace(f'{NEXT}/{f}', f'{OUT}/{f}')
+    if len(sys.argv) == 1:
+        for f in glob.glob(f'{OUT}/*_*.*'):
+            if os.path.basename(f) not in new: os.remove(f)
+    tot = np.array([r['n'] for r in res]).sum(0); gz = sum(r['gz'] for r in res)
     print(len(res), 'tiles; buildings, walls, roof tris, ground tris, trees, clusters =', tot.tolist(), f"| {sum(r['bytes'] for r in res)/1e6:.0f} MB raw, {gz/1e6:.0f} MB gz")
     if len(sys.argv) == 1: json.dump(dict(tile=TILE, x0=X0, y0=Y0, tiles=res), open(f'{WORK}/tiles.json', 'w'))

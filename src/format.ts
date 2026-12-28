@@ -1,10 +1,11 @@
 /**
  * Tile file (gzip): 8 u32 header, then sections packed by `pack()` in pipeline/bake.py.
- *   building 4 u32  wall rgb | kind<<24 | hasColour<<30,  roof rgb | source<<24 | hasColour<<30,
+ *   building 4 u32  wall rgb | kind<<24 | coolLights<<28 | hasColour<<30,  roof rgb | source<<24 | hasColour<<30,
  *                   height dm | levels<<16,  year | (base elevation dm + 600)<<16
  *   wall     4 u32  x0|y0<<16, x1|y1<<16, z0|z1<<16, building
  *   tri      6 u32  xy, xy, xy, z0|z1<<16, z2|material<<16, building
- *   tree     2 u32  x|y<<16, z|radius*16<<16
+ *                   ground and deck triangles keep road paint in the last word instead of a building: see info() in pipeline/ground.py
+ *   tree     2 u32  x|y<<16, z|radius*16<<16|species<<24|height variation<<27
  *   cluster 12 u32  first, count|kind<<16, lod size f32, building base, min.xyz, tile x, max.xyz, tile y
  * xy is 1/32 m from (tile corner - 512 m); z is cm above -60 m.
  */
@@ -17,10 +18,10 @@ export const CLUSTER_SIZE = 64;
 export const KINDS = ['Residential', 'HDB block', 'Landed house', 'Commercial', 'Industrial', 'Civic', 'Religious', 'Transport', 'Car park', 'Shelter', 'Storage tank', 'Under construction', 'Building', 'Structure'] as const;
 export const HEIGHT_SOURCES = ['Height tagged in OpenStreetMap', 'Official HDB storey count', 'Storey count in OpenStreetMap', 'Measured from satellite (2023)', 'Estimated from building type'] as const;
 
-export interface TileInfo { id: string; n: [number, number, number, number, number, number]; sg: boolean; top: number; bytes: number }
+export interface TileInfo { id: string; n: [number, number, number, number, number, number]; sg: boolean; top: number; bytes: number; gz: number; v: string }
 export interface Manifest {
   tile: number; x0: number; y0: number; cell: number; gw: number; gh: number;
-  tiles: TileInfo[]; totals: number[]; heightSources: number[]; sources: [string, string][];
+  tiles: TileInfo[]; totals: number[]; heightSources: number[]; sources: [string, string][]; v: string;
 }
 export interface TileData { buildings: Uint32Array; prims: [Uint32Array, Uint32Array, Uint32Array, Uint32Array]; clusters: Uint32Array }
 
@@ -53,13 +54,25 @@ export function decodeTile(raw: Uint8Array): TileData {
   return { buildings, prims, clusters };
 }
 
-/** Fetch and gunzip, tolerating servers that already applied Content-Encoding. */
-export async function fetchGz(url: string): Promise<Uint8Array> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-  const buf = new Uint8Array(await res.arrayBuffer());
-  if (buf[0] !== 0x1f || buf[1] !== 0x8b) return buf;
-  const s = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'));
-  return new Uint8Array(await new Response(s).arrayBuffer());
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Try a few times, waiting longer each time. */
+export async function retry<T>(fn: () => Promise<T>, tries = 4): Promise<T> {
+  for (let i = 1; ; i++) try { return await fn(); } catch (e) { if (i >= tries) throw e; await sleep(400 * 2 ** i); }
 }
-export const fetchGzJson = async <T>(url: string): Promise<T> => JSON.parse(new TextDecoder().decode(await fetchGz(url))) as T;
+async function gunzip(buf: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+  if (buf[0] !== 0x1f || buf[1] !== 0x8b) return buf;   // the server already applied Content-Encoding
+  return new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+}
+
+/** City files are kept in the browser under their versioned URL, so only new or changed ones are downloaded. */
+export const openStore = async (): Promise<Cache | null> => { try { return await caches.open('city'); } catch { return null; } };
+export async function fetchGz<T>(url: string, parse: (raw: Uint8Array) => T): Promise<T> {
+  const store = await openStore(), kept = await store?.match(url).catch(() => undefined);
+  if (kept) try { return parse(await gunzip(new Uint8Array(await kept.arrayBuffer()))); } catch { await store!.delete(url); }
+  const res = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  const buf = new Uint8Array(await res.arrayBuffer()), value = parse(await gunzip(buf));
+  await store?.put(url, new Response(buf)).catch(() => {});   // full or blocked storage only costs a download next time
+  return value;
+}
+export const fetchGzJson = <T>(url: string): Promise<T> => fetchGz(url, (raw) => JSON.parse(new TextDecoder().decode(raw)) as T);

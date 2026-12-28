@@ -9,7 +9,7 @@ Drag to move, right-drag to turn, scroll to zoom, click a building for details. 
 
 ## Refreshing the data
 
-The baked city lives in `public/city` (about 92 MB) and is not in git. To rebuild it from current sources (about 9 GB of downloads):
+The baked city lives in `public/city` (about 112 MB of tiles) and is not in git. To rebuild it from current sources (about 9 GB of downloads):
 
     uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r pipeline/requirements.txt
     npm run data:download -- --force
@@ -24,4 +24,4 @@ The baked city lives in `public/city` (about 92 MB) and is not in git. To rebuil
     URL=http://localhost:5173/ node test/bench.ts         # frame rates
     URL=http://localhost:5173/ node test/landmarks.ts dir # renders to compare with photos
 
-`npm run build` writes a static site to `dist`. Design notes are in `docs/design.md`; sources and licences are listed under **Data** in the app.
+`npm run build` writes a static site to `dist`. `npm run deploy` builds it with the city data and publishes it to GitHub Pages (the `gh-pages` branch, replaced each time). Design notes are in `docs/design.md`; sources and licences are listed under **Sources** in the app.

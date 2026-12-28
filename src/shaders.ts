@@ -1,7 +1,7 @@
 export const COMMON = /* wgsl */`
 struct View {
   vp: mat4x4f, camFloor: vec4f, camFrac: vec4f, planes: array<vec4f, 5>,
-  px: f32, ortho: f32, clusters: u32, slot: u32, base: vec4u, base4: u32,
+  px: f32, ortho: f32, clusters: u32, slot: u32, base: vec4u, base4: u32, base5: u32,
 }
 struct Scene {
   shadow: array<mat4x4f, 3>, radii: vec4f,
@@ -37,11 +37,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let d = select(max(length(near), 1.0), 1.0, view.ortho > 0.0);
   let size = c.lod * view.px / d;
   // smallest useful size in pixels: walls, roofs, ground, trees
-  var limits = array<f32, 4>(0.8, 0.8, 0.45, 2.2);
+  var limits = array<f32, 4>(1.0, 1.0, 0.6, 3.0);
+  if (view.ortho > 0.0) { limits = array<f32, 4>(1.5, 1.5, 9.0, 4.0); }
   if (size < limits[kind]) { return; }
   if (view.ortho > 0.0 && kind == 2u) { return; }
   if (kind == 3u && size < 14.0) { kind = 4u; }
-  let base = select(view.base4, view.base[min(kind, 3u)], kind < 4u);
+  if (kind == 3u && size > 26.0 && view.ortho == 0.0) { kind = 5u; }
+  var base = view.base[min(kind, 3u)]; if (kind == 4u) { base = view.base4; } if (kind == 5u) { base = view.base5; }
   let n = atomicAdd(&args[view.slot + kind].instances, 1u);
   visible[base + n] = id.x;
 }`;
@@ -62,6 +64,8 @@ struct V {
   @location(3) @interpolate(flat) id: u32,
   @location(4) @interpolate(flat) mat: u32,
   @location(5) @interpolate(flat) len: f32,
+  @location(6) soft: vec3f,      // trees: smooth normal. painted quads: metres across, metres along
+  @location(7) at: vec3f,        // trees: position that leaf noise is pinned to
 }
 fn dead() -> V { var o: V; o.pos = vec4f(0.0, 0.0, -1.0, 1.0); return o; }
 fn origin(c: Cluster) -> vec3f { return vec3f(vec2f(c.ox, c.oy) - view.camFloor.xy, 0.0) - view.camFrac.xyz; }
@@ -89,6 +93,10 @@ const M_WALL = 100u; const M_TREE = 101u;
   return v;
 }
 
+/** Stacking order of ground covers. The first twenty are numbered in order; later ones slot in between. */
+fn layer(m: u32) -> f32 {
+  switch m { case 21u: { return 2.4; } case 23u: { return 11.4; } case 24u: { return 10.5; } case 25u: { return 21.0; } case 26u: { return 22.0; } default: { return f32(m); } }
+}
 fn triangle(vi: u32, slot: u32, ground: bool) -> V {
   let c = clusters[visible[slot]];
   let q = vi / 3u;
@@ -101,12 +109,19 @@ fn triangle(vi: u32, slot: u32, ground: bool) -> V {
   let local = p[vi % 3u];
   v.rel = local + origin(c);
   v.normal = normalize(cross(p[1] - p[0], p[2] - p[0]));
-  v.id = c.bbase + prims[w + 5u];
+  let painted = select(v.mat >= 32u && v.mat <= 36u, v.mat >= 25u, ground);
+  v.id = prims[w + 5u] + select(0u, c.bbase, v.mat == 0u);
+  if (painted) {
+    let second = ((v.id >> 26u) & 1u) == 1u; let half = f32((v.id >> 12u) & 255u) / 16.0; let k = vi % 3u;
+    v.len = select(length(p[1].xy - p[0].xy), length(p[2].xy - p[1].xy), second);
+    let s = select(k > 0u, k == 1u, second); let left = select(k == 2u, k > 0u, second);
+    v.soft = vec3f(select(-half, half, left), select(0.0, v.len, s), 0.0);
+  }
   if (ground) {
     // Layers are coplanar with the terrain: order them with a hair of lift and depth bias.
-    v.rel.z += f32(v.mat) * 0.012;
+    let y = layer(v.mat); v.rel.z += y * 0.012;
     v.pos = view.vp * vec4f(v.rel, 1.0);
-    v.pos.z *= 1.0 + f32(v.mat) * 6e-5;
+    v.pos.z *= 1.0 + y * 6e-5;
   } else { v.pos = view.vp * vec4f(v.rel, 1.0); }
   v.uv = vec2f(c.ox, c.oy) - 30000.0 + local.xy;
   return v;
@@ -116,38 +131,95 @@ fn triangle(vi: u32, slot: u32, ground: bool) -> V {
 
 fn hash(p: vec2f) -> f32 { let q = fract(vec3f(p.xyx) * 0.1031); let r = q + dot(q, q.yzx + 33.33); return fract((r.x + r.y) * r.z); }
 
-fn tree(vi: u32, slot: u32, per: u32, full: bool) -> V {
+// Species, as pipeline/ground.py numbers them: 0 forest, 1 rain tree, 2 broadleaf, 3 palm, 4 mangrove, 5 forest emergent.
+// Heights are in crown radii: underside of the crown, its widest point, its shoulder, its top.
+const CROWN = array<vec4f, 6>(vec4f(0.8, 1.6, 2.35, 2.7), vec4f(0.85, 1.32, 1.8, 2.05), vec4f(0.7, 1.45, 2.15, 2.5), vec4f(4.2, 4.3, 4.5, 4.6), vec4f(0.3, 1.2, 2.1, 2.6), vec4f(3.1, 3.7, 4.3, 4.6));
+const M_BARK = 102u;
+const QUAD = array<vec2f, 6>(vec2f(0, 0), vec2f(1, 0), vec2f(1, 1), vec2f(0, 0), vec2f(1, 1), vec2f(0, 1));
+struct Leaf { p: vec3f, n: vec3f, bark: bool, tone: f32 }
+/** Corner of a tapering tube from a to b. */
+fn tube(a: vec3f, b: vec3f, ra: f32, rb: f32, sides: u32, tri: u32, corner: u32) -> Leaf {
+  let d = normalize(b - a); let u = normalize(cross(d, select(vec3f(0, 0, 1), vec3f(1, 0, 0), abs(d.z) > 0.9))); let w = cross(d, u);
+  let k = QUAD[(tri % 2u) * 3u + corner]; let g = (f32(tri / 2u) + k.x) * 6.2831853 / f32(sides); let o = u * cos(g) + w * sin(g);
+  return Leaf(mix(a, b, k.y) + o * mix(ra, rb, k.y), o, true, 0.5);
+}
+/** Corner of a leafy blob: a rough ellipsoid of two rings and two poles, 4 * sides triangles. */
+fn blob(o: vec3f, s: vec3f, sides: u32, tri: u32, corner: u32, seed: f32) -> Leaf {
+  let side = tri % sides; let part = tri / sides; var lat: u32; var c = side;
+  if (part == 0u) { lat = select(1u, 0u, corner == 2u); c += select(0u, 1u, corner == 1u); }
+  else if (part == 3u) { lat = select(2u, 3u, corner == 2u); c += select(0u, 1u, corner == 1u); }
+  else { let k = QUAD[(part - 1u) * 3u + corner]; lat = 1u + u32(k.y); c += u32(k.x); }
+  let e = array<f32, 4>(-1.5707963, -0.42, 0.55, 1.5707963)[lat]; let g = (f32(c % sides) + 0.5 * f32(lat % 2u) + seed) * 6.2831853 / f32(sides);
+  let n = vec3f(cos(g) * cos(e), sin(g) * cos(e), sin(e)); let wob = 0.84 + 0.32 * hash(vec2f(f32(c % sides) + seed * 91.0, f32(lat) + seed * 17.0));
+  return Leaf(o + n * s * select(wob, 1.0, lat == 0u || lat == 3u), normalize(n / s), false, 0.0);
+}
+/** Corner of an arching palm frond. */
+fn frond(top: vec3f, g: f32, r: f32, lift: f32, segs: u32, tri: u32, corner: u32) -> Leaf {
+  let k = QUAD[(tri % 2u) * 3u + corner]; let t = (f32(tri / 2u) + k.y) / f32(segs); let d = vec2f(cos(g), sin(g));
+  let w = r * 0.19 * sin(3.1415926 * pow(clamp(t * 0.93 + 0.05, 0.0, 1.0), 0.7)) * (k.x * 2.0 - 1.0); let run = 1.08 * sin(t * 1.35);
+  return Leaf(top + vec3f(d * run * r + vec2f(-d.y, d.x) * w, r * (lift * t - (0.75 + lift * 0.5) * t * t) - abs(w) * 0.5), normalize(vec3f(d * 0.35 * t, 1.0)), false, 0.3 + 0.7 * t);
+}
+fn tree(vi: u32, slot: u32, per: u32, detail: u32) -> V {
   let c = clusters[visible[slot]];
   let q = vi / per;
   if (q >= (c.info & 0xffffu)) { return dead(); }
   let w = (c.first + q) * 2u;
-  let xy = unXY(prims[w]); let zr = prims[w + 1u]; let r = f32(zr >> 16u) / 16.0;
-  // Lathe: stacked hexagons, two triangles per side between rings.
-  var rings = array<vec2f, 4>(vec2f(0.25, 0.55), vec2f(1.0, 1.25), vec2f(0.72, 2.05), vec2f(0.0, 2.5));
-  let t = vi % per; let band = t / 18u; let side = (t % 18u) / 3u; let corner = t % 3u;
-  // band triangles: even bands (i,i+1,upper i), odd bands fill the other half
-  var ring: u32; var s: u32;
-  if (full) {
-    let half = band % 2u; let r0 = band / 2u;
-    if (half == 0u) { ring = r0 + select(0u, 1u, corner == 2u); s = side + select(0u, 1u, corner == 1u); }
-    else { ring = r0 + select(1u, 0u, corner == 0u); s = side + select(0u, 1u, corner < 2u); }
-  } else {
-    ring = select(1u, select(0u, 3u, band == 1u), corner == 2u); s = side + select(0u, 1u, corner == 1u);
+  let xy = unXY(prims[w]); let zr = prims[w + 1u]; let r = f32((zr >> 16u) & 255u) / 16.0; let sp = (zr >> 24u) & 7u; let vary = f32(zr >> 27u) / 31.0;
+  let tri = (vi % per) / 3u; let corner = vi % 3u; let h = hash(xy * 3.7 + vec2f(c.ox, c.oy) * 0.01); let turn = h * 6.2831853;
+  let tall = 0.8 + 0.2 * vary; let f = CROWN[min(sp, 5u)] * r * tall; let lean = vec3f(cos(turn), sin(turn), 0.0) * r * select(0.1, 0.35, sp == 3u);
+  var l: Leaf;
+  if (sp == 3u) {
+    let top = lean + vec3f(0, 0, f.w * 0.93);
+    if (detail == 0u) { let g = turn + f32(tri / 2u) * 1.0471976; if (tri >= 12u) { return dead(); } l = frond(top, g, r, 0.35, 1u, tri % 2u, corner); }
+    else {
+      let stem = select(12u, 6u, detail == 1u); let segs = select(7u, 3u, detail == 1u); let count = select(14u, 7u, detail == 1u);
+      if (tri < stem) { l = tube(vec3f(0.0), top, 0.07 * r + 0.06, 0.05 * r + 0.03, stem / 2u, tri, corner); }
+      else {
+        let i = (tri - stem) / (segs * 2u); if (i >= count) { return dead(); }
+        l = frond(top, turn + f32(i) * 2.399963, r, 0.15 + 0.85 * fract(f32(i) * 0.618 + h), segs, (tri - stem) % (segs * 2u), corner);
+      }
+    }
+  } else if (detail == 0u) {
+    var c5: u32; var up = 0u;                                                    // five sides and a lid
+    if (tri < 10u) { let k = QUAD[(tri % 2u) * 3u + corner]; c5 = tri / 2u + u32(k.x); up = u32(k.y); } else { c5 = select(0u, tri - 10u + corner, corner > 0u); up = 1u; }
+    let g = turn + f32(c5 % 5u) * 1.2566371 + f32(up) * 0.3; let o = vec3f(cos(g), sin(g), 0.0); let wob = 0.86 + 0.28 * hash(vec2f(f32(c5 % 5u) + h * 91.0, f32(up)));
+    l = Leaf(o * r * wob * select(0.92, 0.66, up == 1u) + vec3f(0, 0, select(mix(f.x, f.y, 0.35), mix(f.z, f.w, 0.6), up == 1u)), normalize(o + vec3f(0, 0, select(-0.1, 1.1, up == 1u))), false, 0.0);
+    l.tone = (l.p.z - f.x) / (f.w - f.x);
+  } else if (detail == 1u) {
+    if (tri < 6u) { l = tube(vec3f(0.0), vec3f(0.0, 0.0, f.y), 0.075 * r + 0.05, 0.05 * r, 3u, tri, corner); }
+    else {                                                                       // one lathed crown of three rings
+      let t = tri - 6u; let side = t % 7u; let part = t / 7u; var ring: u32; var s = side;
+      if (part == 0u) { ring = select(1u, 0u, corner == 2u); s += select(0u, 1u, corner == 1u); }
+      else if (part == 5u) { ring = select(3u, 4u, corner == 2u); s += select(0u, 1u, corner == 1u); }
+      else { let k = QUAD[((part - 1u) % 2u) * 3u + corner]; ring = 1u + (part - 1u) / 2u + u32(k.y); s += u32(k.x); }
+      let g = turn + (f32(s % 7u) + 0.5 * f32(ring % 2u)) * 0.8975979; let o = vec3f(cos(g), sin(g), 0.0);
+      let rad = array<f32, 5>(0.0, 0.84, 1.0, 0.74, 0.0)[ring] * (0.84 + 0.32 * hash(vec2f(f32(s % 7u) + h * 91.0, f32(ring))));
+      let z = array<f32, 5>(f.x, mix(f.x, f.y, 0.3), f.y, f.z, f.w)[ring];
+      l = Leaf(o * rad * r + vec3f(0, 0, z), normalize(o * (0.15 + rad) + vec3f(0, 0, array<f32, 5>(-1.0, -0.6, 0.25, 0.9, 1.0)[ring])), false, (z - f.x) / (f.w - f.x));
+    }
+  } else {                                                                       // forked trunk carrying seven clumps of leaves
+    let fork = vec3f(0.0, 0.0, mix(f.x * 0.55, f.x, 0.3));
+    if (tri < 12u) { l = tube(vec3f(0.0, 0.0, -0.2), fork, 0.085 * r + 0.06, 0.06 * r + 0.04, 6u, tri, corner); }
+    else {
+      let limb = tri < 54u; let i = select((tri - 54u) / 24u, (tri - 12u) / 6u, limb); let inner = i >= 5u; let j = hash(vec2f(h * 53.0, f32(i)));
+      let g = turn + select(f32(i) * 1.2566371, f32(i) * 3.1415926 + 0.6, inner) + (j - 0.5) * 0.7; let out = r * select(0.6, 0.24, inner) * (0.88 + 0.24 * j);
+      let deep = f.w - f.x; let size = vec3f(vec2f(r * select(0.47, 0.5, inner)) * (0.85 + 0.3 * j), deep * select(0.36, 0.34, inner));
+      let at = vec3f(cos(g) * out, sin(g) * out, select(f.x + deep * (0.36 + 0.14 * j), f.w - size.z * 1.02, inner));
+      if (limb) { l = tube(fork, at, 0.045 * r + 0.02, 0.014 * r, 3u, (tri - 12u) % 6u, corner); }
+      else { l = blob(at, size, 6u, (tri - 54u) % 24u, corner, fract(j * 7.31)); l.n = normalize(l.n * 0.75 + normalize(l.p - vec3f(0, 0, mix(f.x, f.w, 0.25))) * 0.6); l.tone = clamp((l.p.z - f.x) / deep, 0.0, 1.0); }
+    }
   }
-  let g = rings[ring]; let h = hash(xy * 3.7 + vec2f(c.ox, c.oy) * 0.01);
-  let ang = (f32(s % 6u) + h * 6.0) * 1.0471976;
-  let wob = 0.85 + 0.3 * hash(vec2f(f32(s % 6u) + h * 91.0, f32(ring)));
-  let dir = vec2f(cos(ang), sin(ang));
   var v: V;
-  let off = vec3f(dir * g.x * r * wob, g.y * r);
-  v.rel = vec3f(xy, unZ(zr)) + off + origin(c);
+  let local = vec3f(xy, unZ(zr)) + l.p;
+  v.rel = local + origin(c);
   v.pos = view.vp * vec4f(v.rel, 1.0);
-  v.uv = vec2f(h, g.y / 2.5);
-  v.normal = vec3f(0.0); v.mat = M_TREE; v.id = 0u; v.len = 0.0;
+  v.uv = vec2f(h, l.tone); v.soft = l.n; v.at = l.p + vec3f(xy, 0.0);
+  v.normal = vec3f(0.0); v.mat = select(M_TREE, M_BARK, l.bark); v.id = sp; v.len = 0.0;
   return v;
 }
-@vertex fn vsTree(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return tree(vi, view.base[3] + ii, 108u, true); }
-@vertex fn vsTreeFar(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return tree(vi, view.base4 + ii, 36u, false); }
+@vertex fn vsTree(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return tree(vi, view.base[3] + ii, 144u, 1u); }
+@vertex fn vsTreeFar(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return tree(vi, view.base4 + ii, 39u, 0u); }
+@vertex fn vsTreeFine(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return tree(vi, view.base5 + ii, 666u, 2u); }
 `;
 
 export const SHADOW = DRAW;
@@ -225,6 +297,7 @@ fn band(x: f32, a: f32, b: f32, w: f32) -> f32 {
   return mix(c, b - a, smoothstep(0.35, 0.9, w));
 }
 
+const SEA = vec3f(0.061, 0.207, 0.284); const POND = vec3f(0.075, 0.245, 0.205);
 struct Surf { col: vec3f, glow: vec3f, gloss: f32, shade: f32, bump: f32 }
 /** Coverage of the box lo..hi at p, softened by the pixel footprint w. */
 fn inbox(p: vec2f, lo: vec2f, hi: vec2f, w: vec2f) -> f32 {
@@ -300,11 +373,11 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   // what is seen at the back of the opening
   var inner = glass * mix(1.0, 0.75 + 0.5 * r3, near); var g = gloss;
   if (gloss > 0.0 && !tower && !shop) { inner = mix(inner, hex(0xb9b2a6u), step(0.72, fract(r3 * 7.7)) * 0.55); }        // curtains
-  if (gloss == 0.0 && kind == 1u && !ground) {                                                                      // front doors along a corridor
+  if (near > 0.0 && gloss == 0.0 && kind == 1u && !ground) {                                                                      // front doors along a corridor
     let u = fract(p.x / (c.x * 0.5)) * c.x * 0.5 + ray.x * d; let door = inbox(vec2f(u, h.q.y), vec2f(0.7, 0.0), vec2f(1.65, 2.1), fw); let win = inbox(vec2f(u, h.q.y), vec2f(2.1, 1.0), vec2f(3.2, 2.0), fw);
     inner = mix(mix(inner, hex(0x6b5646u), door * near), hex(0x4c5f6du), win * near);
   }
-  if (frame > 0.0) {
+  if (frame > 0.0 && near > 0.0) {
     var bars = 1.0 - inbox(h.q, lo + frame, hi - frame, fw);
     if (split > 0.0) { let sw = (hi.x - lo.x) / (split + 1.0); let m = abs(fract((h.q.x - lo.x) / sw + 0.5) - 0.5) * sw; bars = max(bars, 1.0 - clamp((m - frame * 0.5) / max(fw.x, 1e-3) + 0.5, 0.0, 1.0)); }
     inner = mix(inner, select(hex(0xd9d9d5u), hex(0x45494cu), rn2 > 0.55 || shop), bars * near); g *= 1.0 - bars * near;
@@ -335,10 +408,10 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   }
   if (d < 0.3 && !tower && !shop) { s.col = mix(s.col, paint * 1.12, near * edge * inbox(q, vec2f(lo.x - 0.12, lo.y - 0.12), vec2f(hi.x + 0.12, lo.y), fw)); }
   if (shop) { var sg = array<u32, 5>(0x9c4a3cu, 0x3f5f7au, 0xc79a4au, 0x4d6b57u, 0x5a5560u); s.col = mix(s.col, hex(sg[u32(r3 * 4.99)]), 0.75 * near * edge * inbox(q, vec2f(lo.x, hi.y + 0.08), vec2f(hi.x, hi.y + 0.62), fw)); }
-  s.col *= 1.0 - 0.07 * near * noise(vec2f(p.x * 0.9, p.y * 0.12) + rnd * 50.0) * (1.0 - s.gloss);   // weathering
+  if (near > 0.0) { s.col *= 1.0 - 0.07 * near * noise(vec2f(p.x * 0.9, p.y * 0.12) + rnd * 50.0) * (1.0 - s.gloss); }   // weathering
   let lit = step(0.62, r3);
   let on = select(1.0, 0.0, kind == 11u) * select(1.0, 0.55, d > 1.0);
-  s.glow = mix(hex(0xffd29au), hex(0xe8f0ffu), step(0.6, rnd)) * m * h.back * mix(0.38, select(lit, 1.0, d > 1.0 || shop), near) * scene.night * 0.75 * on;
+  s.glow = mix(hex(0xffd29au), hex(0xe8f0ffu), f32((b.wall >> 28u) & 1u)) * m * h.back * mix(0.38, select(lit, 1.0, d > 1.0 || shop), near) * scene.night * 0.75 * on;
   s.col *= mix(0.78, 1.0, smoothstep(0.0, 7.0, y));
   return s;
 }
@@ -357,7 +430,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
 }
 
 @fragment fn fsRoof(v: V) -> @location(0) vec4f {
-  var n = v.normal; if (dot(n, v.rel) > 0.0) { n = -n; }
+  let fw = fwidth(v.soft.xy); var n = v.normal; if (dot(n, v.rel) > 0.0) { n = -n; }
   var c = vec3f(0.0); var glow = vec3f(0.0);
   if (v.mat == 0u) {
     let b = buildings[v.id]; let kind = (b.wall >> 24u) & 15u;
@@ -370,12 +443,13 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
     if (kind == 10u) { tint = hex(0xe8e8e4u); }
     c = select(tint, rgb(b.roof), (b.roof & 0x40000000u) != 0u);
     let far = 1.0 - smoothstep(150.0, 900.0, length(v.rel));
-    if (n.z > 0.98) { c *= 1.0 - 0.13 * far * noise(v.uv * 0.35) - 0.06 * far * noise(v.uv * 2.1); }
-    else { let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let t = abs(fract(dot(v.uv, e2) / 0.35) - 0.5) * 2.0; c *= 1.0 - 0.16 * far * far * t; }   // tile courses
+    if (n.z > 0.98) { if (far > 0.0) { c *= 1.0 - 0.13 * far * noise(v.uv * 0.35) - 0.06 * far * noise(v.uv * 2.1); } }
+    else if (kind != 13u) { let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let t = abs(fract(dot(v.uv, e2) / 0.35) - 0.5) * 2.0; c *= 1.0 - 0.16 * far * far * t; }   // tile courses
     c = themed(b, c);
     if (v.id == scene.selected) { c = mix(c, hex(0xff7a1au), 0.65); }
   } else {
-    let s = surface(v.mat, v.uv, v.rel); c = s.col; glow = s.glow;
+    var s = surface(v.mat, v.uv, v.rel); if (v.mat >= 32u && v.mat <= 36u && v.id != 0u) { s = paint(s, v, fw); }
+    c = s.col; glow = s.glow;
   }
   let lit = c * (ambient(n) + scene.sunCol.rgb * sunlight(v.rel, n));
   return finish(lit + glow, v.rel);
@@ -386,54 +460,109 @@ fn noise(p: vec2f) -> f32 {
   return mix(mix(hash(i), hash(i + vec2f(1, 0)), u.x), mix(hash(i + vec2f(0, 1)), hash(i + vec2f(1, 1)), u.x), u.y);
 }
 fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
-  var t = array<u32, 45>(0u, 0xcfcabdu, 0xb9bdaeu, 0xa3b87fu, 0x93b173u, 0x5f8350u, 0xe3d6b2u, 0x9fc07au, 0x8fa07au, 0xc3c1bbu, 0x7fae84u, 0x5f93a8u, 0x7cc7d8u, 0x77797bu, 0x8c8e8eu, 0xd9d4c8u, 0xaaa9a6u, 0x97989au, 0x858789u, 0x77797du, 0x8f8a84u,
-    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0x7b7d81u, 0x898b8du, 0x999a9cu, 0xd3cfc5u, 0x9a958eu, 0xb5b2aau, 0xc9d0cdu, 0x5e6468u, 0xd6d3cbu, 0x7fa3b8u, 0x7d8a86u, 0xb3aea4u, 0x5a7f96u);
-  var s: Surf; s.col = hex(t[min(m, 44u)]); s.gloss = 0.0;
+  var t = array<u32, 46>(0u, 0xcfcabdu, 0xb9bdaeu, 0x869e60u, 0x7a985au, 0x44633au, 0xe3d6b2u, 0x93b56cu, 0x8fa07au, 0xc3c1bbu, 0x7fae84u, 0x5f93a8u, 0x7cc7d8u, 0x77797bu, 0x8c8e8eu, 0xd9d4c8u, 0x8f9091u, 0x74767au, 0x65686cu, 0x5a5d62u, 0x8f8a84u,
+    0x80985bu, 0u, 0x4f8a80u, 0x8b8a66u, 0x65686cu, 0x65686cu, 0u, 0u, 0u, 0u, 0u, 0x5a5d62u, 0x65686cu, 0x74767au, 0xd3cfc5u, 0x9a958eu, 0xb5b2aau, 0xc9d0cdu, 0x5e6468u, 0xd6d3cbu, 0x7fa3b8u, 0x7d8a86u, 0xb3aea4u, 0x5a7f96u, 0xd6d3ccu);
+  var s: Surf; s.col = hex(t[min(m, 45u)]); s.gloss = 0.0;
   let far = clamp(length(rel) / 6000.0, 0.0, 1.0);
-  if (m >= 3u && m <= 8u) { s.col *= 0.86 + 0.28 * mix(noise(p * 0.11), 0.5, far) ; }
+  if (m == 24u) { s.col = mix(hex(0x9a8f70u), hex(0x66794au), smoothstep(0.35, 0.65, mix(noise(p * 0.045), 0.5, far * 0.6))); s.gloss = 0.35; }
+  if ((m >= 16u && m <= 19u) || (m >= 25u && m <= 34u)) { let k = clamp(far * 12.0, 0.0, 1.0); var g = 0.5; if (k < 1.0) { g = mix(noise(p * 0.8), 0.5, k); } s.col *= 0.93 + 0.14 * g; }
+  if (m == 5u && far > 0.2) { s.col *= mix(1.0, 0.45 + 0.6 * noise(p * 0.07) * (0.6 + 0.8 * noise(p * 0.017)), smoothstep(0.2, 0.5, far)); }        // the canopy, once single trees are too small to draw
+  if ((m >= 3u && m <= 8u) || m == 21u) { var g = 0.5; if (far < 1.0) { g = mix(noise(p * 0.11), 0.5, far); } s.col *= 0.86 + 0.28 * g; }
   if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }
   if (scene.night > 0.0) {
     let k = select(0.0, 1.0, m == 19u || m == 32u) + select(0.0, 0.7, m == 18u || m == 33u) + select(0.0, 0.35, m == 17u || m == 34u);
-    s.glow = hex(0xffb46au) * k * 0.15 * scene.night;
+    s.glow = hex(0xffb46au) * k * 0.055 * scene.night;
   }
   return s;
 }
-fn water(rel: vec3f, p: vec2f) -> vec3f {
+/** Road paint, rails and crossings, drawn from the few numbers each quad carries (see info() in pipeline/ground.py). */
+fn paint(base: Surf, v: V, fw: vec2f) -> Surf {
+  var s = base; let q = v.id; let half = f32((q >> 12u) & 255u) / 16.0; let lanes = f32((q >> 8u) & 15u); let style = (q >> 20u) & 15u;
+  let a = v.soft.x; let y = v.soft.y; let fa = max(fw.x, 1e-3); let fy = max(fw.y, 1e-3); let run = y + f32(q & 255u) * 12.0 / 256.0;
+  let white = hex(0xf1f1ecu); let yellow = hex(0xe3b83au);
+  var w = 0.0; var ye = 0.0;
+  if (style == 4u) {                                                             // rail: ballast, sleepers, two steel rails
+    s.col = mix(hex(0x8b847bu), hex(0xb9b4aau), 0.8 * band(run / 0.6, 0.0, 0.42, fy / 0.6) * line(a, 0.0, 2.4, fa));
+    s.col = mix(s.col, hex(0x5b5552u), line(abs(a), 0.7175, 0.09, fa)); return s;
+  }
+  if (style == 5u) { w = band(run, 0.0, 0.5, fy); }                               // zebra
+  else if (style == 6u) { w = line(abs(a), 1.45, 0.16, fa) * band(run / 0.9, 0.0, 0.55, fy / 0.9); }
+  else if (style < 3u && lanes > 0.0) {
+    let edge = select(0.35, 0.9, style == 2u); let lw = (half - edge) * 2.0 / lanes; let u = (a + half - edge) / lw; let near = round(u);
+    let dash = band(run / 12.0, 0.0, select(0.4, 0.33, style == 2u), fy / 12.0); let inner = near > 0.5 && near < lanes - 0.5;
+    let mid = style == 1u && abs(near - floor(lanes * 0.5)) < 0.5;
+    if (inner && mid && lanes > 3.0) { w = max(line(a, (near * lw - half + edge) - 0.14, 0.12, fa), line(a, (near * lw - half + edge) + 0.14, 0.12, fa)); }
+    else if (inner) { w = line(u * lw, near * lw, 0.14, fa) * dash; }
+    if (style == 2u) { w = max(w, line(abs(a), half - edge + 0.1, 0.18, fa)); }
+    else if (lanes > 1.5) { ye = line(abs(a), half - 0.28, 0.11, fa); }
+    let stops = (q >> 24u) & 3u; let mine = style != 1u || a > 0.0; let theirs = style == 1u && a < 0.0;
+    if ((stops & 2u) != 0u && mine) { w = max(w, line(y, v.len - 0.5, 0.35, fy)); }
+    if ((stops & 1u) != 0u && theirs) { w = max(w, line(y, 0.5, 0.35, fy)); }
+    // tyre-polished tracks along each lane
+    s.col *= 1.0 - 0.07 * (1.0 - smoothstep(0.2, 0.9, fa)) * cos(fract(u) * 12.566);
+  }
+  s.col = mix(mix(s.col, yellow, ye * 0.85), white, w * 0.9);
+  if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }
+  if (style < 4u) { s.glow = hex(0xffb46au) * select(0.7, 1.0, style == 2u) * 0.055 * scene.night; }
+  return s;
+}
+/** Coverage of a line w wide centred on c. */
+fn line(x: f32, c: f32, w: f32, f: f32) -> f32 { return clamp((min(x + f * 0.5, c + w * 0.5) - max(x - f * 0.5, c - w * 0.5)) / f, 0.0, 1.0); }
+fn water(rel: vec3f, p: vec2f, tint: vec3f) -> vec3f {
   let d = length(rel); let dir = rel / d;
   let a = exp(-d / 2500.0) * 0.05;
   let n = normalize(vec3f((noise(p * 0.21) - 0.5) * a + (noise(p * 0.9 + 7.0) - 0.5) * a, (noise(p * 0.24 + 31.0) - 0.5) * a + (noise(p * 0.8 + 3.0) - 0.5) * a, 1.0));
   let r = reflect(dir, n); let f = 0.03 + 0.97 * pow(1.0 - max(dot(-dir, n), 0.0), 5.0);
-  let deep = hex(0x3f7488u) * (ambient(vec3f(0, 0, 1)) + scene.sunCol.rgb * max(scene.sun.z, 0.0) * 0.8);
+  let deep = tint * (ambient(vec3f(0, 0, 1)) + scene.sunCol.rgb * max(scene.sun.z, 0.0) * 0.8);
   return mix(deep, sky(vec3f(r.xy, abs(r.z))), min(f, 0.75)) + scene.sunCol.rgb * pow(max(dot(r, scene.sun.xyz), 0.0), 350.0) * 0.5;
 }
 @fragment fn fsGround(v: V) -> @location(0) vec4f {
-  if (v.mat == 11u) { return finish(water(v.rel, v.uv), v.rel); }
+  let fw = fwidth(v.soft.xy);
+  if (v.mat == 11u) { return finish(water(v.rel, v.uv, SEA), v.rel); }
+  if (v.mat == 23u) { return finish(water(v.rel, v.uv, POND), v.rel); }
   let g = (v.uv + 30000.0 - scene.grid.xy) / scene.grid.z; let sz = vec2f(textureDimensions(heightMap));
   let e = 1.0 / sz; let t = (g + 0.5) / sz;
   let dx = textureSampleLevel(heightMap, linSamp, t + vec2f(e.x, 0), 0.0).r - textureSampleLevel(heightMap, linSamp, t - vec2f(e.x, 0), 0.0).r;
   let dy = textureSampleLevel(heightMap, linSamp, t + vec2f(0, e.y), 0.0).r - textureSampleLevel(heightMap, linSamp, t - vec2f(0, e.y), 0.0).r;
   let n = normalize(vec3f(-dx, -dy, 2.0 * scene.grid.z * 0.6));
-  let s = surface(v.mat, v.uv, v.rel);
+  var s = surface(v.mat, v.uv, v.rel); if (v.mat >= 25u) { s = paint(s, v, fw); }
+  if ((v.mat >= 3u && v.mat <= 6u) || v.mat == 21u) {                              // bare granite where it is too steep for soil: quarry walls
+    let steep = length(vec2f(dx, dy)) / (2.0 * scene.grid.z); s.col = mix(s.col, hex(0xa39b90u) * (0.75 + 0.4 * noise(vec2f(v.uv.x + v.uv.y, (v.rel.z + scene.eyeZ) * 2.0) * 0.25)), smoothstep(0.34, 0.55, steep));
+  }
   if (v.mat == 2u) {   // neighbouring coast is context only: dissolve it before the data ends
     let q = v.uv + 30000.0; let edge = min(min(q.x - 1000.0, 59000.0 - q.x), 55500.0 - q.y) / 7000.0;
     let land = finish(s.col * (ambient(n) + scene.sunCol.rgb * max(dot(n, scene.sun.xyz), 0.0)), v.rel);
-    return mix(finish(water(v.rel, v.uv), v.rel), land, smoothstep(0.0, 1.0, edge));
+    return mix(finish(water(v.rel, v.uv, SEA), v.rel), land, smoothstep(0.0, 1.0, edge));
   }
   return finish(s.col * (ambient(n) + scene.sunCol.rgb * sunlight(v.rel, n)) + s.glow, v.rel);
 }
-@fragment fn fsTree(v: V) -> @location(0) vec4f {
-  let fn_ = normalize(cross(dpdx(v.rel), dpdy(v.rel))); var n = select(fn_, -fn_, dot(fn_, v.rel) > 0.0);
-  n = normalize(n + vec3f(0, 0, 0.5));
-  let c = mix(hex(0x55793fu), hex(0x86a35au), v.uv.x) * mix(0.55, 1.12, v.uv.y);
+fn noise3(p: vec3f) -> f32 { let k = floor(p.z); let f = fract(p.z); return mix(noise(p.xy + k * 17.3), noise(p.xy + (k + 1.0) * 17.3), f * f * (3.0 - 2.0 * f)); }
+fn leaves(v: V, fine: bool) -> vec4f {
+  let lo = array<u32, 6>(0x31502au, 0x41602fu, 0x38602eu, 0x4e7036u, 0x445c34u, 0x3c5b2fu); let hi = array<u32, 6>(0x57773du, 0x6b8544u, 0x648642u, 0x76924cu, 0x5f7443u, 0x6b844bu);
+  let sp = min(v.id, 5u); var n = normalize(v.soft); let d = length(v.rel); let near = 1.0 - smoothstep(60.0, 420.0, d);
+  if (v.mat == M_BARK) { let c = hex(select(0x7d7264u, 0x968c7eu, sp == 3u)) * (0.8 + 0.3 * noise(v.at.xy * 6.0 + v.at.z * 1.5)); return finish(c * (ambient(n) * 0.8 + scene.sunCol.rgb * sunlight(v.rel, n)), v.rel); }
+  if (dot(n, v.rel) > 0.0 && sp == 3u) { n = -n; }
+  let grain = max(near, 0.25 * (1.0 - smoothstep(600.0, 1200.0, d))); var g = 0.5; var g2 = 0.5;                    // far crowns are a few pixels: no leaf noise
+  if (grain > 0.0) { g = noise3(v.at * 1.15 + v.uv.x * 40.0); g2 = noise3(v.at * 3.7); }
+  let clump = mix(0.5, g * 0.6 + g2 * 0.4, grain);
+  if (fine) {                                                                    // ragged, leafy outline
+    let view_ = abs(dot(n, v.rel)) / d; let k = noise3(v.at * 5.5);
+    if (sp == 3u) { if (fract(v.uv.y * 26.0) < 0.3 && d < 160.0) { discard; } } else if (k > 0.42 + view_ * 1.5) { discard; }
+  }
+  var rough = vec3f(0.0); if (near > 0.0) { rough = (vec3f(g, noise3(v.at * 1.15 + 9.0), g2) - 0.5) * 0.9 * near; }
+  n = normalize(n + rough + vec3f(0, 0, 0.35));
+  let c = mix(hex(lo[sp]), hex(hi[sp]), clamp(v.uv.x * 0.55 + clump * 0.65 - 0.1, 0.0, 1.0)) * mix(0.5, 1.12, v.uv.y) * mix(1.0, 0.62 + 0.76 * clump, near);
   return finish(c * (ambient(n) + scene.sunCol.rgb * sunlight(v.rel, n)), v.rel);
 }
+@fragment fn fsTree(v: V) -> @location(0) vec4f { return leaves(v, false); }
+@fragment fn fsTreeFine(v: V) -> @location(0) vec4f { return leaves(v, true); }
 
 struct Bg { @builtin(position) pos: vec4f, @location(0) p: vec3f }
 @vertex fn vsSea(@builtin(vertex_index) vi: u32) -> Bg {
   var q = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1));
   var o: Bg; o.p = vec3f(q[vi] * 150000.0, -scene.eyeZ); o.pos = view.vp * vec4f(o.p, 1.0); return o;
 }
-@fragment fn fsSea(v: Bg) -> @location(0) vec4f { return finish(water(v.p, v.p.xy + (view.camFloor.xy - 30000.0) + view.camFrac.xy), v.p); }
+@fragment fn fsSea(v: Bg) -> @location(0) vec4f { return finish(water(v.p, v.p.xy + (view.camFloor.xy - 30000.0) + view.camFrac.xy, SEA), v.p); }
 @vertex fn vsSky(@builtin(vertex_index) vi: u32) -> Bg {
   let c = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u)) * 2.0 - 1.0;
   var o: Bg; o.pos = vec4f(c, 0.0, 1.0); o.p = scene.inv0.xyz * c.x + scene.inv1.xyz * c.y + scene.inv2.xyz; return o;

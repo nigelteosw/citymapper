@@ -15,7 +15,7 @@ test('every tile decodes, matches the manifest, and has valid references', () =>
     const d = decodeTile(new Uint8Array(gunzipSync(fs.readFileSync(new URL(t.id + '.bin', dir))))), nb = d.buildings.length / 4, f = new Float32Array(d.clusters.buffer);
     [nb, ...d.prims.map((p, k) => p.length / [4, 6, 6, 2][k]!), d.clusters.length / 12].forEach((n, i) => { assert.equal(n, t.n[i]); total[i]! += n; });
     for (let i = 3; i < d.prims[0].length; i += 4) if (d.prims[0][i]! >= nb) assert.fail(`${t.id}: wall refers to missing building`);
-    for (let i = 5; i < d.prims[1].length; i += 6) if (d.prims[1][i]! >= nb) assert.fail(`${t.id}: roof refers to missing building`);
+    for (let i = 5; i < d.prims[1].length; i += 6) if (d.prims[1][i - 1]! >>> 16 === 0 && d.prims[1][i]! >= nb) assert.fail(`${t.id}: roof refers to missing building`);
     for (let i = 0; i < d.clusters.length; i += 12) {
       const count = d.clusters[i + 1]! & 0xffff, kind = d.clusters[i + 1]! >>> 16, w = [4, 6, 6, 2][kind]!;
       assert.ok(count > 0 && count <= 64 && (d.clusters[i]! + count) * w <= d.prims[kind as 0]!.length);

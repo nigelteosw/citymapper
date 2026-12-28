@@ -12,7 +12,7 @@ import shapely
 from scipy.sparse import coo_matrix
 from scipy.spatial import cKDTree
 from common import *
-from kerbs import Kerbs
+from kerbs import JOIN, Kerbs
 
 RC = {'motorway': ('express', 14), 'trunk': ('express', 11), 'motorway_link': ('express', 7), 'trunk_link': ('express', 7),
       'primary': ('major', 10.5), 'secondary': ('major', 9), 'primary_link': ('major', 6.5), 'secondary_link': ('major', 6), 'tertiary': ('minor', 8), 'tertiary_link': ('minor', 6),
@@ -24,6 +24,7 @@ GRADE = dict(service=.12, minor=.09, major=.07, express=.06, rail=.035)
 RISE = dict(rail=9.)                 # usual height of a viaduct; roads take 6.5
 SURFACE = .24                        # top of the ground's road layers, see layer() in src/shaders.ts
 STEP = 12.
+DOWN = 6.9                       # how deep a road lies for each layer it is below ground: clear height and roof
 isbridge = lambda t: t.get('bridge', 'no') != 'no'
 
 
@@ -80,7 +81,7 @@ class Network:
         s.tags, s.T, s.nodes = tags, T, nodes; spikes(L, tags, nodes); s.geo = L.geometry.values; s.xy = [shapely.get_coordinates(g) for g in s.geo]
         s.use = [i for i, t in enumerate(tags) if (k := kind(t)) and (k[0] != 'path' and not hidden(t) or tunnel(t)) and len(s.xy[i]) == len(nodes[i]) and s.geo[i].length > .5]
         s.under = {i for i in s.use if hidden(tags[i])}; s.cls = {i: kind(tags[i])[0] for i in s.use}; s.half = {i: kind(tags[i])[1] / 2 for i in s.use}
-        s.links = {}; s.long = {i: length(s.xy[i]) for i in s.use}; s.lifted(); s.K = Kerbs(s); s.crossings(); s.sample(); s.solve()
+        s.links = {}; s.long = {i: length(s.xy[i]) for i in s.use}; s.lifted(); s.K = Kerbs(s); s.crossings(); s.sample(); s.solve(); s.K.share()
 
     def lifted(s):
         t = s.tags; s.up = {i for i in s.use if isbridge(t[i]) or layer(t[i]) > 0 and s.cls[i] not in ('service', 'rail') and t[i].get('tunnel', 'no') == 'no'}; s.lay = {i: layer(t[i]) if 'layer' in t[i] else float(i in s.up) for i in s.use}
@@ -209,7 +210,7 @@ class Network:
         for i in s.use:
             if s.cls[i] == 'rail' or i in s.up: continue
             k = s.idx[i]
-            if i in s.under: aim[k] = np.maximum(aim[k], 6.2 * min(max(1, -s.lay[i]), 3)); inside[k] = True
+            if i in s.under: aim[k] = np.maximum(aim[k], DOWN * min(max(1, -s.lay[i]), 3)); inside[k] = True
             elif s.cls[i] in ('express', 'major') and s.K.sunk[i].any():
                 u, *_ = s.K.sides[i]; v = np.convolve(np.pad(s.K.sunk[i].astype(float), 4, mode='edge'), np.ones(9) / 9, 'valid') > .6; e = np.flatnonzero(np.diff(np.r_[0, v.astype(int), 0])).reshape(-1, 2)
                 for (_, x), (y, _) in zip(e[:-1], e[1:]):
@@ -233,7 +234,7 @@ class Network:
             if not leads and (long < 45 or near[group].mean() > .3): aim[group] = 0
         own = np.zeros(n, int)
         for i in s.use: own[s.idx[i]] = RANK[s.cls[i]] if i not in s.up else -1
-        cross = list(zip(*s.over_tunnels())); s.links = {}; most = aim + 6.2
+        cross = list(zip(*s.over_tunnels())); s.links = {}; most = aim + DOWN
         for turn in range(3):
             # the way down: outwards along the same line of road until it would drag a side road with it
             far = {int(k): float(aim[k]) for k in np.nonzero(aim)[0]}; pq = [(-v, k) for k, v in far.items()]; heapq.heapify(pq)
@@ -253,7 +254,7 @@ class Network:
                     if b in low and v + grade * d < cap[b] - 1e-9: cap[b] = v + grade * d; heapq.heappush(pq, (cap[b], b))
             D = np.minimum(D, cap); Z = s.G - D
             # roads side by side in one cutting lie level, and whatever that lowers climbs out at the same grade as the rest
-            a, b = s.beside(D > .02)[:2]; k = (D[a] > .02) | (D[b] > .02); a, b = a[k], b[k]; k = inside[a] | inside[b]; k[k] = ~s.linked(a[k], b[k], np.ones(int(k.sum()), bool), 90.)
+            a, b = s.beside(D > .02)[:2]; k = (D[a] > .02) | (D[b] > .02); a, b = a[k], b[k]; k = inside[a] | inside[b]; k[k] = ~s.linked(a[k], b[k], np.ones(int(k.sum()), bool), JOIN)
             side = a[~k], b[~k]                                        # but a tunnel that merely passes underneath is no neighbour
             for _ in range(6):
                 a, b = side; lo = np.minimum(Z[a], Z[b]); k = (np.abs(Z[a] - Z[b]) < 6.5) & np.array([x not in deck and y not in deck for x, y in zip(a.tolist(), b.tolist())], bool); before = Z.copy(); np.minimum.at(Z, a[k], lo[k]); np.minimum.at(Z, b[k], lo[k])
@@ -267,7 +268,7 @@ class Network:
             # a tunnel under a road that is itself on its way down has to lie deeper
             more = 0
             for t, o in cross:
-                if D[o] > .5 and Z[t] > Z[o] - 6: v = min(float(s.G[t] - Z[o] + 6.1), most[t]); more += v > aim[t] + .3; aim[t] = max(aim[t], v)
+                if D[o] > .5 and Z[t] > Z[o] - 6.6: v = min(float(s.G[t] - Z[o] + 6.7), most[t]); more += v > aim[t] + .3; aim[t] = max(aim[t], v)
             print('sunk, turn', turn, 'tunnel samples to deepen', more)
             if not more: break
         mask = D > .02

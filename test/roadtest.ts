@@ -31,6 +31,7 @@ function trip(ax: number, ay: number, bx: number, by: number): number[] {
 }
 const below = (d: number) => { const e = d >> 1, k = (net.first[e]! + net.first[e + 1]!) >> 1; return net.pz[k]! < terrain.at(net.px[k]!, net.py[k]!) - 3 && !(net.oneway[e] && d & 1); };
 const plans: { name: string; roads: number[] }[] = process.argv[2] === 'tunnels' ? [...TRIPS.map(([name, ...p]) => ({ name, roads: trip(...p) })), ...[...Array(net.roads * 2).keys()].filter(below).map((d) => { const o = [d]; for (let k = 0, l = net.length[d >> 1]!; k < 6 && l < 500; k++) { const q = [...net.outs.subarray(net.outAt[net.to[d]!]!, net.outAt[net.to[d]! + 1]!)].filter((q) => q !== (d ^ 1)); if (!q.length) break; d = q[Math.floor(random() * q.length)]!; o.push(d); l += net.length[d >> 1]!; } return { name: 'other', roads: o }; })] : [];
+const [part, parts] = (process.env.PART ?? '0/1').split('/').map(Number) as [number, number]; if (parts > 1) plans.splice(0, plans.length, ...plans.filter((_, k) => k % parts === part));   // PART=0/4 to 3/4 shares the plans between four runs
 let under = 0, low = 99, jolt = 0;
 for (let n = 0; n < (plans.length || drives); n++) {
   const plan = plans[n], long = !!plan && plan.name !== 'other', before = [...faults.values()].flat().length; if (plan && !plan.roads.length) { fault('no way there', new Car(0)); console.log(plan.name, 'NO WAY'); continue; }

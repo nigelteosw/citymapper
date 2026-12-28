@@ -6,13 +6,14 @@ import math
 from collections import defaultdict
 import numpy as np
 import shapely
+from kerbs import shoulders
 from network import RANK, SURFACE
 
 TOP = dict(express=33, major=33, minor=34, service=16, rail=36)      # bare surface, in the colour the same road has on the ground
 LINED, CONCRETE, PARAPET = 33, 37, 45
-CEILING, LINING, FLOOR, LAMP = 46, 47, 48, 49       # inside a tunnel: roof, walls, unpainted road, and the strips of light
+CEILING, LINING, FLOOR, LAMP, BASE = 46, 47, 48, 49, 50       # inside a tunnel: roof, walls, unpainted road, and the strips of light
 INSIDE = np.uint32(1 << 27)          # a painted road under a tunnel's roof, which the shader lights by lamps
-HEAD, ROOF = 5.2, 4.2                # height inside a tunnel, and how deep a road must lie before it can have a roof
+HEAD, ROOF = 6., 5.2                # height inside a tunnel, and how deep a road must lie before it can have a roof
 SECOND = np.uint32(1 << 26)          # set on the second triangle of a painted quad, so the shader can tell its corners apart
 PLAIN, TRACK, FINE, LEVEL = 3, 4, 4., 1.8
 
@@ -145,7 +146,7 @@ def build(N, gaps, style, info, water, only=None):
     for k, (num, e) in enumerate(tips): spans[num].setdefault('front', []).extend([] if k in carried else [e])       # a roof that begins where one mapped way takes over from another
     for num, s in enumerate(spans):
         r = slice(size[num], size[num + 1]); i, u, hw = s['i'], s['u'], s['half']; c = N.cls[i]; rail = c == 'rail'
-        if s['dug']: trench(s, r, ground, top, roofed[r], way[size[num]], TOP[c], face, rails, faces, info); s.update(depth=np.zeros(len(u)), w=2 * float(np.median(hw))); continue
+        if s['dug']: trench(N, s, r, ground, top, roofed[r], way[size[num]], TOP[c], face, rails, faces, info); s.update(depth=np.zeros(len(u)), w=2 * float(np.median(hw))); continue
         L, R = [np.c_[ground[k][0][r], ground[k][1][r]] for k in 'lr']; il, ic, ir = [ground[k][2][r] for k in 'lcr']; z, tg, wat = s['z'], tz[r], pool[r]; h = z - tg - SURFACE
         joint = np.zeros(len(u), bool)
         for a, k in s['g']: joint |= np.abs(u - a) < k + .5
@@ -200,7 +201,10 @@ def build(N, gaps, style, info, water, only=None):
             c = np.r_[False, clear[x:y], False].astype(int); m = y - x; _, up_, A, B, na, nb, curb = q
             for f, g in zip(np.nonzero(np.diff(c) > 0)[0] / m, np.nonzero(np.diff(c) < 0)[0] / m):
                 if up_:                                                  # a cutting's wall, up to the tunnel's roof or to the ground, where a parapet stands behind its edge
-                    mat, za, zb_ = up_; a0, b0 = [A + (B - A) * v for v in (f, g)]; h0, h1 = za + (zb_ - za) * f, za + (zb_ - za) * g; v = (a0, b0, (*b0[:2], h1), (*a0[:2], h0)); face(mat, *v)
+                    mat, za, zb_ = up_; a0, b0 = [A + (B - A) * v for v in (f, g)]; h0, h1 = za + (zb_ - za) * f, za + (zb_ - za) * g; at_h = lambda h: ((*a0[:2], min(a0[2] + h, h0)), (*b0[:2], min(b0[2] + h, h1)))
+                    for m_, x0, x1 in ((BASE, 0, .95), (LINING, .95, 4.4), (CEILING, 4.4, 99)) if mat == LINING else ((mat, 0, 999),):     # a barrier, pale panels, and above them everything is dark
+                        (p0, p1), (p2, p3) = at_h(x0), at_h(x1)
+                        if max(p2[2] - p0[2], p3[2] - p1[2]) > .02: face(m_, p0, p1, p3, p2)
                     if mat == LINING or max(h0 - a0[2], h1 - b0[2]) < .8: continue
                     A_, B_ = np.array([*A[:2], za]), np.array([*B[:2], zb_]); ends_at = [(A_ + (B_ - A_) * v, -(na + (nb - na) * v)) for v in (f, g)]
                 else: ends_at = [(A + (B - A) * v, na + (nb - na) * v) for v in (f, g)]
@@ -227,7 +231,7 @@ def build(N, gaps, style, info, water, only=None):
     return faces, piers, prints, holes
 
 
-def trench(s, r, ground, top, roofed, own, plain, face, rails, faces, info):
+def trench(N, s, r, ground, top, roofed, own, plain, face, rails, faces, info):
     """A road below ground: its surface, walls to either side, and a lit roof once it is deep enough for one."""
     u, hw, z, nr, q = s['u'], s['half'], s['z'], s['n'], s['q']; L, R = [np.c_[ground[k][0][r], ground[k][1][r]] for k in 'lr']; tl, tc, tr = [top[k][r] for k in 'lcr']; joint = np.zeros(len(u), bool)
     for a, k in s['g']: joint |= np.abs(u - a) < k + .5
@@ -238,16 +242,19 @@ def trench(s, r, ground, top, roofed, own, plain, face, rails, faces, info):
     keep.append(len(u) - 1); up = lambda e, h: (e[0], e[1], h)
     for a, b in zip(keep[:-1], keep[1:]):
         shut = roofed[a] and roofed[b]
-        if joint[a] and joint[b] or s['st'] == PLAIN: mat, w = FLOOR if shut else plain, 0
-        else: mat, w = LINED, info(u[a] % 12, s['lanes'], (hw[a] + hw[b]) / 2, s['st']) | (INSIDE if shut else np.uint32(0))
-        face(mat, R[a], R[b], L[b], L[a], w)
+        if joint[a] and joint[b] or s['st'] == PLAIN: face(FLOOR if shut else plain, R[a], R[b], L[b], L[a], 0)
+        else:
+            f = [shoulders(2 * hw[k], N, s['i']) if shut else (0, 0) for k in (a, b)]; l0, l1, r0, r1 = [E[k] + (F[k] - E[k]) * g[m] / (2 * hw[k]) for E, F, m in ((L, R, 0), (R, L, 1)) for k, g in zip((a, b), f)]
+            face(LINED, r0, r1, l1, l0, info(u[a] % 12, s['lanes'], (hw[a] + hw[b] - sum(map(sum, f)) / 2) / 2, s['st']) | (INSIDE if shut else np.uint32(0)))
+            if max(f[0][0], f[1][0]) > .05: face(FLOOR, l0, l1, L[b], L[a], 0); face(FLOOR, R[a], R[b], r1, r0, 0)
         for e, sg, t in ((L, 1, tl), (R, -1, tr)):
             if shut: rails.append((own, (LINING, lid[a], lid[b]), e[a], e[b], nr[a] * sg, nr[b] * sg, 0))
             else: rails.append((own, (CONCRETE, max(t[a], e[a][2]), max(t[b], e[b][2])), e[a], e[b], nr[a] * sg, nr[b] * sg, .9))
         if shut:
             face(CEILING, up(L[a], lid[a]), up(L[b], lid[b]), up(R[b], lid[b]), up(R[a], lid[a]))
-            for f in ((-.5, .5) if hw[a] > 4 else (0,)):
-                e = [q[k] + nr[k] * hw[k] * f + nr[k] * v for k in (a, b) for v in (.16, -.16)]; face(LAMP, up(e[0], lid[a] - .06), up(e[2], lid[b] - .06), up(e[3], lid[b] - .06), up(e[1], lid[a] - .06))
+            for f in ((-.55, 0, .55) if hw[a] > 9 else (-.5, .5) if hw[a] > 4.5 else (0,)):     # rows of short lamps
+                for c in np.arange(math.ceil(u[a] / 5) * 5., u[b], 5.):
+                    e = [((q[a] + nr[a] * (hw[a] * f + v)) * (1 - g) + (q[b] + nr[b] * (hw[b] * f + v)) * g, lid[a] + (lid[b] - lid[a]) * g - .08) for g in ((c - u[a]) / (u[b] - u[a]), min((c + 2.6 - u[a]) / (u[b] - u[a]), 1)) for v in (.17, -.17)]; face(LAMP, *(up(*e[k]) for k in (0, 2, 3, 1)))
     n = len(u); fronts = [a if roofed[a] else a + 1 for a in range(n - 1) if roofed[a] != roofed[a + 1]] + [n - 1 if e else 0 for e in s.get('front', ())]
     for k in fronts:                                                     # the front over each entrance
             out = nr[k] * .28; l, m = L[k][:2] + out, R[k][:2] - out; face(CONCRETE, up(l, lid[k]), up(m, lid[k]), up(m, tr[k] + .9), up(l, tl[k] + .9))

@@ -316,7 +316,7 @@ def bake(ij):
         s.tris(ROOF, np.concatenate(RT), np.zeros(len(RB), int), np.array(RB), np.array(RL))
     k = np.nonzero((DT[:, 0] == i) & (DT[:, 1] == j))[0]
     if len(k):
-        lod = np.array([{16: 5, 32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6, 46: 4, 47: 3, 48: 4, 49: 1}[m] for m in DM[k]], float); lod[DI[k] >> 27 & 1 > 0] = 4
+        lod = np.array([{16: 5, 32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6, 46: 4, 47: 3, 48: 4, 49: 1, 50: 1.5}[m] for m in DM[k]], float); lod[DI[k] >> 27 & 1 > 0] = 4
         s.tris(ROOF, G['D'][k], DM[k], DI[k], lod)
     pk = np.floor((PI[:, :2] - [X0, Y0]) / TILE).astype(int); k = PI[(pk[:, 0] == i) & (pk[:, 1] == j)]
     if len(k):

@@ -7,7 +7,7 @@
 import type { Vec3 } from './math.ts';
 
 /** Materials of roof triangles, as numbered in pipeline/decks.py and street.py: road, track, footbridge and stair tops, and tunnel floors; and concrete, parapets and tunnel walls. */
-const TOPS = new Set([16, 32, 33, 34, 35, 36, 43, 48]), SIDES = new Set([37, 45, 47]), CEILING = 46;
+const TOPS = new Set([16, 32, 33, 34, 35, 36, 43, 48]), SIDES = new Set([37, 45, 47, 50]), CEILING = 46;
 /** Height of the ground's road surface over the bare terrain; see layer() in src/shaders.ts and SURFACE in pipeline/network.py. */
 export const ROAD = .24;
 /** Tiles are indexed in squares this wide, from `EDGE` metres outside them, as a triangle may reach a little beyond its own tile. */

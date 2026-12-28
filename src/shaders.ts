@@ -515,7 +515,11 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
     c = s.col; glow = s.glow;
   }
   if (v.mat >= 46u || (v.mat >= 32u && v.mat <= 36u && (v.id & 0x8000000u) != 0u)) {      // inside a tunnel no daylight counts, only its own lamps
-    return finish(c * select(vec3f(0.42, 0.39, 0.33) * (0.75 + 0.25 * abs(n.z)), vec3f(1.6), v.mat == 49u), v.rel);
+    if (v.mat == 47u) {                      // pale panels, a joint every 1.5 m, washed by the lamps above
+      let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let w = dot(v.uv, e2) / 1.5; let f = max(fwidth(w), 0.004); c = hex(0xeeebe2u) * (1.0 - 0.22 * (1.0 - smoothstep(0.0, f + 0.012, abs(fract(w + 0.5) - 0.5))) * (1.0 - smoothstep(0.1, 0.5, f)));
+    }
+    if (v.mat == 46u) { c = hex(0x2c2c2eu); }
+    return finish(c * select(vec3f(0.62, 0.60, 0.55), vec3f(2.6), v.mat == 49u), v.rel);
   }
   let lit = c * (ambient(n) + scene.sunCol.rgb * sunlight(v.rel, n));
   return finish(lit + glow, v.rel);
@@ -526,8 +530,8 @@ fn noise(p: vec2f) -> f32 {
   return mix(mix(hash(i), hash(i + vec2f(1, 0)), u.x), mix(hash(i + vec2f(0, 1)), hash(i + vec2f(1, 1)), u.x), u.y);
 }
 fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
-  var t = array<u32, 50>(0u, 0xcfcabdu, 0xb9bdaeu, 0x869e60u, 0x7a985au, 0x44633au, 0xe3d6b2u, 0x93b56cu, 0x8fa07au, 0xc3c1bbu, 0x7fae84u, 0x5f93a8u, 0x7cc7d8u, 0x77797bu, 0x8c8e8eu, 0xd9d4c8u, 0x8f9091u, 0x74767au, 0x65686cu, 0x5a5d62u, 0x8f8a84u,
-    0x80985bu, 0u, 0x4f8a80u, 0x8b8a66u, 0x65686cu, 0x65686cu, 0x74767au, 0x65686cu, 0x5a5d62u, 0u, 0u, 0x5a5d62u, 0x65686cu, 0x74767au, 0xd3cfc5u, 0x9a958eu, 0xb5b2aau, 0xc9d0cdu, 0x5e6468u, 0xd6d3cbu, 0x7fa3b8u, 0x7d8a86u, 0xb3aea4u, 0x5a7f96u, 0xd6d3ccu, 0x9c9a94u, 0xc9c6bcu, 0x5d6064u, 0xfff1d2u);
+  var t = array<u32, 51>(0u, 0xcfcabdu, 0xb9bdaeu, 0x869e60u, 0x7a985au, 0x44633au, 0xe3d6b2u, 0x93b56cu, 0x8fa07au, 0xc3c1bbu, 0x7fae84u, 0x5f93a8u, 0x7cc7d8u, 0x77797bu, 0x8c8e8eu, 0xd9d4c8u, 0x8f9091u, 0x74767au, 0x65686cu, 0x5a5d62u, 0x8f8a84u,
+    0x80985bu, 0u, 0x4f8a80u, 0x8b8a66u, 0x65686cu, 0x65686cu, 0x74767au, 0x65686cu, 0x5a5d62u, 0u, 0u, 0x5a5d62u, 0x65686cu, 0x74767au, 0xd3cfc5u, 0x9a958eu, 0xb5b2aau, 0xc9d0cdu, 0x5e6468u, 0xd6d3cbu, 0x7fa3b8u, 0x7d8a86u, 0xb3aea4u, 0x5a7f96u, 0xd6d3ccu, 0x9c9a94u, 0xc9c6bcu, 0x5d6064u, 0xfff6e4u, 0x9b9b97u);
   var s: Surf; s.col = hex(t[min(m, 49u)]); s.gloss = 0.0;
   let far = clamp(length(rel) / 6000.0, 0.0, 1.0);
   if (m == 24u) { s.col = mix(hex(0x9a8f70u), hex(0x66794au), smoothstep(0.35, 0.65, mix(noise(p * 0.045), 0.5, far * 0.6))); s.gloss = 0.35; }

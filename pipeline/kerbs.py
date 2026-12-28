@@ -8,6 +8,8 @@ import shapely
 from common import *
 
 STEP, SPARE = 2.5, 7.5           # metres between rays, and how far past the guessed edge a kerb may lie: corners, lay-bys, bus bays
+SLOW, FAST = 2.5, .9              # shoulders of an expressway tunnel, by the slow and by the fast lane
+OPEN, JOIN = .45, 170.           # roads that join within so many metres, and are no farther apart in height, have no wall between them
 UP, DOWN = ('1st level elevated', '2nd level elevated'), ('1st level depressed', '2nd level depressed')
 
 
@@ -19,6 +21,16 @@ def fetch():
         lv = np.where(lv.isin(UP), 1, np.where(lv.isin(DOWN), -1, 0)); p, k = shapely.get_parts(shapely.simplify(shapely.force_2d(g.geometry.values), .04), return_index=True); c, i = shapely.get_coordinates(p, return_index=True)
         j = np.nonzero(i[1:] == i[:-1])[0]; np.savez(f, a=c[j], b=c[j + 1], level=lv[k][i[j]])
     z = np.load(f); return z['a'], z['b'], z['level']
+
+
+def lanes(t, half):
+    try: return max(int(float(t['lanes'])), 1)
+    except (KeyError, ValueError): return {'motorway': 3, 'motorway_link': 1, 'trunk_link': 1}.get(t.get('highway'), max(1, round(half / 1.75)))
+
+
+def shoulders(total, N, i):
+    """Left and right shoulder of tunnel i where it is `total` wide in all: whatever its lanes leave over."""
+    k = N.cls[i] == 'express' or N.tags[i].get('highway', '').startswith(('motorway', 'trunk')); spare = np.clip(total - lanes(N.tags[i], N.half[i]) * 3.6, 0, (SLOW + FAST) if k else 0); return spare * SLOW / (SLOW + FAST), spare * FAST / (SLOW + FAST)
 
 
 def taper(u, e, slope=.2):
@@ -43,25 +55,54 @@ class Kerbs:
         (l0, l1, _), (r0, r1, _) = near; w = 2 * W; L, R = l1.copy(), r1.copy(); ok = np.isfinite(l0) & (np.abs(l0 + r1 - w) < 2.5); L[ok] = l0[ok]; ok = np.isfinite(r0) & ~ok & (np.abs(r0 + l1 - w) < 2.5); R[ok] = r0[ok]
         s.found = np.isfinite(L), np.isfinite(R); s.P, s.H = P, H; s.sunk = {i: (near[0][2][x:y] == -1) & (near[1][2][x:y] == -1) for i, x, y in zip(s.ids, end[:-1], end[1:])}
         for i, x, y, u in zip(s.ids, end[:-1], end[1:], U): s.sides[i] = u, s.fill(L[x:y], u, N.half[i]), s.fill(R[x:y], u, N.half[i])
-        s.share(P, V)
+        s.V = V; s.widen()
 
-    def share(s, P, V):
-        """Below ground a kerb is often missing, and the road beside is taken in as well. Two that run side by side divide the space between their centre lines."""
-        N = s.N; ids = [i for i in s.ids if i not in N.up]; geo = N.geo[ids]; tree = shapely.STRtree(geo); below = np.array([i in N.under or bool(s.sunk[i].any()) for i in ids]); half = np.array([N.half[i] for i in ids]); at = {i: k for k, i in enumerate(ids)}
-        own, k0, far = [], [], []; e = 0
+    def bore(s, i):
+        """What the carriageway of a tunnel needs to the left and right of its centre line by LTA's Civil Design Criteria: lanes of 3.7 m, a shoulder of 2.5 m
+        by the slow lane and .9 m by the fast one on expressways, and little more than the lanes on other roads."""
+        N = s.N; t = N.tags[i]; h = t.get('highway', ''); n = lanes(t, N.half[i])
+        if N.cls[i] != 'express' and not h.startswith(('motorway', 'trunk')): return n * 1.75 + .6, n * 1.75 + .6
+        return n * 1.85 + SLOW, n * 1.85 + FAST
+
+    def widen(s):
+        """Tunnels as wide as their lanes and shoulders need. Kerbs surveyed underground are few, and often belong to the next road."""
+        for i in s.N.under:
+            if i in s.sides: u, l, r = s.sides[i]; a, b = s.bore(i); s.sides[i] = u, np.clip(l, a, a + 1.), np.clip(r, b, b + 1.)
+        s.calm.clear()
+
+    def share(s):
+        """Roads side by side below ground: where one runs into the other on the same level they are one open hall; everywhere else a wall stands between them,
+        the larger road keeps its width, and what a road loses on one side it gains on the other."""
+        N = s.N; ids = [i for i in s.ids if i not in N.up]; geo = N.geo[ids]; tree = shapely.STRtree(geo); below = np.array([i in N.under or bool((N.deep[i] > .3).any()) for i in ids]); at = {i: k for k, i in enumerate(ids)}
+        own, k0, far, Z, U = [], [], [], [], []; e = 0
         for i in s.ids:
-            n = len(s.sides[i][0])
-            if i in at: own.append(np.full(n, at[i])); k0.append(np.arange(e, e + n)); far.append(np.c_[s.sides[i][1], s.sides[i][2]])
+            u = s.sides[i][0]; n = len(u)
+            if i in at: own.append(np.full(n, at[i])); k0.append(np.arange(e, e + n)); far.append(np.c_[s.sides[i][1], s.sides[i][2]]); Z.append(np.interp(u, N.ways[i][0], N.ways[i][2])); U.append(u)
             e += n
-        own, k0, far = map(np.concatenate, (own, k0, far))
+        own, k0, far, Z, U = map(np.concatenate, (own, k0, far, Z, U)); room = np.full(far.shape, 99.); half = np.array([np.median(np.add(*s.sides[i][1:])) / 2 for i in ids]); N.links = {}
+        sample = lambda w, u: np.array([N.idx[ids[k]][np.abs(N.d[ids[k]] - v).argmin()] for k, v in zip(w, u)], int)
         for side, sg in ((0, 1), (1, -1)):
-            p, v = P[k0], V[k0] * sg; a, b = tree.query(shapely.linestrings(np.stack([p + v * .5, p + v * (far[:, side] + 9)[:, None]], 1)), predicate='intersects'); k = (own[a] != b) & (below[own[a]] | below[b]); a, b = a[k], b[k]
-            x = shapely.intersection(shapely.linestrings(np.stack([p[a] + v[a] * .5, p[a] + v[a] * (far[a, side] + 9)[:, None]], 1)), geo[b]); gap = shapely.distance(shapely.points(p[a]), x); u = shapely.line_locate_point(geo[b], shapely.get_point(shapely.shortest_line(shapely.points(p[a]), x), -1))
-            q0, q1 = [shapely.get_coordinates(shapely.line_interpolate_point(geo[b], np.clip(u + o, 0, None))) for o in (-1, 1)]; t = q1 - q0; t /= np.maximum(np.hypot(*t.T), 1e-6)[:, None]; k = (gap > 4) & (np.abs((t * v[a]).sum(1)) < .4)
-            np.minimum.at(far, (a[k], np.full(int(k.sum()), side)), np.maximum(gap[k] * half[own[a[k]]] / (half[own[a[k]]] + half[b[k]]), 1.9))
-        e = 0
+            p, v = s.P[k0], s.V[k0] * sg; ray = shapely.linestrings(np.stack([p + v * .5, p + v * (far[:, side] + 13)[:, None]], 1)); a, b = tree.query(ray, predicate='intersects'); k = (own[a] != b) & (below[own[a]] | below[b]); a, b = a[k], b[k]
+            x = shapely.intersection(ray[a], geo[b]); near = shapely.get_point(shapely.shortest_line(shapely.points(p[a]), x), -1); gap = shapely.distance(shapely.points(p[a]), x); u = shapely.line_locate_point(geo[b], near)
+            q0, q1 = [shapely.get_coordinates(shapely.line_interpolate_point(geo[b], np.clip(u + o, 0, None))) for o in (-1, 1)]; t = q1 - q0; t /= np.maximum(np.hypot(*t.T), 1e-6)[:, None]; k = (gap > 1) & (np.abs((t * v[a]).sum(1)) < .4); a, b, u, gap, t = a[k], b[k], u[k], gap[k], t[k]
+            zb = np.array([np.interp(c, N.ways[ids[j]][0], N.ways[ids[j]][2]) for j, c in zip(b, u)]); dz = np.abs(zb - Z[a]); k = dz < 6.8; k[k] &= ~((dz[k] < OPEN) & N.linked(sample(own[a[k]], U[a[k]]), sample(b[k], u[k]), np.ones(int(k.sum()), bool), JOIN)); a, b, u, gap, t = a[k], b[k], u[k], gap[k], t[k]
+            face = np.where((t[:, 0] * -v[a, 1] + t[:, 1] * v[a, 0]) * sg > 0, 1 - side, side)                        # which side of the other road looks this way
+            its = np.array([np.interp(c, *[s.sides[ids[j]][m] for m in (0, 1 + f)]) for j, c, f in zip(b, u, face)]); mine = far[a, side]; ha, hb = half[own[a]], half[b]
+            big, small = np.maximum(gap * .5, np.minimum(mine, gap - 2.2)), gap - np.maximum(gap * .5, np.minimum(its, gap - 2.2)); lim = np.where(ha > hb + .6, big, np.where(hb > ha + .6, small, np.maximum(gap * mine / (mine + its), gap - its)))
+            np.minimum.at(room, (a, np.full(len(a), side)), np.maximum(lim - .15, 1.8))
+        got = np.minimum(far, room); lost = far - got; give = np.where(below[own], 1., 0.)[:, None] * lost[:, ::-1]; got = np.minimum(got + give, room); e = 0
         for i in s.ids:
-            if i in at: n = len(s.sides[i][0]); s.sides[i] = s.sides[i][0], far[e:e + n, 0].copy(), far[e:e + n, 1].copy(); e += n
+            if i in at: u = s.sides[i][0]; n = len(u); g = got[e:e + n]; f = (lambda x: taper(u, x, .1)) if below[at[i]] else np.copy; s.sides[i] = u, f(g[:, 0]), f(g[:, 1]); e += n
+        s.calm.clear()
+
+    def painted(s, i, v):
+        """As lane(), without the shoulders of a tunnel: where its lanes are."""
+        off, half = s.lane(i, v)
+        if i not in s.N.under: return off, half
+        a, b = shoulders(2 * half, s.N, i); return off + (b - a) / 2, half - (a + b) / 2
+
+    def carriageway(s, i):
+        u = s.steady(i, 1.5)[0]; off, half = s.painted(i, u); return u, half + off, half - off
 
     @staticmethod
     def hits(tree, a, b, level, P, V, H, W):
@@ -100,7 +141,7 @@ class Kerbs:
 
     def steady(s, i, reach):
         if i not in s.calm:
-            u, l, r = s.sides[i]; k = 9; s.calm[i] = u, *[taper(u, np.median(np.lib.stride_tricks.sliding_window_view(np.pad(np.minimum(e, np.median(e) + reach), k // 2, mode='edge'), k), 1)) for e in (l, r)]
+            u, l, r = s.sides[i]; k = 9; reach = 9 if i in s.N.under else reach; s.calm[i] = u, *[taper(u, np.median(np.lib.stride_tricks.sliding_window_view(np.pad(np.minimum(e, np.median(e) + reach), k // 2, mode='edge'), k), 1)) for e in (l, r)]
         return s.calm[i]
 
 

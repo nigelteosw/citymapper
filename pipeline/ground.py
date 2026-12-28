@@ -259,4 +259,4 @@ pickle.dump(dict(polys={k: np.array(v, dtype=object) for k, v in polys.items()},
 pickle.dump(prints, open(f'{WORK}/raised.pkl', 'wb'))          # (centre line with heights, half width, class) for street.py
 # Solved centre lines for anything that follows the network: OSM line index -> class, half width, tags, node ids, distance along, x y, and surface height z.
 # z is absolute and is the road's own surface, on the ground as well as on bridges. Ways that share a node share its z.
-pickle.dump({i: dict(cls=NET.cls[i], half=NET.half[i], tags=lt[i], nodes=nodes_[i], raised=NET.raised(i), sunk=NET.sunk(i), roof=i in NET.under, lane=NET.K.steady(i, 1.5) if i in NET.K.sides else None, d=d, xy=xy, z=z) for i, (d, xy, z, _) in NET.ways.items()}, open(f'{WORK}/network.pkl', 'wb'))
+pickle.dump({i: dict(cls=NET.cls[i], half=NET.half[i], tags=lt[i], nodes=nodes_[i], raised=NET.raised(i), sunk=NET.sunk(i), roof=i in NET.under, lane=NET.K.carriageway(i) if i in NET.K.sides else None, d=d, xy=xy, z=z) for i, (d, xy, z, _) in NET.ways.items()}, open(f'{WORK}/network.pkl', 'wb'))

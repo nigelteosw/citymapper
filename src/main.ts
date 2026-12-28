@@ -68,7 +68,7 @@ async function start() {
   function frame(now: number) { try { step(now); } catch (e) { running = false; throw e; } }   // one bad frame must not stop later ones
   function step(now: number) {
     if (r.inflight > 1) { requestAnimationFrame(frame); return; }   // the GPU is behind: queueing more would only add lag
-    const gap = now - last, dt = Math.min(.1, gap / 1000); last = now;
+    const gap = now - last, dt = Math.max(0, Math.min(.1, gap / 1000)); last = now;
     const walking = walker.tick(dt), moving = cam.update(dt) || walking;
     if (moving || dirty) {
       dirty = false; frames++;
@@ -76,7 +76,8 @@ async function start() {
       r.render(cam); dirty = r.pending; labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
       if (now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
-    } else if (++idle === 8 && r.scale < 1) { r.scale = 1; dirty = true; }
+    } else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
+    else if (++idle === 8 && r.scale < 1) { r.scale = 1; dirty = true; }
     if (moving || dirty || idle < 10) requestAnimationFrame(frame);
     else { running = false; fps = 0; showStats(); save(); }
   }

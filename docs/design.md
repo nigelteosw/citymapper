@@ -49,6 +49,8 @@ The source used is stored with every building and shown in the UI. Terrain is a 
 
 **How tunnels are laid out.** OpenStreetMap draws a tunnel as straight pieces, starts an exit in the middle of the road it leaves, and often puts the two directions closer together than their lanes are wide. So before anything is built, `pipeline/bores.py` turns every tunnel into one smooth curve that passes within a metre or so of the mapped points, moves tunnels side by side apart until their walls fit, and gives every exit and entry a lane of its own on its side of the road, 180 m long where the map shows none. A slip road stays level with the main road, in one open hall, until there is room for a wall between them. Lanes are 3.7 m wide, with 2.7 m to the wall by the slow lane and 1.6 m by the fast one, after LTA's Civil Design Criteria and photographs. Extra lanes come and go on the left over 70 m. The roof is 6 m over the road. `python network.py` solves it all without building the map.
 
+Lanes come and go one at a time, at least 80 m apart, and an exit's lane starts 180 m before it wherever the tunnel is long enough. Where two tunnels of the same `layer` cross, the lower one goes lower still, as far as its slope allows, and its roof stays under the other's floor.
+
 **Exit signs** (`pipeline/signs.py`, `src/signs.ts`) hang 400 m and 150 m before each tunnel exit and at the exit itself, with OpenStreetMap's exit numbers and destinations. Where they stand and what they look like is typical, not surveyed. They come with the street lamps, and their data is part of the manifest.
 
 **Water** has three kinds: open water, inland ponds and quarry lakes, and tidal creeks that dry out, which are drawn as mud and mangrove. Without the last, Pulau Ubin looks flooded.

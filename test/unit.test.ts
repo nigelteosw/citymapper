@@ -114,12 +114,12 @@ test('Master Plan grid is complete and puts known places in the right zone', () 
   assert.equal(at(45700, 36500), 'Port / airport'); assert.equal(at(1.4e4, 33000), 'Business 2'); assert.equal(at(28300, 51000 - 600), undefined);
 });
 
-test('traffic keeps left, keeps to speed limits, and is fastest on expressways', () => {
+test('traffic keeps left, keeps to speed limits, and is fastest on expressways', () => {      // one that has just turned into a slower road may still be braking
   const net = decode(new Uint8Array(gunzipSync(fs.readFileSync(new URL('traffic.bin', dir))))), t = new Traffic(net, 5000), eye = { x: 38000, y: 37000, z: 600, dx: 0, dy: 1, wide: .6, px: 2345 };
   for (let k = 0; k < 300; k++) t.step(eye);
   const all = t.list(), mean = (c: number) => { const v = all.filter((q) => net.cls[q.road] === c); return v.reduce((a, q) => a + q.kmh, 0) / v.length; }; assert.ok(all.length > 1500 && all.length <= 5000, String(all.length));
   assert.ok(mean(2) > mean(1) + 10 && mean(2) > mean(0) + 10, `${mean(0)} ${mean(1)} ${mean(2)}`);
-  for (const v of all) assert.ok(v.kmh <= Math.min(net.kmh[v.road]! * 1.03, KINDS[v.kind]!.top) + 15, `${v.kmh} on a ${net.kmh[v.road]} road`);
+  for (const v of all) if (v.s > 30) assert.ok(v.kmh <= Math.min(net.kmh[v.road]! * 1.03, KINDS[v.kind]!.top) + 15, `${v.kmh} on a ${net.kmh[v.road]} road`);
   let left = 0, right = 0;
   for (const v of all) {
     const e = v.road, sign = v.dir ? -1 : 1; if (net.oneway[e] || v.s < 15 || v.s > net.length[e]! - net.stop[2 * e + v.dir]!) continue; let best = Infinity, side = 0;

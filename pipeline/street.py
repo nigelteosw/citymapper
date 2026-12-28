@@ -206,7 +206,12 @@ for i in [*use, *fixed]:
         _, _, _, half, level, _ = landmarks.BRIDGES[name]; half /= 2
         if level: far = np.hypot(*(q[:, None] - tips[name][None]).transpose(2, 0, 1)); k = np.clip(far.min(1) / 50, 0, 1); k = k * k * (3 - 2 * k); zz = T(*tips[name][far.argmin(1)].T) * (1 - k) + level * k + .1
     covered = t.get('covered') == 'yes'
-    if steps(i) and zz.min() - T(*q[zz.argmin()]) < 1.5 and geo[i].intersection(shapely.union_all(KERB.geometries[KERB.query(geo[i], predicate='intersects')])).length > .35 * geo[i].length: astray += 1; continue      # mapped out into the road, where nobody could climb it
+    if steps(i) and zz.min() - T(*q[zz.argmin()]) < 1.5:                # some are mapped as far as the middle of the road: they end at its kerb
+        g = shapely.LineString(q); r = shapely.union_all(KERB.geometries[KERB.query(g, predicate='intersects')]); foot = 0 if zz[0] < zz[-1] else -1
+        if r.intersects(shapely.Point(q[foot])):
+            left = max((p for p in shapely.get_parts(g.difference(r.buffer(.3))) if p.length > .5), key=lambda p: p.length, default=None); astray += 1
+            if left is None or left.length < 2.5 or left.length < .35 * g.length: continue
+            q = shapely.get_coordinates(left); zz = np.interp(np.r_[0, np.cumsum(np.hypot(*np.diff(q, axis=0).T))] / left.length, [0, 1], [zz[0], zz[-1]]); u = np.r_[0, np.cumsum(np.hypot(*np.diff(q, axis=0).T))]; rise = zz - T(q[:, 0], q[:, 1]); base = T(q[:, 0], q[:, 1])
     if steps(i) and abs(zz[-1] - zz[0]) > .4:
         k = max(2, int(abs(zz[-1] - zz[0]) / .2)); v = np.linspace(u[0], u[-1], k + 1); h = np.linspace(zz[0], zz[-1], k + 1)
         x = np.c_[np.interp(v, u, q[:, 0]), np.interp(v, u, q[:, 1])]; l, r, _ = sides(x, half)

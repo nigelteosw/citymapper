@@ -190,48 +190,89 @@ class Network:
         s.Z = Z; s.free = free; s.need = need
         s.ways = {i: (s.d[i], s.P[s.idx[i]], Z[s.idx[i]], Z[s.idx[i]] - G[s.idx[i]]) for i in s.use}; s.deep = {i: s.drop[s.idx[i]] for i in s.use}
 
-    def sink(s, grade=.08, most=130.):
+    def sink(s, grade=.08):
         """Lower the ground itself under tunnels and roads in cuttings, and along the ways that lead down to them. The rest of the solver then
         measures from there, so a road that crosses a cutting stays level instead of climbing over it."""
-        n = len(s.P); aim = np.zeros(n); inside = np.zeros(n, bool); dirs = defaultdict(list)
-        below = shapely.STRtree(s.geo[sorted(s.under)]); names = sorted(s.under)
-        def over(i): return any(not set(s.nodes[i]) & set(s.nodes[names[k]]) for k in below.query(s.geo[i].buffer(1), predicate='intersects'))      # the road on top of a tunnel sees the kerbs of the tunnel
+        n = len(s.P); aim = np.zeros(n); inside = np.zeros(n, bool); dirs = defaultdict(list); deck = {int(q) for i in s.up for q in s.idx[i]}
         for i in s.use:
             if s.cls[i] == 'rail' or i in s.up: continue
             k = s.idx[i]
             if i in s.under: aim[k] = np.maximum(aim[k], 6.2 * min(max(1, -s.lay[i]), 3)); inside[k] = True
-            elif s.cls[i] in ('express', 'major') and s.K.sunk[i].any() and not over(i):
-                u, *_ = s.K.sides[i]; v = np.convolve(np.pad(s.K.sunk[i].astype(float), 4, mode='edge'), np.ones(9) / 9, 'valid') > .6; aim[k] = np.maximum(aim[k], np.where(np.interp(s.d[i], u, v) > .5, 5.9, 0))
+            elif s.cls[i] in ('express', 'major') and s.K.sunk[i].any():
+                u, *_ = s.K.sides[i]; v = np.convolve(np.pad(s.K.sunk[i].astype(float), 4, mode='edge'), np.ones(9) / 9, 'valid') > .6; e = np.flatnonzero(np.diff(np.r_[0, v.astype(int), 0])).reshape(-1, 2)
+                for (_, x), (y, _) in zip(e[:-1], e[1:]):
+                    if u[y] - u[x - 1] < 45: v[x:y] = True             # kerbs missing for a moment
+                aim[k] = np.maximum(aim[k], np.where(np.interp(s.d[i], u, v) > .5, 5.9, 0))
             w = np.gradient(s.P[k], axis=0); w /= np.maximum(np.hypot(*w.T), 1e-6)[:, None]
             for a, v in zip(k.tolist(), w): dirs[a].append(v)
         def straight(k):
             v = dirs.get(k, []); return all(abs(float(v[0] @ b)) > .87 for b in v)
         for k in np.nonzero(aim)[0]:
-            if not inside[k] and not straight(k): aim[k] = 0
-        cand = aim > 0; deck = {int(q) for i in s.up for q in s.idx[i]}; own = np.zeros(n, int)
+            if not inside[k] and (int(k) in deck or not straight(k)): aim[k] = 0
+        # a road on top of a tunnel sees the kerbs of the tunnel. Only what leads into one, or an open underpass of some length, is really sunk
+        near = np.zeros(n, bool); k = np.nonzero(aim)[0]; near[k[shapely.STRtree(s.geo[sorted(s.under)]).query(shapely.points(s.P[k]), predicate='dwithin', distance=14)[0]]] = True; seen = np.zeros(n, bool)
+        for k in np.nonzero((aim > 0) & ~inside)[0]:
+            if seen[k]: continue
+            seen[k] = True; group, long, leads = [int(k)], 0., False
+            for a in group:
+                for b, d, _ in s.adj[a]:
+                    if inside[b]: leads = True
+                    elif aim[b] > 0: long += d / 2; (seen[b] or (group.append(b), seen.__setitem__(b, True)))
+            if not leads and (long < 45 or near[group].mean() > .3): aim[group] = 0
+        own = np.zeros(n, int)
         for i in s.use: own[s.idx[i]] = RANK[s.cls[i]] if i not in s.up else -1
-        # the way down: outwards along the same line of road until it would drag a side road with it
-        far = {int(k): float(aim[k]) for k in np.nonzero(cand)[0]}; pq = [(-v, 0., k) for k, v in far.items()]; heapq.heapify(pq)
-        while pq:
-            h, r, a = heapq.heappop(pq)
-            if -h < far.get(a, 0) - 1e-6 or r > most or not inside[a] and not straight(a): continue
-            for b, d, _ in s.adj[a]:
-                v = -h - grade * d
-                if v > .05 and b not in deck and own[b] >= 2 and own[b] < 5 and v > far.get(b, 0) + .01: far[b] = v; heapq.heappush(pq, (-v, r + d, b))
-        for k, v in far.items(): aim[k] = max(aim[k], v)
-        # no deeper than the road can get down to from where it is still on the ground
-        D = np.where(aim > 0, aim, 0); free = np.nonzero(aim > 0)[0]; low = set(free.tolist()); cap = np.where(aim > 0, np.inf, 0); pq = [(0., int(k)) for k in {b for a in low for b, _, _ in s.adj[a]} - low]
-        while pq:
-            v, a = heapq.heappop(pq)
-            if v > cap[a] + 1e-9: continue
-            for b, d, _ in s.adj[a]:
-                if b in low and v + grade * d < cap[b] - 1e-9: cap[b] = v + grade * d; heapq.heappush(pq, (cap[b], b))
-        D = np.minimum(D, cap); Z = s.G - D; mask = D > .02
+        cross = list(zip(*s.over_tunnels())); s.links = {}; most = aim + 6.2
+        for turn in range(3):
+            # the way down: outwards along the same line of road until it would drag a side road with it
+            far = {int(k): float(aim[k]) for k in np.nonzero(aim)[0]}; pq = [(-v, k) for k, v in far.items()]; heapq.heapify(pq)
+            while pq:
+                h, a = heapq.heappop(pq)
+                if -h < far.get(a, 0) - 1e-6 or not inside[a] and not straight(a): continue
+                for b, d, _ in s.adj[a]:
+                    v = -h - (.055 if inside[b] else grade) * d
+                    if v > .05 and b not in deck and own[b] >= 2 and own[b] < 5 and v > far.get(b, 0) + .01: far[b] = v; heapq.heappush(pq, (-v, b))
+            D = np.zeros(n); D[list(far)] = list(far.values())
+            # no deeper than the road can get down to from where it is still on the ground
+            low = set(np.nonzero(D > 0)[0].tolist()); cap = np.where(D > 0, np.inf, 0); pq = [(0., int(k)) for k in {b for a in low for b, _, _ in s.adj[a]} - low]
+            while pq:
+                v, a = heapq.heappop(pq)
+                if v > cap[a] + 1e-9: continue
+                for b, d, _ in s.adj[a]:
+                    if b in low and v + grade * d < cap[b] - 1e-9: cap[b] = v + grade * d; heapq.heappush(pq, (cap[b], b))
+            D = np.minimum(D, cap); Z = s.G - D
+            # roads side by side in one cutting lie level, and whatever that lowers climbs out at the same grade as the rest
+            a, b = s.beside(D > .02)[:2]; k = (D[a] > .02) | (D[b] > .02); a, b = a[k], b[k]; k = inside[a] | inside[b]; k[k] = ~s.linked(a[k], b[k], np.ones(int(k.sum()), bool), 90.)
+            side = a[~k], b[~k]                                        # but a tunnel that merely passes underneath is no neighbour
+            for _ in range(6):
+                a, b = side; lo = np.minimum(Z[a], Z[b]); k = (np.abs(Z[a] - Z[b]) < 6.5) & np.array([x not in deck and y not in deck for x, y in zip(a.tolist(), b.tolist())], bool); before = Z.copy(); np.minimum.at(Z, a[k], lo[k]); np.minimum.at(Z, b[k], lo[k])
+                pq = [(float(Z[k]), int(k)) for k in np.nonzero(Z < before - .01)[0]]; heapq.heapify(pq)
+                while pq:
+                    z, a = heapq.heappop(pq)
+                    if z > Z[a] + 1e-9: continue
+                    for b, d, _ in s.adj[a]:
+                        if b not in deck and own[b] >= 1 and own[b] < 5 and z + grade * d < Z[b] - .01: Z[b] = z + grade * d; heapq.heappush(pq, (float(Z[b]), b))
+                D = np.maximum(s.G - Z, 0)
+            # a tunnel under a road that is itself on its way down has to lie deeper
+            more = 0
+            for t, o in cross:
+                if D[o] > .5 and Z[t] > Z[o] - 6: v = min(float(s.G[t] - Z[o] + 6.1), most[t]); more += v > aim[t] + .3; aim[t] = max(aim[t], v)
+            print('sunk, turn', turn, 'tunnel samples to deepen', more)
+            if not more: break
+        mask = D > .02
         if mask.any():
-            side = s.beside(mask)[:2]; k = mask[side[0]] & mask[side[1]]; side = side[0][k], side[1][k]; a, b = side
-            for _ in range(6): lo = np.minimum(Z[a], Z[b]); near = np.abs(Z[a] - Z[b]) < 4; np.minimum.at(Z, a[near], lo[near]); np.minimum.at(Z, b[near], lo[near])
+            a, b = side; k = mask[a] & mask[b]; side = a[k], b[k]; s.links = {}
             top = np.where(D > 1, s.G - D + .3, s.G - .4 * D); Z = -s.smooth(-Z, mask, -top, side, 60)
         s.drop = np.maximum(s.G - Z, 0) * mask; s.G = s.G - s.drop; s.hid = inside
+
+    def over_tunnels(s, apart=70.):
+        """Pairs (sample of a tunnel, sample of an open road over it) for roads that are not joined to that tunnel nearby."""
+        tun = np.array(sorted(s.under)); tree = shapely.STRtree(s.geo[tun]); A, B = [], []
+        for i in s.use:
+            if s.cls[i] == 'rail' or i in s.up or i in s.under: continue
+            k = s.idx[i]; g = shapely.points(s.P[k]); a, b = tree.query(g, predicate='dwithin', distance=s.half[i] + 4)
+            for t in np.unique(b):
+                j = s.idx[tun[t]]; x = k[a[b == t]]; y = j[np.hypot(*(s.P[x][:, None] - s.P[j][None]).transpose(2, 0, 1)).argmin(1)]; ok = ~s.linked(x, y, np.ones(len(x), bool), apart); A += y[ok].tolist(); B += x[ok].tolist()
+        return A, B
 
     def linked(s, a, b, some, reach=150.):
         """Whether each pair of samples is joined by road within `reach` metres: then one surface runs into the other, and they are not one above the other by design."""

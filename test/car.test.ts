@@ -22,7 +22,7 @@ test('no vehicle gets through a wall at any speed or angle', () => {
   const w = flat([[-500, 30, 500, 30]]);
   HANDLING.forEach((H, kind) => { for (const yaw of [0, .4, 1, 1.4]) { const c = start(w, kind, 0, 0, yaw); c.vx = Math.sin(yaw) * H.top; c.vy = Math.cos(yaw) * H.top; drive(c, w, { go: 1 }, 4, () => assert.ok(c.y < 30, `${kind} at ${yaw}`)); } });
 });
-test('scraping a wall turns it along the wall and lets it go on', () => { const w = flat([[3, -10, 3, 900]]), c = start(w, 0, 0, 0, .15); drive(c, w, { go: 1 }, 8); assert.ok(c.y > 80, `${c.y}`); assert.ok(Math.abs(c.yaw) < .1, `${c.yaw}`); });
+test('scraping a wall turns it along the wall and lets it go on', () => { const w = flat([[3, -10, 3, 900]]), c = start(w, 0, 0, 0, .15); drive(c, w, { go: 1 }, 8); assert.ok(c.y > 65, `${c.y}`); assert.ok(Math.abs(c.yaw) < .1, `${c.yaw}`); });
 test('it does not run through other vehicles', () => { const w = flat([], [{ x: 0, y: 40, z: 0, dx: 0, dy: 1, long: 2.3, wide: .9, v: 0 }]), c = start(w); c.vy = 30; drive(c, w, { go: 1 }, 3, () => assert.ok(Math.abs(c.x) > 1.5 || c.y < 38, `${c.x}, ${c.y}`)); });
 test('it climbs a ramp, stays on it, and falls off an edge', () => {
   const ramp = flat([], [], (_x, y) => y < 20 ? 0 : y < 120 ? (y - 20) * .06 : y < 200 ? 6 : 0), c = start(ramp); let gap = 0;
@@ -33,4 +33,10 @@ test('walls are found by height and place', () => {
   const at = (v: number) => Math.round((v + 512) * 32), h = (v: number) => Math.round((v + 60) * 100), walls = Uint32Array.of(at(100) | at(100) << 16, at(140) | at(100) << 16, h(0) | h(20) << 16, 1, at(100) | at(110) << 16, at(140) | at(110) << 16, h(6) | h(20) << 16, 1);
   const o = new Obstacles(() => [{ x: 1000, y: 2000, walls }]); assert.equal(o.ready(1100, 2100), true);
   assert.deepEqual(o.near(1120, 2095, 8, .4, 1.5), [[1100, 2100, 1140, 2100]]); assert.equal(o.near(1120, 2105, 8, .4, 8).length, 2); assert.equal(o.near(1200, 2100, 8, .4, 8).length, 0);
+});
+
+test('it takes a junction with the key held down, and does not gain speed by turning', () => {
+  const flat: World = { floor: () => ({ z: 0, deck: false }), sides: [], others: [] };
+  const corner = (kmh: number, go: number) => { const c = new Car(0); c.place(0, 0, 0, 0, flat); c.vy = kmh / 3.6; let t = 0; for (; c.yaw < Math.PI / 2 && t < 9; t += STEP) c.step({ go, steer: 1, hand: false }, flat); return { t, ahead: c.y, kmh: c.speed * 3.6 }; };
+  const a = corner(50, 1); assert.ok(a.t < 2.2 && a.ahead < 19 && a.kmh < 55, JSON.stringify(a)); assert.ok(corner(20, 0).kmh < 20); assert.ok(corner(90, 0).kmh < 60);
 });

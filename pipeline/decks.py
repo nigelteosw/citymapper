@@ -192,7 +192,7 @@ def build(N, gaps, style, info, water, only=None):
     # --- parapets, cut wherever they would stand in another road
     if rails:
         n = [max(int(np.hypot(*(q[3] - q[2])[:2]) / .7), 1) for q in rails]; t = [(np.arange(k) + .5) / k for k in n]; at = np.concatenate([q[2] + (q[3] - q[2]) * f[:, None] - np.c_[q[4] + (q[5] - q[4]) * f[:, None], np.zeros(len(f))] * .15 for q, f in zip(rails, t)])
-        own = np.repeat([q[0] for q in rails], n); a, b, zb, _ = C.at(at[:, :2], .25); wall = np.repeat([q[1] is not None for q in rails], n); k = (b != own[a]) & (np.abs(zb - at[a, 2]) < np.where(wall[a], .4, 1.2)); kin = {}
+        own = np.repeat([q[0] for q in rails], n); a, b, zb, _ = C.at(at[:, :2], .25); wall = np.repeat([q[1] is not None for q in rails], n); k = (b != own[a]) & (np.abs(zb - at[a, 2]) < np.where(wall[a], .95, 1.2)); kin = {}
         for w, m in zip(way[size[:-1]], mates): kin.setdefault(w, set()).update(m)
         k &= np.array([y not in kin.get(x, ()) for x, y in zip(own[a], b)], bool);     # the road it carries on as is no other road, though its end may be wider
         clear = np.ones(len(at), bool); clear[a[k]] = False; cut = np.cumsum([0] + n)

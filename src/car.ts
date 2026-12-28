@@ -2,7 +2,8 @@
  * Driving a vehicle by hand. No drawing and no browser APIs here, so that tests can drive it too.
  *
  * It is meant to be easy rather than exact: the wheels never turn further than the tyres could hold at that speed, so it goes where it is
- * pointed, and only the handbrake makes it slide. Headings are compass ones, as for the camera: 0 is north (+y) and they grow clockwise.
+ * pointed, and only the handbrake makes it slide. Tyres share their grip: turning hard takes away pull and slows the car to a speed at which
+ * the bend is tight, so holding a key down through a junction works. Headings are compass ones, as for the camera: 0 is north (+y) and they grow clockwise.
  */
 import { KINDS } from './traffic.ts';
 
@@ -11,8 +12,8 @@ export const STEP = 1 / 120;
 const G = 9.8;
 /** Half width and height (m), pull and braking (m/s2), top speed (m/s) and how hard it corners (m/s2), in the order of KINDS. */
 export const HANDLING = [
-  { wide: .9, tall: 1.45, pull: 6.2, brake: 11, top: 58, turn: 9.5 }, { wide: .94, tall: 1.72, pull: 5.2, brake: 10, top: 52, turn: 8 }, { wide: .9, tall: 1.5, pull: 5, brake: 10, top: 48, turn: 8.5 }, { wide: .88, tall: 1.95, pull: 3.8, brake: 9, top: 38, turn: 6.5 },
-  { wide: 1.02, tall: 2.9, pull: 2.8, brake: 8, top: 30, turn: 5 }, { wide: 1.24, tall: 4, pull: 1.9, brake: 7, top: 25, turn: 4 }, { wide: 1.25, tall: 3.1, pull: 2.3, brake: 7, top: 25, turn: 4.2 }, { wide: 1.25, tall: 4.4, pull: 2, brake: 7, top: 22, turn: 3.8 }] as const;
+  { wide: .9, tall: 1.45, pull: 4.8, brake: 11, top: 58, turn: 12.5 }, { wide: .94, tall: 1.72, pull: 4.2, brake: 10, top: 52, turn: 11 }, { wide: .9, tall: 1.5, pull: 4.2, brake: 10, top: 48, turn: 12 }, { wide: .88, tall: 1.95, pull: 3.3, brake: 9, top: 38, turn: 9 },
+  { wide: 1.02, tall: 2.9, pull: 2.8, brake: 8, top: 30, turn: 7 }, { wide: 1.24, tall: 4, pull: 1.9, brake: 7, top: 25, turn: 5.5 }, { wide: 1.25, tall: 3.1, pull: 2.3, brake: 7, top: 25, turn: 6 }, { wide: 1.25, tall: 4.4, pull: 2, brake: 7, top: 22, turn: 5.5 }] as const;
 
 export interface Floor { z: number; deck: boolean; wet?: boolean }
 /** x0, y0, x1, y1 */
@@ -34,6 +35,8 @@ export class Car {
   /** Midway between the axles; heights of the road under the front and rear axles. */
   x = 0; y = 0; front = 0; rear = 0; yaw = 0;
   vx = 0; vy = 0; steer = 0;
+  /** How fast it is turning (rad/s, clockwise). */
+  turning = 0;
   /** Turn of the wheels (rad), lean into bends and dip under braking, and how hard the last thing was hit (m/s). */
   spin = 0; roll = 0; dip = 0; hit = 0; braking = false; wet = false;
   private fall = [0, 0]; private safe = { x: 0, y: 0, yaw: 0, front: 0, rear: 0 };
@@ -47,27 +50,28 @@ export class Car {
   get lead() { const K = KINDS[this.kind]!; return K.base / 2 + K.nose - K.long / 2; }
 
   place(x: number, y: number, z: number, yaw: number, w: World) {
-    this.x = x; this.y = y; this.yaw = yaw; this.vx = this.vy = this.steer = this.roll = this.dip = this.hit = 0; this.fall = [0, 0]; this.wet = false;
+    this.x = x; this.y = y; this.yaw = yaw; this.vx = this.vy = this.steer = this.turning = this.roll = this.dip = this.hit = 0; this.fall = [0, 0]; this.wet = false;
     const s = Math.sin(yaw) * this.base / 2, c = Math.cos(yaw) * this.base / 2; this.front = w.floor(x + s, y + c, z).z; this.rear = w.floor(x - s, y - c, z).z; this.keep();
   }
   private keep() { this.safe = { x: this.x, y: this.y, yaw: this.yaw, front: this.front, rear: this.rear }; }
 
   step(i: Input, w: World, dt = STEP) {
     const H = HANDLING[this.kind]!; let s = Math.sin(this.yaw), c = Math.cos(this.yaw), f = this.vx * s + this.vy * c, l = this.vx * c - this.vy * s; const v = Math.abs(f), grounded = this.fall[0] === 0 || this.fall[1] === 0;
-    // steering: as far as the tyres would hold, reached quickly but not at once
-    const most = Math.min(.62, Math.atan(this.base * H.turn / Math.max(v * v, 1))), want = clamp(i.steer, -1, 1) * most, rate = (want * this.steer < 0 || Math.abs(want) < Math.abs(this.steer) ? 3.2 : 1.7) * dt;
+    // steering: as far as the tyres would hold. Full lock takes the same time at any speed, so a tap is a small correction on an expressway too
+    const slide = i.hand && v > 4, most = Math.min(.62, Math.atan(this.base * H.turn * (slide ? 1.5 : 1) / Math.max(v * v, 1))), want = clamp(i.steer, -1, 1) * most, rate = Math.max(most, .02) * (want * this.steer < 0 || Math.abs(want) < Math.abs(this.steer) ? 7 : 4) * dt;
+    const slow = Math.sqrt(H.turn * 10), work = Math.min(1, Math.abs(this.steer) / most) ** 2 * clamp((v - slow * .6) / 5, 0, 1);   // the share of the grip that goes into turning
     this.steer = clamp(this.steer + clamp(want - this.steer, -rate, rate), -most - .02, most + .02);
     let a = 0; this.braking = false;
     if (grounded) {
       const against = i.go && f * i.go < -.4;
-      if (against) { a = Math.sign(i.go) * H.brake * Math.abs(i.go); this.braking = true; }
-      else if (i.go > 0) a = i.go * H.pull * (1 - (Math.max(0, f) / H.top) ** 2); else if (i.go < 0) a = i.go * H.pull * .6 * (1 - Math.min(1, v / 7));
-      const drag = (i.go ? .1 : 1.3) + .0009 * v * v * (i.go ? 0 : 1) + (i.hand ? 6 : 0); a -= G * .6 * Math.sin(this.pitch);
+      if (against) { a = Math.sign(i.go) * H.brake * Math.abs(i.go) * (1 - .35 * work); this.braking = true; }
+      else if (i.go > 0) a = i.go * H.pull * (1 - (Math.max(0, f) / H.top) ** 2) * (1 - .9 * work); else if (i.go < 0) a = i.go * H.pull * .6 * (1 - Math.min(1, v / 7));
+      const drag = (i.go ? .1 : 1.3) + .0009 * v * v * (i.go ? 0 : 1) + (i.hand ? 6 : 0) + work * H.turn * .5 * clamp((v - slow) / 6, 0, 1); a -= G * .6 * Math.sin(this.pitch);
       const still = !i.go && v < .4; if (still) { f = 0; a = 0; } else { const n = f + a * dt, d = drag * dt; f = Math.abs(n) <= d && !i.go ? 0 : n - Math.sign(n) * d; }
-      const turn = f / this.base * Math.tan(this.steer) * (i.hand && v > 4 ? 1.5 : 1); this.yaw += turn * dt;
-      // the tyres take off sideways speed, little of it with the handbrake on
-      const vx = f * s + l * c, vy = f * c - l * s; s = Math.sin(this.yaw); c = Math.cos(this.yaw); f = vx * s + vy * c; l = vx * c - vy * s; const hold = (i.hand ? 4 : 26) * dt; l -= clamp(l, -hold, hold);
-      this.roll += (clamp(-turn * f * .006, -.07, .07) - this.roll) * Math.min(1, dt * 6); this.dip += (clamp(a * -.0035, -.03, .04) - this.dip) * Math.min(1, dt * 7);
+      const turn = f / this.base * Math.tan(this.steer); l -= this.turning * this.base / 2; this.turning = turn; this.yaw += turn * dt;
+      // the rear wheels follow the front ones, so the middle moves a little into the bend; the tyres take off all other sideways speed, little of it with the handbrake on
+      const vx = f * s + l * c, vy = f * c - l * s; s = Math.sin(this.yaw); c = Math.cos(this.yaw); f = vx * s + vy * c; l = vx * c - vy * s; const hold = (i.hand ? 4 : 26) * dt; l += turn * this.base / 2 - clamp(l, -hold, hold);
+      this.roll += (clamp(-turn * f * .0065, -.08, .08) - this.roll) * Math.min(1, dt * 6); this.dip += (clamp(a * -.0035, -.03, .04) - this.dip) * Math.min(1, dt * 7);
     }
     this.vx = f * s + l * c; this.vy = f * c - l * s; this.x += this.vx * dt; this.y += this.vy * dt; this.spin = (this.spin + f * dt / .33) % (2 * Math.PI);
     this.bump(w); this.settle(w, dt);

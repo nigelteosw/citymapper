@@ -18,7 +18,7 @@ const server = http.createServer(async (q, s) => {
 await new Promise<void>((r) => server.listen(0, r)); const url = `http://localhost:${(server.address() as AddressInfo).port}/citymapper/`;
 const b = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, args: ['--enable-unsafe-webgpu', '--use-angle=metal'], defaultViewport: { width: 1280, height: 800 } });
 const p = await b.newPage(); p.on('pageerror', (e) => console.log('[error]', String(e)));
-const whole = () => p.waitForFunction('window.__city?.loader.settled && window.__city.loader.remaining === 0', { timeout: 90000 });
+const whole = () => p.waitForFunction('window.__city?.loader.settled && window.__city.loader.queue.length === 0', { timeout: 90000 });
 const complete = async () => assert.ok(await p.evaluate(() => { const c = (window as any).__city, l = c.loader; return l.remaining === 0 && l.have.size === l.tiles.length && l.have.size === c.r.loaded; }), 'everything in view is on the GPU, and no file twice');
 slow = 25; await p.goto(url); await p.waitForSelector('#data:not([hidden])', { timeout: 20000 }); await new Promise((r) => setTimeout(r, 1200));
 console.log('notice:', await p.$eval('#data', (e) => (e as HTMLElement).innerText.replace('\n', ' | '))); if (process.argv[2]) await p.screenshot({ path: process.argv[2] as `${string}.png` });

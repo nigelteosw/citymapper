@@ -345,6 +345,7 @@ async function start() {
     open(''); if (ships) return dock(); shipsBtn.disabled = true;
     try {
       const { fleet, yard, Moored, Sailing } = await atSea(); moored = Moored.ships(yard, fleet.still); r.scenery.push(moored); ships = new Sailing(yard, fleet.movers, wake); movers(); shipsBtn.setAttribute('aria-pressed', 'true'); invalidate();
+      setTimeout(() => { if (ships && moored && ships.drawn + moored.drawn < 5) say('Ships are on. Zoom out, or move to the coast, to see them.', 8000); }, 600);   // most of the city has no water in sight
     } catch (e) { console.error(e); dock(); say('The ships could not be loaded. Check your connection and try again.'); }
     shipsBtn.disabled = false;
   };

@@ -116,11 +116,13 @@ while todo:
         if i in fixed and i not in joined or t['highway'] not in FOOT or yes(t, 'bridge') or t.get('footway') == 'crossing' or t.get('indoor') == 'yes': continue
         q, u, d = resample(pts[i], 6.); g = T(q[:, 0], q[:, 1]) + .22; s = np.abs(u - d[nl[i].index(n)])
         z = np.maximum(h - s * (.6 if t['highway'] == 'steps' else .11), g)
-        if z.max() - g.max() < .2 and (z - g).max() < .2: continue
+        if (z - g).max() < .4: continue                               # as good as level: the path on the ground will do
         if i in joined: z = np.maximum(z, fixed[i][2])
         fixed[i] = (q, u, z); joined.add(i)
         for m, v in zip(nl[i], np.interp(d, u, z)):
             if v > climb.get(m, float(T(*pts[i][nl[i].index(m)])) + .4): climb[m] = float(v); heapq.heappush(todo, (-float(v), str(m), m))
+for i in joined:                                                    # keep only the part that is off the ground
+    q, u, z = fixed[i]; k = np.nonzero(z - T(q[:, 0], q[:, 1]) > .25)[0]; k = slice(max(k[0] - 1, 0), k[-1] + 2); fixed[i] = (q[k], u[k], z[k])
 deck = [i for i in deck if i not in fixed]
 ds, stairs, todo = set(deck), set(), [n for i in deck for n in nl[i]]
 seen = set(todo)
@@ -193,7 +195,8 @@ for i in [*use, *fixed]:
     p = pts[i]; t = lt[i]
     if i in fixed: q, u, zz = fixed[i]; z = np.zeros(2); ids, s = nl[i][:2], u[[0, -1]]
     else: ids, s = pos[i]; z = np.array([lift(n) for n in ids])
-    q, u, _ = resample(p, 6.); e = T(p[[0, -1], 0], p[[0, -1], 1]); rise = np.interp(u, s, z)
+    if i not in fixed: q, u, _ = resample(p, 6.)
+    e = T(p[[0, -1], 0], p[[0, -1], 1]); rise = np.interp(u, s, z)
     name = title(i) if i in ds else ''
     if name and landmarks.BRIDGES[name][5]: rise = rise * 0
     base = np.interp(u, [0, u[-1]], e) if rise.max() > 1 or i in ds else T(q[:, 0], q[:, 1])
@@ -204,7 +207,7 @@ for i in [*use, *fixed]:
         if level: far = np.hypot(*(q[:, None] - tips[name][None]).transpose(2, 0, 1)); k = np.clip(far.min(1) / 50, 0, 1); k = k * k * (3 - 2 * k); zz = T(*tips[name][far.argmin(1)].T) * (1 - k) + level * k + .1
     covered = t.get('covered') == 'yes'
     if steps(i) and abs(zz[-1] - zz[0]) > .4:
-        k = max(2, int(abs(zz[-1] - zz[0]) / .2)); v = np.linspace(0, u[-1], k + 1); h = np.linspace(zz[0], zz[-1], k + 1)
+        k = max(2, int(abs(zz[-1] - zz[0]) / .2)); v = np.linspace(u[0], u[-1], k + 1); h = np.linspace(zz[0], zz[-1], k + 1)
         x = np.c_[np.interp(v, u, q[:, 0]), np.interp(v, u, q[:, 1])]; l, r, _ = sides(x, half)
         for a in range(k):
             hi = max(h[a], h[a + 1]); lo = min(h[a], h[a + 1]); e = a if h[a + 1] > h[a] else a + 1
@@ -213,6 +216,10 @@ for i in [*use, *fixed]:
         strip(SIDE, l, h - .35, r, h - .35); nb += 1
     else: slab(DECK, q, zz, half, np.maximum(zz - T(q[:, 0], q[:, 1]) + .4, .3) if i in fixed and not yes(t, 'bridge') else .55 if rise.max() > 1 or i in fixed else .3, SIDE); nd += 1
     if name: named[name].append(np.c_[q, zz]); continue
+    if i in joined:
+        k = np.nonzero(zz - T(q[:, 0], q[:, 1]) > .6)[0]
+        if len(k) and k[-1] > k[0]: railing(q[k[0]:k[-1] + 1], zz[k[0]:k[-1] + 1], half - .05)
+        continue
     railing(q, zz, half - .05)
     if covered: cover(q, zz, half - .05, foot=0)
     if rise.max() > 2.5:

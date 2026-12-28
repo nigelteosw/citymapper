@@ -251,7 +251,7 @@ export const LIT = DRAW + ENTRY + /* wgsl */`
 @group(0) @binding(8) var linSamp: sampler;
 // Master Plan overlay: zone numbers up close, averaged colours far away. Pipelines are built without it until it is switched on.
 override OVERLAY: bool = false;
-struct Plan { origin: vec2f, cell: f32, half: f32, size: vec2f, coarse: f32, colours: array<vec4f, 64> }
+struct Plan { origin: vec2f, cell: f32, half: f32, size: vec2f, coarse: f32, mute: f32, colours: array<vec4f, 64> }
 @group(0) @binding(9) var planZones: texture_2d_array<u32>;
 @group(0) @binding(10) var planFar: texture_2d<f32>;
 @group(0) @binding(11) var<uniform> plan: Plan;
@@ -300,7 +300,7 @@ fn zoned(base: vec3f, rel: vec3f, back: vec2f, strength: f32, nearest: bool) -> 
   let q = (rel.xy + view.camFrac.xy + (view.camFloor.xy - plan.origin) + back) * vec2f(1.0, -1.0) / plan.cell;      // cells from the north-west corner
   let px = length(rel) / view.px / plan.cell;                                                                        // cells a pixel spans
   let far = smoothstep(0.8, 2.0, px); var c = vec4f(0.0);
-  if (far > 0.0) { let t = textureSampleLevel(planFar, linSamp, q / plan.size, max(0.0, log2(px / plan.coarse) + 0.5)); c = vec4f(t.rgb * t.rgb, t.a) * far; }
+  if (far > 0.0) { let t = textureSampleLevel(planFar, linSamp, q / plan.size, max(0.0, log2(px / plan.coarse) + 0.5)); c = t * far; }
   if (far < 1.0) {
     // One fetch gives the four nearest cells. Mostly they agree; at an edge the zone with most say wins, which rounds off the grid's steps.
     let side = step(plan.half, q.x); let at = vec2f(q.x - side * plan.half, q.y); let f = fract(at - 0.5);
@@ -321,7 +321,8 @@ fn zoned(base: vec3f, rel: vec3f, back: vec2f, strength: f32, nearest: bool) -> 
   }
   // over grey, so that a red roof in a blue zone does not come out purple
   let grey = vec3f(dot(base, vec3f(0.3, 0.55, 0.15)));
-  return mix(mix(base, grey, c.a * 0.85), c.rgb / max(c.a, 1e-4), c.a * strength);
+  // with only some zones chosen, everything else goes grey and a little darker, so that even white zones stand out
+  return mix(mix(mix(base, grey, c.a * 0.85), grey * 0.55 + 0.09, plan.mute), c.rgb / max(c.a, 1e-4), c.a * strength);
 }
 fn ramp(t: f32) -> vec3f {
   var s = array<u32, 6>(0x2b3a67u, 0x2f6f8fu, 0x3fa38au, 0xa9c25au, 0xf0b44cu, 0xe4572eu);

@@ -20,7 +20,7 @@ await p.addStyleTag({ content: '.search,.tools,#stats,#labels{display:none!impor
 for (const [n, [lon, lat, dist, head, pitch]] of Object.entries(L)) {
   if (only.length && !only.includes(n)) continue;
   const [x, y] = svy(lon, lat);
-  await p.evaluate((a) => { const c = (window as any).__city; Object.assign(c.cam.goal, a); Object.assign(c.cam.cur, a); const h = document.getElementById('hour') as HTMLInputElement; h.value = '10.5'; h.oninput!(new Event('input') as InputEvent); }, { x: x!, y: y!, dist, yaw: head * Math.PI / 180, pitch: pitch * Math.PI / 180 });
+  await p.evaluate(async (a) => { const c = (window as any).__city; Object.assign(c.cam.goal, a); Object.assign(c.cam.cur, a); c.loader.look(); while (c.loader.remaining) await new Promise((r) => setTimeout(r, 50)); const h = document.getElementById('hour') as HTMLInputElement; h.value = '10.5'; h.oninput!(new Event('input') as InputEvent); }, { x: x!, y: y!, dist, yaw: head * Math.PI / 180, pitch: pitch * Math.PI / 180 });
   await new Promise((r) => setTimeout(r, 350)); await p.screenshot({ path: `${out}/${n}.jpg`, type: 'jpeg', quality: 88 });
 }
 await b.close();

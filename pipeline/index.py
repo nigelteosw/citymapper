@@ -41,6 +41,12 @@ for r in sub.itertuples(): p = r.geometry.representative_point(); add(r.SUBZONE_
 isl = gpd.read_file(f'{WORK}/coast.gpkg'); isl = isl[isl.NAME.fillna('').str.match('PULAU |SENTOSA') & (isl.area > 3e5)]
 for n, g in isl.dissolve('NAME').iterrows(): p = g.geometry.representative_point(); add(n.title(), 'Island', p.x, p.y, 'subzone', 5, 40)
 B = gpd.read_parquet(f'{WORK}/buildings.parquet'); B = B[B.keep | (B.src == 'osm')]
+# schools by their full name, on their grounds; the map labels those still open
+sch = gpd.read_file(f'{WORK}/schools.gpkg'); SK = {}
+for r in sch.itertuples():
+    p = r.geometry.representative_point(); SK.setdefault(r.name.lower(), []).append(r.geometry)
+    add(r.name, ', '.join(v for v in (r.level, r.address, r.postal) if v), p.x, p.y, 'place' if r.status == 'former' else 'school', {'former': 1, 'other': 2.8, 'moe': 3}[r.status], 15)
+def known(n, x, y): return any(g.distance(shapely.Point(x, y)) < 150 for g in SK.get(n.lower(), []))
 c = shapely.get_coordinates(shapely.centroid(B.geometry.values))
 for r, (x, y) in zip(B.itertuples(), c):
     t = json.loads(r.t); n = t.get('name:en') or t.get('name') or ''
@@ -48,7 +54,7 @@ for r, (x, y) in zip(B.itertuples(), c):
     pc = r.postal if r.postal not in ('nan', 'None', '') else t.get('addr:postcode', '')
     sb = ', '.join(v for v in (adr, pc) if v)
     lm = bool('wikidata' in t or t.get('tourism') in ('attraction', 'museum')) and r.src != 'hdb'
-    if n: add(n, sb or r.kind.title(), x, y, 'landmark' if lm else 'building', ((5 if 'wikidata' in t else 4) + min(r.h, 280) / 100 + 3 * ('wikidata' in t and t.get('tourism', 'hotel') != 'hotel')) if lm else 2 + min(r.h, 280) / 140, r.h)
+    if n and not known(n, x, y): add(n, sb or r.kind.title(), x, y, 'landmark' if lm else 'building', ((5 if 'wikidata' in t else 4) + min(r.h, 280) / 100 + 3 * ('wikidata' in t and t.get('tourism', 'hotel') != 'hotel')) if lm else 2 + min(r.h, 280) / 140, r.h)
     if r.src in ('hdb', 'hdbuc') and adr and r.blk: add(('Blk ' if not n else 'Blk ') + adr, f'HDB{", " + pc if pc else ""}', x, y, 'hdb', 0, r.h)
 import landmarks, pickle, os, zlib
 gr = pickle.load(open(f'{WORK}/ground.pkl', 'rb'))
@@ -56,20 +62,20 @@ for n, year, where, x, y, _ in landmarks.bridges(pickle.load(open(f'{WORK}/stree
 sg = shapely.buffer(shapely.union_all(sub.geometry.values), 50); shapely.prepare(sg)
 for r in nd.itertuples():
     t = json.loads(r.tags); n = t.get('name:en') or t.get('name')
-    if not n or not shapely.contains_xy(sg, r.x, r.y): continue
+    if not n or not shapely.contains_xy(sg, r.x, r.y) or known(n, r.x, r.y): continue
     if t.get('tourism') in ('attraction', 'museum', 'viewpoint') or t.get('natural') == 'peak': add(n, (t.get('tourism') or 'peak').title(), r.x, r.y, 'landmark', 5.2 if t.get('natural') == 'peak' else 4, 5)
     elif t.get('amenity') in ('school', 'hospital', 'place_of_worship', 'food_court', 'marketplace') or t.get('shop') == 'mall': add(n, (t.get('amenity') or 'mall').replace('_', ' ').title(), r.x, r.y, 'place', 1, 5)
 S.sort(key=lambda r: -r[5])
 open(f'{OUT}/search.bin', 'wb').write(gzip.compress(json.dumps(S, separators=(',', ':'), ensure_ascii=False).encode(), 9, mtime=0))
 open(f'{OUT}/terrain.bin', 'wb').write(gzip.compress(np.round((T.h + 60) * 100).clip(0, 65535).astype('<u2').tobytes(), 9, mtime=0))
-m = json.load(open(f'{WORK}/tiles.json')); raw = json.load(open(f'{RAW}/manifest.json'))
+m = json.load(open(f'{WORK}/levels.json')); raw = json.load(open(f'{RAW}/manifest.json'))
 raw['osm.pbf']['updated'] = osmium.io.Reader(f'{RAW}/osm.pbf').header().get('osmosis_replication_timestamp')
 d = lambda k: pd.to_datetime(raw[k]['updated']).strftime('%-d %b %Y')
 v = B[B.keep]; 
 m |= dict(cell=CELL, gw=GW, gh=GH, totals=np.array([t['n'] for t in m['tiles']]).sum(0).tolist(),
           heightSources=[int((v.s == i).sum()) for i in range(5)],
           sources=[['LTA bus stops', '2026-10-04'], ['HDB building outlines', d('hdb_buildings.geojson')], ['HDB storeys and years', d('hdb_property.csv')], ['HDB construction sites', d('hdb_construction.geojson')], ['SLA coastline, water, contours', d('sla_polygons.geojson')],
-                   ['LTA station exits', d('mrt_exits.geojson')], ['OpenStreetMap', d('osm.pbf')], ['Overture Maps gap filling', pd.to_datetime(open(f'{RAW}/overture.txt').read()[:10]).strftime('%-d %b %Y')], ['Google Open Buildings heights', '30 Jun 2023']])
+                   ['LTA station exits', d('mrt_exits.geojson')], ['MOE school list', d('schools.csv')], ['OpenStreetMap', d('osm.pbf')], ['Overture Maps gap filling', pd.to_datetime(open(f'{RAW}/overture.txt').read()[:10]).strftime('%-d %b %Y')], ['Google Open Buildings heights', '30 Jun 2023']])
 m['v'] = f"{zlib.crc32(b''.join(open(f'{OUT}/{f}.bin', 'rb').read() for f in ('search', 'terrain'))):08x}"
 json.dump(m, open(f'{OUT}/manifest.next', 'w'), separators=(',', ':')); os.replace(f'{OUT}/manifest.next', f'{OUT}/manifest.json')
 print(len(S), 'search entries', S[:3], m['totals'], m['sources'])

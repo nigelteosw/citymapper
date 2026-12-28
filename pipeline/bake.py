@@ -11,6 +11,7 @@ import geopandas as gpd
 import mapbox_earcut as earcut
 import landmarks
 import lights
+from split import BAKED, pack
 import numpy as np
 import shapely
 import warnings
@@ -168,13 +169,6 @@ def drape(tile, geoms, mat, coarse):
     m = np.full(len(t), mat); tile.tris(GROUND, t, m, np.zeros(len(t), 'u4'), np.full(len(t), LAYER_LOD.get(mat, 1000.)))
 
 
-def pack(d, w):
-    """u32 records -> u16 columns, delta coded, low bytes then high bytes. Undone in src/decode.ts."""
-    c = np.ascontiguousarray(d.reshape(-1, w)).view('<u2').reshape(-1, w * 2).T
-    c = np.diff(c, axis=1, prepend=np.zeros((w * 2, 1), 'u2')).astype('<u2').ravel()
-    return (c & 255).astype('u1').tobytes() + (c >> 8).astype('u1').tobytes()
-
-
 def ll(g):
     c = g.centroid; lon, lat = to_wgs.transform(c.x, c.y); return round(lat, 5), round(lon, 5)
 
@@ -192,6 +186,7 @@ def init():
     DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
     PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
     shapely.prepare(G['SG'])
+    global SCHOOL, SCHOOLS; SCHOOLS = gpd.read_file(f'{WORK}/schools.gpkg'); SCHOOLS = SCHOOLS.iloc[np.argsort(SCHOOLS.area)].reset_index(drop=True); SCHOOL = shapely.STRtree(SCHOOLS.geometry.values)   # smallest grounds first
 
 
 def bake(ij):
@@ -279,6 +274,10 @@ def bake(ij):
         no = b.blk or t.get('addr:housenumber') or pt.get('addr:housenumber') or ''
         st = b.street or t.get('addr:street') or pt.get('addr:street') or ''
         pc = b.postal or t.get('addr:postcode') or pt.get('addr:postcode') or ''
+        at = SCHOOL.query(b.geometry.representative_point(), predicate='intersects') if b.src not in ('hdb', 'hdbuc') else []
+        if len(at):                                  # the name is on the grounds, not the building
+            q = SCHOOLS.iloc[min(at)]; pc = q.postal or pc; adr = q.address or f'{no} {st}'.strip()
+            meta.append([nm or q['name'], f"{q['name']}, {adr}".strip(', ') if nm and nm.lower() != q['name'].lower() else adr, pc if pc not in ('nan', 'None') else '', b.osm or '', *ll(b.geometry)]); continue
         meta.append([nm, f'{no} {st}'.strip(), pc if pc not in ('nan', 'None') else '', b.osm or '', *ll(b.geometry)])
     for name, year, where, x, y, parts in SP:
         if (math.floor((x - X0) / TILE), math.floor((y - Y0) / TILE)) != (i, j): continue
@@ -328,9 +327,10 @@ if __name__ == '__main__':
     np.save(f'{WORK}/lights.npy', lights.cool(A, [json.loads(t) for t in A.t], pickle.load(open(f'{WORK}/street.pkl', 'rb'))['house']))
     with ProcessPoolExecutor(min(14, os.cpu_count()), initializer=init) as ex: res = [r for r in ex.map(bake, todo) if r]
     new = set(os.listdir(NEXT))
-    for f in new: os.replace(f'{NEXT}/{f}', f'{OUT}/{f}')
+    os.makedirs(BAKED, exist_ok=True)
+    for f in new: os.replace(f'{NEXT}/{f}', f'{BAKED}/{f}')
     if len(sys.argv) == 1:
-        for f in glob.glob(f'{OUT}/*_*.*'):
+        for f in glob.glob(f'{BAKED}/*_*.*'):
             if os.path.basename(f) not in new: os.remove(f)
     tot = np.array([r['n'] for r in res]).sum(0); gz = sum(r['gz'] for r in res)
     print(len(res), 'tiles; buildings, walls, roof tris, ground tris, trees, clusters =', tot.tolist(), f"| {sum(r['bytes'] for r in res)/1e6:.0f} MB raw, {gz/1e6:.0f} MB gz")

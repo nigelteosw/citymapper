@@ -19,6 +19,7 @@ const GOV: Record<string, string> = {
   'mrt_exits.geojson': 'd_b39d3a0871985372d7e1637193335da5',
   'masterplan.geojson': 'd_7a03324bed531cdff76a16239b0e84e1',
   'subzones.geojson': 'd_704b5fbe9ee060fee8c73287ea023668',
+  'schools.csv': 'd_688b934f82c1059ed0a6993d2a829089',
 };
 const DEM = (lon: string) => `https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N01_00_E${lon}_00_DEM/Copernicus_DSM_COG_10_N01_00_E${lon}_00_DEM.tif`;
 const URLS: Record<string, string> = {

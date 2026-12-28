@@ -1,4 +1,4 @@
-"""Independent checks: known landmark heights, and satellite-detected buildings with no footprint."""
+"""Independent checks: bridge clearances, known landmark heights, and satellite-detected buildings with no footprint."""
 import glob
 import json
 import geopandas as gpd
@@ -9,7 +9,10 @@ from rasterio.enums import Resampling
 from rasterio.features import rasterize
 from scipy import ndimage as nd
 from common import *
+import network
 
+q = network.check(network.load(Terrain())); print('roads and rails:', q)
+assert q['under_4m'] == 0 and q['below_ground'] == 0, 'a bridge is too low over what it crosses, or a deck is under the ground'
 B = gpd.read_parquet(f'{WORK}/buildings.parquet'); B = B[B.keep]
 c = shapely.get_coordinates(shapely.centroid(B.geometry.values)); tr = shapely.STRtree(B.geometry.values)
 # published architectural heights (m), lon, lat

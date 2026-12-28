@@ -168,6 +168,15 @@ def drape(tile, geoms, mat, coarse):
     m = np.full(len(t), mat); tile.tris(GROUND, t, m, np.zeros(len(t), 'u4'), np.full(len(t), LAYER_LOD.get(mat, 1000.)))
 
 
+def poke(q):
+    """How far the terrain's creases rise through each flat painted quad (n, 4, 3): lift the paint by that much, or the road shows through it."""
+    out = np.zeros(len(q))
+    for u in np.linspace(0, 1, 7):
+        for v in np.linspace(0, 1, 5):                  # u along, v across; the quad is drawn as corners 0 1 2 and 0 2 3
+            w = (1 - u, u - v, v, 0) if u >= v else (1 - v, 0, u, v - u); p = np.tensordot(q, w, (1, 0)); out = np.maximum(out, TERR(p[:, 0], p[:, 1]) - p[:, 2])
+    return out
+
+
 def pack(d, w):
     """u32 records -> u16 columns, delta coded, low bytes then high bytes. Undone in src/decode.ts."""
     c = np.ascontiguousarray(d.reshape(-1, w)).view('<u2').reshape(-1, w * 2).T
@@ -203,7 +212,7 @@ def bake(ij):
         idx = PT[name].query(box, predicate='intersects')
         if not len(idx): continue
         if not sg and name != 'abroad': continue
-        clip = shapely.box(s.x, s.y, s.x + TILE, s.y + TILE)
+        clip = shapely.box(s.x - 8, s.y - 8, s.x + TILE + 8, s.y + TILE + 8)       # rounding and simplifying move the cut edge, so cut wide here; drape() then trims to the tile exactly
         u = shapely.union_all(shapely.intersection(shapely.make_valid(G['polys'][name][idx]), clip), grid_size=.03)
         if mat > 2 and name not in ('water', 'pave'): u = shapely.intersection(u, G['SG'])
         if mat > 2: u = shapely.simplify(u, .2)
@@ -211,7 +220,7 @@ def bake(ij):
     k = (MT[:, 0] == i) & (MT[:, 1] == j)
     if k.any():
         q, inf, mt = [a[k] for a in G['marks']]; o = np.argsort(mt * 4096 + morton((q[:, 0, 0] - s.x) / 32, (q[:, 0, 1] - s.y) / 32), kind='stable'); q, inf, mt = q[o], inf[o], mt[o]
-        q = np.dstack([q, TERR(q[:, :, 0], q[:, :, 1])]); t = np.stack([q[:, [0, 1, 2]], q[:, [0, 2, 3]]], 1).reshape(-1, 3, 3); mt = np.repeat(mt, 2)
+        q = np.dstack([q, TERR(q[:, :, 0], q[:, :, 1])]); q[:, :, 2] += poke(q)[:, None]; t = np.stack([q[:, [0, 1, 2]], q[:, [0, 2, 3]]], 1).reshape(-1, 3, 3); mt = np.repeat(mt, 2)
         for v in (25, 26): w = mt == v; s.tris(GROUND, t[w], mt[w], np.stack([inf, inf | 1 << 26], 1).ravel()[w], np.full(w.sum(), LAYER_LOD[v]))
     bl, meta = [], []
     rows = np.nonzero((BT[:, 0] == i) & (BT[:, 1] == j) & B.keep.values)[0]
@@ -296,7 +305,7 @@ def bake(ij):
         s.tris(ROOF, np.concatenate(RT), np.zeros(len(RB), int), np.array(RB), np.array(RL))
     k = np.nonzero((DT[:, 0] == i) & (DT[:, 1] == j))[0]
     if len(k):
-        lod = np.array([{32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6}[m] for m in DM[k]], float)
+        lod = np.array([{16: 5, 32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6}[m] for m in DM[k]], float)
         s.tris(ROOF, G['D'][k], DM[k], DI[k], lod)
     pk = np.floor((PI[:, :2] - [X0, Y0]) / TILE).astype(int); k = PI[(pk[:, 0] == i) & (pk[:, 1] == j)]
     if len(k):

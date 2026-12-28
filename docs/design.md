@@ -35,7 +35,9 @@ The source used is stored with every building and shown in the UI. Terrain is a 
 
 **Road paint** is drawn per pixel. Each stretch of carriageway is one quad whose last word holds dash phase, lane count, half width, style and stop lines, taken from OSM `lanes` and `oneway`. Lines break where roads meet. Zebra and signal crossings sit where they are mapped.
 
-**Viaducts** are box girders with parapets on hammerhead piers that stand clear of the roads below.
+**Bridges, viaducts and ramps** get their heights in `pipeline/network.py`, which solves the whole road and rail network as one graph, so ways that share a point share its height. OSM's `layer` only orders crossings; it is never used as a height. Anything crossing overhead is lifted at least 5 m clear, and the lift runs out along the ways joined to it at a drivable grade, so approaches that are not tagged as bridges become ramps. `pipeline/decks.py` builds the shapes: box girders on hammerhead piers where high, solid abutments where low, mitred at bends, with parapets left out where one deck joins another. `pipeline/street.py` keeps pavements beside a road bridge level with it. The heights are inferred, not surveyed.
+
+`data/work/network.pkl` holds the solved centre lines: class, half width, tags, node ids, distance, position and surface height for every way. Tunnels are left out, so roads and tracks end at the portal.
 
 **Water** has three kinds: open water, inland ponds and quarry lakes, and tidal creeks that dry out, which are drawn as mud and mangrove. Without the last, Pulau Ubin looks flooded.
 

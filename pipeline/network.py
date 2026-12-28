@@ -5,7 +5,7 @@ viaducts rise from where they meet the ground, anything crossing overhead is lif
 the ways joined to it at a drivable grade. An overpass whose approaches are not tagged as bridges therefore gets ramps instead of a dip."""
 import heapq
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 import geopandas as gpd
 import numpy as np
 import shapely
@@ -62,10 +62,22 @@ def tunnel(t):
 def length(p): return np.r_[0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))]
 
 
+def spikes(L, tags, nodes):
+    """Takes out points where a road shoots past its junction and doubles back, a slip in the mapping."""
+    g = L.geometry.values.copy(); used = Counter(n for w in nodes for n in w); out = 0
+    for i, t in enumerate(tags):
+        if not (k := kind(t)) or k[0] not in ('express', 'major', 'minor'): continue
+        p = shapely.get_coordinates(g[i])
+        if len(p) < 3 or len(p) != len(nodes[i]): continue
+        v = np.diff(p, axis=0); l = np.hypot(*v.T); turn = (v[:-1] * v[1:]).sum(1) / np.maximum(l[:-1] * l[1:], 1e-6); bad = [q + 1 for q in np.flatnonzero((turn < -.85) & (np.minimum(l[:-1], l[1:]) < 20)) if used[nodes[i][q + 1]] == 1]
+        if bad and len(p) - len(bad) > 1: g[i] = shapely.LineString(np.delete(p, bad, 0)); nodes[i] = [n for q, n in enumerate(nodes[i]) if q not in bad]; out += len(bad)
+    L[L.geometry.name] = g; print('spikes taken out of roads', out)
+
+
 class Network:
     """ways[i] = (d, xy, z, h) along OSM line i: distance, position, surface height, and height above the ground's own road surface."""
     def __init__(s, L, tags, nodes, T):
-        s.tags, s.T, s.geo = tags, T, L.geometry.values; s.nodes = nodes; s.xy = [shapely.get_coordinates(g) for g in s.geo]
+        s.tags, s.T, s.nodes = tags, T, nodes; spikes(L, tags, nodes); s.geo = L.geometry.values; s.xy = [shapely.get_coordinates(g) for g in s.geo]
         s.use = [i for i, t in enumerate(tags) if (k := kind(t)) and (k[0] != 'path' and not hidden(t) or tunnel(t)) and len(s.xy[i]) == len(nodes[i]) and s.geo[i].length > .5]
         s.under = {i for i in s.use if hidden(tags[i])}; s.cls = {i: kind(tags[i])[0] for i in s.use}; s.half = {i: kind(tags[i])[1] / 2 for i in s.use}
         s.links = {}; s.long = {i: length(s.xy[i]) for i in s.use}; s.lifted(); s.K = Kerbs(s); s.crossings(); s.sample(); s.solve()

@@ -64,13 +64,13 @@ struct V {
 // What travels from vertex to pixel, per kind: every unused number here costs time on each of millions of vertices.
 struct WallV { @builtin(position) pos: vec4f, @location(0) rel: vec3f, @location(1) uv: vec2f, @location(2) @interpolate(flat) normal: vec3f, @location(3) @interpolate(flat) id: u32, @location(4) @interpolate(flat) len: f32 }
 struct FaceV { @builtin(position) pos: vec4f, @location(0) rel: vec3f, @location(1) uv: vec2f, @location(2) @interpolate(flat) normal: vec3f, @location(3) @interpolate(flat) id: u32, @location(4) @interpolate(flat) mat: u32, @location(5) @interpolate(flat) len: f32, @location(6) soft: vec2f }
-struct TreeV { @builtin(position) pos: vec4f, @location(0) rel: vec3f, @location(1) uv: vec2f, @location(2) soft: vec3f, @location(3) at: vec3f, @location(4) @interpolate(flat) kind: u32 }
+struct TreeV { @builtin(position) pos: vec4f, @location(0) rel: vec3f, @location(1) uv: vec2f, @location(2) soft: vec3f, @location(3) at: vec3f, @location(4) @interpolate(flat) kind: u32, @location(5) @interpolate(flat) foot: vec2f }
 fn wallOut(v: V) -> WallV { return WallV(v.pos, v.rel, v.uv, v.normal, v.id, v.len); }
 fn faceOut(v: V) -> FaceV { return FaceV(v.pos, v.rel, v.uv, v.normal, v.id, v.mat, v.len, v.soft.xy); }
-fn treeOut(v: V) -> TreeV { return TreeV(v.pos, v.rel, v.uv, v.soft, v.at, v.id | (v.mat << 8u)); }
+fn treeOut(v: V) -> TreeV { return TreeV(v.pos, v.rel, v.uv, v.soft, v.at, v.id | (v.mat << 8u), v.normal.xy); }
 fn wallIn(w: WallV) -> V { var v: V; v.rel = w.rel; v.uv = w.uv; v.normal = w.normal; v.id = w.id; v.mat = M_WALL; v.len = w.len; return v; }
 fn faceIn(f: FaceV) -> V { var v: V; v.rel = f.rel; v.uv = f.uv; v.normal = f.normal; v.id = f.id; v.mat = f.mat; v.len = f.len; v.soft = vec3f(f.soft, 0.0); return v; }
-fn treeIn(t: TreeV) -> V { var v: V; v.rel = t.rel; v.uv = t.uv; v.soft = t.soft; v.at = t.at; v.id = t.kind & 255u; v.mat = t.kind >> 8u; return v; }
+fn treeIn(t: TreeV) -> V { var v: V; v.rel = t.rel; v.uv = t.uv; v.soft = t.soft; v.at = t.at; v.id = t.kind & 255u; v.mat = t.kind >> 8u; v.normal = vec3f(t.foot, 0.0); return v; }
 fn dead() -> V { var o: V; o.pos = vec4f(0.0, 0.0, -1.0, 1.0); return o; }
 fn origin(c: Cluster) -> vec3f { return vec3f(vec2f(c.ox, c.oy) - view.camFloor.xy, 0.0) - view.camFrac.xyz; }
 const M_WALL = 100u; const M_TREE = 101u;
@@ -217,7 +217,8 @@ fn tree(vi: u32, slot: u32, per: u32, detail: u32) -> V {
   v.rel = local + origin(c);
   v.pos = view.vp * vec4f(v.rel, 1.0);
   v.uv = vec2f(h, l.tone); v.soft = l.n; v.at = l.p + vec3f(xy, 0.0);
-  v.normal = vec3f(0.0); v.mat = select(M_TREE, M_BARK, l.bark); v.id = sp; v.len = 0.0;
+  v.normal = vec3f(v.rel.xy - l.p.xy, 0.0);                                      // where it stands: a crown takes one zone, the one it grows in
+  v.mat = select(M_TREE, M_BARK, l.bark); v.id = sp; v.len = 0.0;
   return v;
 }
 `;
@@ -293,8 +294,8 @@ fn finish(c: vec3f, rel: vec3f) -> vec4f {
 }
 fn ambient(n: vec3f) -> vec3f { return mix(scene.ground.rgb, scene.skyTop.rgb * 0.55 + scene.skyLow.rgb * 0.45, n.z * 0.5 + 0.5) * 0.62; }
 
-/** Tint a surface by the zone under it. back is how far (m) to look behind a wall, so its own parcel is read, not the road's; walls take the nearest cell as it is. */
-fn zoned(base: vec3f, rel: vec3f, back: vec2f, strength: f32, wall: bool) -> vec3f {
+/** Tint a surface by the zone under it. back is how far (m) to look behind a wall, so its own parcel is read, not the road's; walls and trees take the nearest cell as it is. */
+fn zoned(base: vec3f, rel: vec3f, back: vec2f, strength: f32, nearest: bool) -> vec3f {
   if (!OVERLAY) { return base; }
   let q = (rel.xy + view.camFrac.xy + (view.camFloor.xy - plan.origin) + back) * vec2f(1.0, -1.0) / plan.cell;      // cells from the north-west corner
   let px = length(rel) / view.px / plan.cell;                                                                        // cells a pixel spans
@@ -304,7 +305,7 @@ fn zoned(base: vec3f, rel: vec3f, back: vec2f, strength: f32, wall: bool) -> vec
     // One fetch gives the four nearest cells. Mostly they agree; at an edge the zone with most say wins, which rounds off the grid's steps.
     let side = step(plan.half, q.x); let at = vec2f(q.x - side * plan.half, q.y); let f = fract(at - 0.5);
     var near: vec4f;
-    if (wall) { near = plan.colours[textureLoad(planZones, clamp(vec2i(at), vec2i(0), vec2i(vec2f(plan.half, plan.size.y)) - 1), i32(side), 0).r]; }
+    if (nearest) { near = plan.colours[textureLoad(planZones, clamp(vec2i(at), vec2i(0), vec2i(vec2f(plan.half, plan.size.y)) - 1), i32(side), 0).r]; }
     else {
     let z = textureGather(0, planZones, planSamp, at / vec2f(plan.half, plan.size.y), i32(side));   // south-west, south-east, north-east, north-west
     near = plan.colours[z.x];
@@ -605,7 +606,8 @@ fn leaves(v: V, fine: bool) -> vec4f {
   }
   var rough = vec3f(0.0); if (near > 0.0) { rough = (vec3f(g, noise3(v.at * 1.15 + 9.0), g2) - 0.5) * 0.9 * near; }
   n = normalize(n + rough + vec3f(0, 0, 0.35));
-  let c = mix(hex(lo[sp]), hex(hi[sp]), clamp(v.uv.x * 0.55 + clump * 0.65 - 0.1, 0.0, 1.0)) * mix(0.5, 1.12, v.uv.y) * mix(1.0, 0.62 + 0.76 * clump, near);
+  let leaf = zoned(mix(hex(lo[sp]), hex(hi[sp]), clamp(v.uv.x * 0.55 + clump * 0.65 - 0.1, 0.0, 1.0)), vec3f(v.normal.xy, v.rel.z), vec2f(0.0), 0.72, true);
+  let c = leaf * mix(0.5, 1.12, v.uv.y) * mix(1.0, 0.62 + 0.76 * clump, near);
   return finish(c * (ambient(n) + scene.sunCol.rgb * sunlight(v.rel, n)), v.rel);
 }
 @fragment fn fsTree(t: TreeV) -> @location(0) vec4f { return leaves(treeIn(t), false); }

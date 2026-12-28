@@ -56,7 +56,7 @@ async function start() {
   const [sunrise, sunset] = [[5, 1], [21, -1]].map(([h, step]) => { let t = h!; while (sunDirection(day, t)[2] < -.0145) t += step! / 120; return t; }) as [number, number];
   const resize = () => { cam.w = innerWidth; cam.h = innerHeight; invalidate(); };
 
-  // Frames are drawn only while something changes. While moving, resolution drops a step when frames keep arriving late, and returns when they stop; at rest it is always full.
+  // Frames are drawn only while something changes. While moving, edges are not smoothed, and resolution drops a step when frames keep arriving late; at rest both are always full.
   // GPU timings are no guide here: the GPU lowers its clock when lightly loaded, so easy frames look slow.
   const STEPS = [.5, .6, .7, .8, .9, 1];
   function steady(gap: number) {
@@ -73,12 +73,12 @@ async function start() {
     const walking = walker.tick(dt), moving = cam.update(dt) || walking;
     if (moving || dirty) {
       dirty = false; frames++;
-      if (moving) { idle = 0; steady(gap); r.scale = motion; }
+      if (moving) { idle = 0; steady(gap); r.scale = motion; r.smooth = false; }
       r.render(cam); dirty = r.pending; labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
       if (now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
     } else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
-    else if (++idle === 8 && r.scale < 1) { r.scale = 1; dirty = true; }
+    else if (++idle === 8 && !r.smooth) { r.scale = 1; r.smooth = true; dirty = true; }
     if (moving || dirty || idle < 10) requestAnimationFrame(frame);
     else { running = false; fps = 0; showStats(); save(); }
   }

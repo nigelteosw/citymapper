@@ -13,6 +13,7 @@ import shapely
 import shapely.affinity
 import faith
 import icons
+import malls
 from faith import key
 from shapes import _along, _beam, _cap, _edges, _lathe, _post, _quad, _solid, _wall
 
@@ -20,10 +21,10 @@ FLYER = 'w230082125'
 ARTSCI = 'w261191086'
 STADIUM = 'w530727666'
 TAMPINES = 'w231670457'
-OWNED = {FLYER, ARTSCI, STADIUM, TAMPINES, *icons.MODELS}
+OWNED = {FLYER, ARTSCI, STADIUM, TAMPINES, *icons.MODELS, *malls.MODELS}
 TREES = {}
 #: storeys and year opened, for the card. Structures without floors carry none.
-FACTS = {STADIUM: (0, 1989), TAMPINES: (7, 2017), FLYER: (0, 2008), ARTSCI: (0, 2011), **{k: m[2:] for k, m in icons.MODELS.items()}}
+FACTS = {STADIUM: (0, 1989), TAMPINES: (7, 2017), FLYER: (0, 2008), ARTSCI: (0, 2011), **{k: m[2:] for k, m in icons.MODELS.items()}, **{k: m[2:4] for k, m in malls.MODELS.items()}}
 
 
 def flyer(geom, z):
@@ -303,7 +304,7 @@ def bridges(named, T):
         yield name, year, where, float(m[0]), float(m[1]), fn(p, wide, T)
 
 
-def claim(B, T, keep, base, h, s):
+def claim(B, T, parent, keep, base, h, s):
     """Take over the pieces OSM uses to approximate these, and remember where they stand."""
     import json, os
     from common import WORK
@@ -327,7 +328,7 @@ def claim(B, T, keep, base, h, s):
             h[f] = high; keep[f] = True; base[f] = icons.RAISED.get(osm, 0)
             if osm in icons.PIECES:                       # pieces OSM stacks up to suggest the same shape
                 for i in np.nonzero((B.src == 'part').values & (base >= icons.PIECES[osm]) & shapely.contains(G[f], shapely.centroid(G)))[0]: keep[i] = False
-    faith.find(B, T, keep, base, h, s)
+    faith.find(B, T, keep, base, h, s); malls.find(B, parent, keep, base, h, s)
     # grove pieces: tagged with grass walls; group concentric rings
     g = [i for i, t in enumerate(T) if t.get('building:material') == 'grass' and t.get('building:colour') == '#76c82e']
     c = shapely.get_coordinates(shapely.centroid(G[g])); left = set(range(len(g))); trees = {}
@@ -345,12 +346,12 @@ def claim(B, T, keep, base, h, s):
 def load():
     import json
     from common import WORK
-    TREES.update(json.load(open(f'{WORK}/supertrees.json'))); OWNED.update(TREES); faith.load(); OWNED.update(faith.SITES)
+    TREES.update(json.load(open(f'{WORK}/supertrees.json'))); OWNED.update(TREES); faith.load(); malls.load(); OWNED.update(faith.SITES)
 
 
 def source(osm, s):
     """Where the card says the height comes from: 5 is judged from photos."""
-    return 5 if osm == TAMPINES or int(s) == 4 and faith.SITES.get(osm, ' ')[0] == 'photo' else int(s)
+    return 5 if osm == TAMPINES or int(s) == 4 and osm in malls.MODELS or int(s) == 4 and faith.SITES.get(osm, ' ')[0] == 'photo' else int(s)
 
 
 def name(osm, t):
@@ -363,6 +364,7 @@ def core(osm, geom):
     if osm == STADIUM: return shapely.affinity.scale(shapely.minimum_rotated_rectangle(geom), .84, .84)
     if osm in icons.CORES: return icons.CORES[osm](geom)
     if osm in faith.SITES: return faith.core(osm, geom)
+    if osm in malls.MODELS: return malls.core(osm, geom)
 
 
 def build(osm, geom, h, z):
@@ -372,4 +374,5 @@ def build(osm, geom, h, z):
     if osm == TAMPINES: return tampines(geom, z)
     if osm in icons.MODELS: return icons.MODELS[osm][0](geom, z)
     if osm in faith.SITES: return faith.build(osm, geom, z).out(icons.Walls)
+    if osm in malls.MODELS: return malls.build(osm, geom, z).out(icons.Walls)
     x, y, R, H = TREES[osm]; return supertree(x, y, R, H, z)

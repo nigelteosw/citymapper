@@ -199,6 +199,11 @@ def init():
     global SCHOOL, SCHOOLS; SCHOOLS = gpd.read_file(f'{WORK}/schools.gpkg'); SCHOOLS = SCHOOLS.iloc[np.argsort(SCHOOLS.area)].reset_index(drop=True); SCHOOL = shapely.STRtree(SCHOOLS.geometry.values)   # smallest grounds first
 
 
+def solid(material, c):
+    """Whether a tall building has small windows in a wall of its mapped colour, not a glass front. With no material mapped, only a warm colour is taken for stone."""
+    return material in ('stone', 'concrete', 'brick', 'granite', 'marble', 'plaster', 'tiles') or material in (None, 'metal') and (c >> 16) - (c & 255) >= 12
+
+
 def bake(ij):
     i, j = ij; s = Tile(i, j); box = shapely.box(s.x, s.y, s.x + TILE, s.y + TILE)
     sg = G['SG'].intersects(box); M = G['M']
@@ -282,6 +287,7 @@ def bake(ij):
         wc, rc = colour(t.get('building:colour')), colour(t.get('roof:colour'))
         flag = (1 << 30 if wc is not None else 0) | int(COOL[r]) << 28
         if t.get('building:material') in ('grass', 'metal', 'steel') and b.kind == 'other' or t.get('building') == 'stadium' or 'man_made' in t or 'artwork_type' in t or (b.h - b.base) < 2.2 or b.geometry.area < 9: flag |= 1 << 31   # no windows
+        if wc is not None and solid(t.get('building:material'), wc): flag |= 1 << 29
         pt = json.loads(B.t.iloc[b.parent]) if b.parent >= 0 else {}
         if pt.get('leisure') == 'stadium' or pt.get('building') == 'stadium': flag |= 1 << 31                      # stepped rings of a dome, not storeys
         bl.append(((wc or 0) | KIND.index(b.kind) << 24 | flag, (rc or 0) | int(b.s) << 24 | (1 << 30 if rc is not None else 0),

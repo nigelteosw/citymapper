@@ -383,7 +383,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   let e = vec2f(-v.normal.y, v.normal.x);
   let dn = max(-dot(v.rel, v.normal), 1e-3); let ray = clamp(vec2f(dot(v.rel.xy, e), v.rel.z) / dn, vec2f(-6.0), vec2f(6.0));
   let sn = max(dot(scene.sun.xyz, v.normal), 0.02); let sun = clamp(vec2f(dot(scene.sun.xy, e), scene.sun.z) / sn, vec2f(-8.0), vec2f(8.0));
-  let tower = kind == 3u && H > 45.0; let flats = kind == 1u || (kind == 0u && H > 14.0);
+  let masonry = kind == 3u && ((b.wall >> 29u) & 1u) == 1u; let tower = kind == 3u && H > 45.0 && !masonry; let flats = kind == 1u || (kind == 0u && H > 14.0);
   let ground = floor_ < 1.0; let edge = select(1.0, 0.0, L < 1.2);
 
   var bay = 3.0; var lo = vec2f(0.7, 0.95); var hi = vec2f(2.3, fh - 0.45); var d = 0.18;
@@ -406,6 +406,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
     if (fract((k + floor(rnd * 3.0)) / 3.0) < 0.3) { lo = vec2f(0.15, 0.2); hi = vec2f(4.05, fh - 0.25); d = 1.3; solid = 1.05; frame = 0.07; split = 2.0; }
     else { lo.x = 0.7; hi.x = 3.5; lo.y = 0.7; split = 2.0; }
   } else if (tower) { bay = 1.5; lo = vec2f(0.05, 0.75); hi = vec2f(1.45, fh - 0.06); d = 0.07; frame = 0.0; gloss = 1.0; glass = mix(hex(0x54758cu), hex(0x64827eu), rnd); split = 0.0; }
+  else if (masonry && H > 20.0) { bay = 3.0; lo = vec2f(0.75, 1.0); hi = vec2f(2.25, fh - 0.75); split = 0.0; gloss = 0.6; }
   else if (kind == 3u) { bay = select(3.6, 7.5, rn2 > 0.5); lo = vec2f(0.25, 1.0); hi = vec2f(bay - 0.25, fh - 0.5); split = 2.0; gloss = 0.6; }
   else if (kind == 4u) { bay = 6.0; lo = vec2f(0.3, 1.5); hi = vec2f(5.7, fh - 0.6); split = 3.0; }
   else if (kind == 8u) { bay = 8.0; lo = vec2f(0.2, 1.1); hi = vec2f(7.8, fh - 0.35); d = 5.0; glass = hex(0x3a3c3fu); gloss = 0.0; frame = 0.0; split = 0.0; }

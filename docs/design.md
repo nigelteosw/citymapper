@@ -14,6 +14,8 @@ Shapes were checked against photos (Wikimedia Commons). The Flyer, Supertrees, A
 
 Places of worship: 161 churches, mosques, temples and synagogues are modelled one by one in `pipeline/places.py`, from the parts in `worship.py` (spires, domes, minarets, swallowtail roofs, gopurams). Photos were looked at for shape and colour only; none are in the data. Sizes come from the mapped outline. Heights are the mapped ones where the photos agree, otherwise judged by eye, and the card then says so. About 350 more had no usable photo: `faith.py` gives them the usual features of their religion on their own outline and height, so they show what a place is, not exactly how it looks. `data/work/worship.json` lists which is which.
 
+Malls are modelled the same way in `malls.py`, which keeps the outlines of the pieces OpenStreetMap maps and takes heights, colours and skins from photos. A tall shop or office building gets a glass front unless its mapped material is stone, concrete or the like, or its mapped colour is warm; then it keeps that colour, with small windows.
+
 Height, first available:
 1. OSM `height`
 2. HDB official storey count

@@ -83,9 +83,9 @@ ids, own = B.osm.values, B.src.isin(['osm', 'part', 'ml']).values
 parent = np.where((B.parent.values >= 0) & own[B.parent.values], ids[B.parent.values], '')
 O = B[own & (B.keep.values | (B.src == 'osm').values)].copy(); O['parent_osm_id'] = parent[O.index]
 from landmarks import FLYER, ARTSCI, STADIUM, TAMPINES
-import faith, icons
+import faith, icons, malls
 T = [json.loads(t) for t in O.t]; auto = O.osm.str.startswith('auto:')
-faith.load(); eye = np.array([faith.SITES.get(faith.key(o, g), ' ')[0] == 'photo' for o, g in zip(O.osm, O.geometry)]) & (O.s.values == 4)
+faith.load(); eye = np.array([faith.SITES.get(faith.key(o, g), ' ')[0] == 'photo' for o, g in zip(O.osm, O.geometry)]) & (O.s.values == 4) | O.osm.isin(malls.MODELS).values & (O.s.values == 4)
 SOURCE = np.array(['tagged in OpenStreetMap', None, 'storeys in OpenStreetMap', 'measured by satellite, 2023', 'estimated from building type'], object)
 assert not (O.s == 1).any(), 'official HDB heights must not enter the OpenStreetMap file'
 pick = lambda *k: clean(pd.Series([next((t[q] for q in k if t.get(q)), None) for t in T], index=O.index, dtype=object))

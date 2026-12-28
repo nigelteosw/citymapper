@@ -130,3 +130,28 @@ test('traffic keeps left, keeps to speed limits, and is fastest on expressways',
   }
   assert.ok(left > 40 && right === 0, `${left} left, ${right} right`);
 });
+
+/** A flyover running east at height 8, 10 m wide with a parapet along its north side, ramped down to the ground at x = 100. */
+const flyover = async () => {
+  const { raised, Surfaces } = await import('../src/surfaces.ts'), out: number[] = [];
+  const v = (x: number, y: number) => ((x + 512) * 32 | ((y + 512) * 32) << 16) >>> 0, h = (z: number) => Math.round((z + 60) * 100);
+  const quad = (m: number, ...p: [number, number, number][]) => { for (const [a, b, c] of [[0, 1, 2], [0, 2, 3]] as const) out.push(v(p[a]![0], p[a]![1]), v(p[b]![0], p[b]![1]), v(p[c]![0], p[c]![1]), (h(p[a]![2]) | h(p[b]![2]) << 16) >>> 0, (h(p[c]![2]) | m << 16) >>> 0, 0); };
+  quad(33, [0, 10, 0], [100, 10, 0], [100, 20, 0], [0, 20, 0]); out.length = 0;
+  quad(33, [200, 10, 8], [300, 10, 8], [300, 20, 8], [200, 20, 8]); quad(33, [100, 10, .3], [200, 10, 8], [200, 20, 8], [100, 20, .3]); quad(45, [200, 20, 8], [300, 20, 8], [300, 20, 9], [200, 20, 9]);
+  const s = new Surfaces(() => 0); s.add(0, 0, raised(Uint32Array.from(out))!); return s;
+};
+test('a flyover holds what is on it and lets what is under it through', async () => {
+  const { ROAD } = await import('../src/surfaces.ts'), s = await flyover();
+  assert.deepEqual(s.at(250, 15, 8.2), { z: 8, deck: true }); assert.deepEqual(s.at(250, 15, .3), { z: ROAD, deck: false }); assert.equal(s.over(250, 15, .3), 8); assert.equal(s.over(250, 40, .3), Infinity);
+  assert.deepEqual(s.at(5e4, 5e4, 3), { z: ROAD, deck: false }, 'the ground where no tile has arrived');
+  let z = ROAD; for (let x = 90; x < 299; x += .5) z = s.at(x, 15, z).z; assert.equal(z, 8, 'driven up the ramp');
+  assert.equal(s.sides(250, 19.5, 8, 1).length, 2); assert.equal(s.sides(250, 19.5, 0, 1).length, 0, 'out of reach below');
+  const p = s.hit([250, -85, 108], [0, Math.SQRT1_2, -Math.SQRT1_2])!; assert.ok(Math.abs(p[2] - 8) < 1e-3 && Math.abs(p[1] - 15) < 1e-3, `${p}`);
+});
+test('walkers go up a ramp, along the bridge, and stay on it at the edges', async () => {
+  const { Walker } = await import('../src/walk.ts'), s = await flyover(), cam = { goal: { x: 90, y: 15 } }, w = new Walker(cam as never, () => [], () => 0, s);
+  w.land(90, 15); for (let i = 0; i < 160; i++) w.move(1, 0); assert.equal(w.feet, 8); assert.ok(cam.goal.x > 245);
+  for (let i = 0; i < 20; i++) w.move(.3, -1); assert.equal(w.feet, 8, 'did not fall off the open side'); assert.ok(cam.goal.y >= 9.9, `${cam.goal.y}`); assert.ok(cam.goal.x > 251, 'slid along it');
+  for (let i = 0; i < 20; i++) w.move(0, 1); assert.ok(cam.goal.y < 19.5, 'stopped by the parapet');
+  Object.assign(cam.goal, { x: 250, y: 0 }); w.land(250, 0); for (let i = 0; i < 40; i++) w.move(0, 1); assert.ok(cam.goal.y > 35 && w.feet < 1, 'walked underneath');
+});

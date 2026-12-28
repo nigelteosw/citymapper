@@ -29,6 +29,8 @@ const TOUR: [string, string, Pose][] = [
   ['Kallang', 'Indoor Stadium and Sports Hub', { x: 32560, y: 31480, dist: 480, yaw: .4, pitch: .42 }],
   ['Our Tampines Hub', 'Community hub round a football pitch', { x: 39918, y: 37250, dist: 420, yaw: .4, pitch: .6 }],
 ];
+/** Small screens; the same test as in style.css. */
+const PHONE = '(max-width: 700px), (max-height: 500px)';
 const parse = (h: string) => { const v = h.slice(1).split(',').map(Number); return v.length >= 5 && v.every(Number.isFinite) ? v : null; };
 
 function fail(title: string, text: string) { const f = $('fail'); f.hidden = false; f.innerHTML = `<h2>${title}</h2><p>${esc(text)}</p>`; }
@@ -54,7 +56,13 @@ async function start() {
   const time = (h: number) => `${String(Math.floor(h) % 24).padStart(2, '0')}:${String(Math.floor(h % 1 * 60 + .01)).padStart(2, '0')}`;
   const setSun = () => { r.sun = sunDirection(day, hour); $('clock').textContent = time(hour); document.documentElement.classList.toggle('night', r.sun[2] < -.02); invalidate(); };
   const [sunrise, sunset] = [[5, 1], [21, -1]].map(([h, step]) => { let t = h!; while (sunDirection(day, t)[2] < -.0145) t += step! / 120; return t; }) as [number, number];
-  const resize = () => { cam.w = innerWidth; cam.h = innerHeight; invalidate(); };
+  const resize = () => { cam.w = innerWidth; cam.h = innerHeight; cover(); invalidate(); };
+  /** Tell the labels which parts of the screen are under panels. True if that has changed. */
+  const cover = () => {
+    const was = String(labels.covered);
+    labels.covered = [...document.querySelectorAll('.search > :not(#results), .nav > *, .over, .time, .tools, #legend, #strip')].map((e) => e.getBoundingClientRect()).filter((b) => b.width).map((b) => [b.left, b.top, b.right, b.bottom]);
+    return String(labels.covered) !== was;
+  };
 
   // Frames are drawn only while something changes. While moving, edges are not smoothed, and resolution drops a step when frames keep arriving late; at rest both are always full.
   // GPU timings are no guide here: the GPU lowers its clock when lightly loaded, so easy frames look slow.
@@ -72,15 +80,17 @@ async function start() {
     const gap = now - last, dt = Math.max(0, Math.min(.1, gap / 1000)); last = now;
     const walking = walker.tick(dt), moving = cam.update(dt) || walking;
     if (moving || dirty) {
-      dirty = false; frames++;
+      dirty = false; frames++; let again = false;
+      if (cam.walk) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
+      if (now - looked > 200) { looked = now; loader.look(); }
       if (moving) { idle = 0; steady(gap); r.scale = motion; r.smooth = false; }
-      r.render(cam); dirty = r.pending; labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
+      r.render(cam); dirty = r.pending || again; labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
       if (now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
     } else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
     else if (++idle === 8 && !r.smooth) { r.scale = 1; r.smooth = true; dirty = true; }
     if (moving || dirty || idle < 10) requestAnimationFrame(frame);
-    else { running = false; fps = 0; showStats(); save(); }
+    else { running = false; fps = 0; loader.look(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
   }
   let barHtml = '';
   /** Name what is in view, and draw a scale bar for the middle of the screen. */
@@ -91,7 +101,10 @@ async function start() {
   }
   const link = () => { const g = cam.goal; return '#' + [Math.round(g.x), Math.round(g.y), Math.round(g.dist), g.yaw.toFixed(3), g.pitch.toFixed(3), hour].join(','); };
   const save = () => { if (!cam.walk) history.replaceState(null, '', link()); };
-  const loader = new Loader(m, r, () => [cam.goal.x, cam.goal.y], () => { idle = 0; invalidate(); showStats(); });
+  /** When the loader last looked at the view; and whether every wall round a walker had arrived by the last frame. */
+  let looked = 0, clear = false;
+  const view = () => { const c = cam.ahead(); return { eye: c.eye, planes: c.planes, x: c.cur.x, y: c.cur.y, dist: c.cur.dist, px: c.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(FOV / 2)) }; };
+  const loader = new Loader(m, r, view, () => { idle = 0; invalidate(); showStats(); });
   const needle = document.querySelector<SVGElement>('#north svg')!, tilt = $('tilt'), where = $('where'), bar = $('bar'), walkBtn = $('walk'), hint = $('hint');
   const walker = new Walker(cam, () => loader.tiles, (x, y) => terrain.at(x, y));
   let hintTimer = 0;
@@ -107,13 +120,14 @@ async function start() {
   const visitEntry = (e: Entry) => visit({ x: e[2], y: e[3], dist: e[4] === 'area' ? 5000 : e[4] === 'subzone' ? 2200 : Math.max(420, (e[6] - terrain.at(e[2], e[3])) * 3.5), pitch: Math.min(.6, Math.max(.35, cam.goal.pitch)) });
   addEventListener('popstate', () => { const v = parse(location.hash); if (!v) return; if (cam.walk) street(false); cam.travel({ x: v[0]!, y: v[1]!, dist: v[2]!, yaw: v[3]!, pitch: v[4]! }); invalidate(); });
 
-  let placing = false;
+  let placing = false, sheet: '' | 'layers' | 'key' = '';
   const arm = (on: boolean) => { placing = on; canvas.classList.toggle('place', on); walkBtn.setAttribute('aria-pressed', String(on || cam.walk)); };
   function street(on: boolean) {
     cam.walk = on; walker.stop(); arm(false); document.body.classList.toggle('street', on); walkBtn.querySelector('span')!.textContent = on ? 'Exit' : 'Walk'; if (!on) say('', 0);
   }
   function land(x: number, y: number) {
-    save(); const [a, b] = walker.open(x, y); arm(false); say('', 0);
+    save(); const [a, b] = loader.ready(x, y) ? walker.open(x, y) : [x, y]; clear = false; arm(false);   // if walls are still to come, step clear of them once they have
+    say('', 0);
     cam.travel({ x: a, y: b, dist: 40, pitch: .12 }, () => {
       street(true); Object.assign(cam.goal, { x: a, y: b, dist: 120, pitch: .02 }); Object.assign(cam.cur, cam.goal);
       say(touch ? 'Tap a spot to walk there. Drag to look around.' : 'Click a spot to walk there, or use W A S D. Drag to look, hold Shift to run, Esc to leave.', 8000);
@@ -121,7 +135,7 @@ async function start() {
   }
   const leave = () => { if (placing) { arm(false); say('', 0); } else if (cam.walk) { street(false); cam.interrupt(); Object.assign(cam.goal, { dist: 40, pitch: .12 }); Object.assign(cam.cur, cam.goal); cam.travel({ dist: 700, pitch: .55 }); invalidate(); } };
   walkBtn.onclick = () => { if (placing || cam.walk) leave(); else { arm(true); if (cam.goal.dist > 2500) visit({ dist: 1500, pitch: .8 }); say(`${touch ? 'Tap' : 'Click'} a street to stand there`, 0); } };
-  window.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Escape' && !(e.target instanceof HTMLInputElement) && !info.open) leave(); });
+  window.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Escape' && !(e.target instanceof HTMLInputElement) && !info.open) { if (sheet) open(''); else leave(); } });
   const zoomBy = (f: number) => { cam.interrupt(); cam.zoom(f, cam.w / 2, cam.h / 2); invalidate(); };
   $('zin').onclick = () => zoomBy(.55); $('zout').onclick = () => zoomBy(1.8); $('home').onclick = () => visit(ISLAND);
   $('locate').onclick = () => {
@@ -143,16 +157,16 @@ async function start() {
 
   /** Say what is being downloaded, but only when something has to be. */
   function showDownload(left: number) {
-    const box = $('data'), need = Math.ceil(loader.need), stuck = loader.stuck > 0; box.hidden = !left || !(need > 1 || stuck); if (box.hidden) return;
-    const title = stuck ? 'Some of the map is not loading' : `Downloading the map: ${Math.min(need, Math.floor(loader.got))} of ${need} MB`;
-    const text = stuck ? 'Still trying. If this stays, check your connection or reload the page.' : 'Buildings appear as they arrive. The map is saved in this browser, so your next visit is quicker.';
+    const box = $('data'), need = Math.ceil(loader.got + loader.left), stuck = loader.stuck > 0; box.hidden = !left || !(need > (loader.settled ? 5 : 1) || stuck); if (box.hidden) return;
+    const title = stuck ? 'Some of the map is not loading' : `Downloading this area: ${Math.min(need, Math.floor(loader.got))} of ${need} MB`;
+    const text = stuck ? 'Still trying. If this stays, check your connection or reload the page.' : 'Other areas load as you go to them. Each is saved in this browser, so it opens quicker next time.';
     const [b, s] = box.children as unknown as [HTMLElement, HTMLElement]; if (b.textContent !== title) b.textContent = title; if (s.textContent !== text) s.textContent = text;
   }
   function showStats() {
     const left = loader.remaining, s = r.stats, parts: string[] = [];
-    const done = Math.round((1 - left / m.tiles.length) * 100), load = $('load'); load.hidden = !left; load.setAttribute('aria-valuenow', String(done)); (load.firstElementChild as HTMLElement).style.width = done + '%';
+    const done = Math.round((1 - left / loader.inView) * 100), load = $('load'); load.hidden = !left; load.setAttribute('aria-valuenow', String(done)); (load.firstElementChild as HTMLElement).style.width = done + '%';
     if (left) parts.push(`Loading ${done}%`);
-    if (loader.stuck) parts.push(`${loader.stuck} tiles are being retried`);
+    if (loader.stuck) parts.push(`${loader.stuck} map files are being retried`);
     showDownload(left);
     if (fps > 1) parts.push(`${Math.round(fps)} fps`);
     if (s.gpuMs) parts.push(`${s.gpuMs.toFixed(1)} ms GPU`);
@@ -204,23 +218,62 @@ async function start() {
   hourEl.style.setProperty('--sky', `linear-gradient(90deg,${[stop('#16263f', sunrise - .9), stop('#e58a4e', sunrise), stop('#8cc4e6', sunrise + 1.4), stop('#8cc4e6', sunset - 1.4), stop('#e58a4e', sunset), stop('#16263f', sunset + .9)]})`);
   for (const [id, h] of [['rise', sunrise], ['set', sunset]] as const) { $(id).textContent = time(h); $(id).style.left = along(h); $(id).title = id === 'rise' ? 'Sunrise' : 'Sunset'; }
   hourEl.oninput = () => { hour = +hourEl.value; setSun(); };
-  const RAMP = 'linear-gradient(90deg,#2b3a67,#2f6f8f,#3fa38a,#a9c25a,#f0b44c,#e4572e)', legend = $('legend'), modeEl = $<HTMLSelectElement>('mode');
+  const RAMP = 'linear-gradient(90deg,#2b3a67,#2f6f8f,#3fa38a,#a9c25a,#f0b44c,#e4572e)', legend = $('legend'), key = legend.lastElementChild as HTMLElement, modeEl = $<HTMLSelectElement>('mode');
   const showLegend = () => {
-    legend.hidden = r.mode === 0 && !planOn; legend.innerHTML = '';
+    legend.hidden = r.mode === 0 && !planOn; key.innerHTML = ''; if (legend.hidden && sheet === 'key') open('');
     const bar = (a: string, b: string, note = '') => `<div class="bar" style="background:${RAMP}"></div><div class="ends"><span>${a}</span><span>${b}</span></div>${note}`;
-    if (r.mode === 1) legend.innerHTML = bar('Low', '280 m');
-    if (r.mode === 2) legend.innerHTML = bar('1960', '2026', '<div class="key" style="margin-top:6px"><i style="background:#aaa"></i>Not known (most private buildings)</div>');
-    if (r.mode === 3) legend.innerHTML = HEIGHT_SOURCES.map((s, i) => `<div class="key"><i style="background:${['#2f7f79', '#3b6fb6', '#7fb069', '#e0a83a', '#b8b2a9'][i]}"></i>${s}</div>`).join('');
-    if (planOn) legend.innerHTML += `<div class="zones"><b>Master Plan land use</b>${groups(plan.info!.zones).map(([names, c]) => `<div class="key"><i style="background:${c}"></i>${esc(names)}</div>`).join('')}</div>`;
+    if (r.mode === 1) key.innerHTML = bar('Low', '280 m');
+    if (r.mode === 2) key.innerHTML = bar('1960', '2026', '<div class="key" style="margin-top:6px"><i style="background:#aaa"></i>Not known (most private buildings)</div>');
+    if (r.mode === 3) key.innerHTML = HEIGHT_SOURCES.map((s, i) => swatch(s, SOURCE_COLOURS[i]!)).join('');
+    if (planOn) key.innerHTML += `<div class="zones"><div class="head"><b>Master Plan land use</b><button class="all">Show all</button></div><p>Choose land uses to highlight</p>${plan.info!.zones.map(([n, c]) => chip(n, c, [n])).join('')}</div>`;
+    marks();
+    void showStrip();
   };
+  const SOURCE_COLOURS = ['#2f7f79', '#3b6fb6', '#7fb069', '#e0a83a', '#b8b2a9'], swatch = (s: string, c: string) => `<div class="key"><i style="background:${c}"></i>${esc(s)}</div>`;
+  // Any land uses picked from the legend are highlighted and the rest of the map goes grey. With none picked, all are coloured.
+  const picks = new Set<string>(); let shading = false, again = false;
+  const chip = (s: string, c: string, zones: string[]) => `<button class="key" data-zones="${esc(zones.join('|'))}" aria-pressed="${zones.every((z) => picks.has(z))}"><i style="background:${c}"></i><span>${esc(s)}</span></button>`;
+  const marks = () => { document.body.classList.toggle('picking', picks.size > 0); key.querySelectorAll<HTMLElement>('[data-zones]').forEach((b) => b.setAttribute('aria-pressed', String(picks.has(b.dataset['zones']!)))); };
+  async function shade() {
+    again = true; if (shading) return; shading = true;   // quick taps are drawn together
+    try { while (again) { again = false; const only = plan.info!.zones.flatMap(([n], i) => picks.has(n) ? [i + 1] : []), levels = await plan.levels(only); if (planOn && !again) { r.shadePlan(plan.info!, levels, only); invalidate(); } } }
+    catch (e) { console.error(e); say('The highlight could not be drawn. Try again.'); } finally { shading = false; }
+  }
+  const onPick = (e: Event) => {
+    const b = (e.target as Element).closest<HTMLElement>('[data-zones], .all'), zones = b?.dataset['zones']?.split('|'); if (!b) return;
+    if (!zones) picks.clear(); else { const had = zones.every((z) => picks.has(z)); for (const z of zones) if (had) picks.delete(z); else picks.add(z); }
+    marks(); void showStrip(); void shade();
+  };
+  legend.addEventListener('click', onPick); $('strip').addEventListener('click', onPick);
+  // On a phone the legend is one line, which for the Master Plan holds only the zones now on screen. The whole legend and the layer choices open over the map when asked for, and close when it is touched.
+  const strip = $('strip'), line = strip.firstElementChild as HTMLElement; let stripTurn = 0, stripHtml = '';
+  async function showStrip() {
+    const turn = ++stripTurn; strip.hidden = legend.hidden; if (strip.hidden || !matchMedia(PHONE).matches) return;
+    let html = '';
+    if (planOn) {
+      const at: [number, number][] = []; for (let i = 0; i < 12; i++) for (let k = 0; k < 24; k++) { const p = cam.hit((i + .5) / 12 * cam.w, (k + .5) / 24 * cam.h); if (p) at.push(p); }
+      const zones = await plan.tally(at).catch(() => []); if (turn !== stripTurn) return;
+      const seen = zones.filter(([n, c]) => c !== '#ffffff' && !picks.has(n));   // white is roads and rail lines
+      html = (picks.size ? '<button class="all">Show all</button>' : '') + plan.info!.zones.filter(([n]) => picks.has(n)).map(([n, c]) => chip(n, c, [n])).join('') + groups(seen).map(([names, c, each]) => chip(names, c, each)).join('') || 'No zones here';
+    } else if (r.mode === 3) html = HEIGHT_SOURCES.map((s, i) => swatch(s, SOURCE_COLOURS[i]!)).join('');
+    else { const [a, b] = r.mode === 1 ? ['Low', '280 m'] : ['1960', '2026']; html = `<span>${a}</span><div class="bar" style="background:${RAMP}"></div><span>${b}</span>`; }
+    if (html !== stripHtml) { line.innerHTML = stripHtml = html; line.scrollLeft = 0; }
+  }
+  const layersBtn = $('layers');
+  function open(name: '' | 'layers' | 'key') {
+    sheet = name; for (const s of ['layers', 'key'] as const) document.body.classList.toggle('show-' + s, name === s);
+    layersBtn.setAttribute('aria-expanded', String(name === 'layers')); $('more').setAttribute('aria-expanded', String(name === 'key')); invalidate();
+  }
+  layersBtn.onclick = () => open(sheet === 'layers' ? '' : 'layers'); $('more').onclick = () => open('key'); $('less').onclick = () => open('');
+  canvas.addEventListener('pointerdown', () => { if (sheet) open(''); });
   /** URA gives some zones the same colour: list those together. */
-  const groups = (z: [string, string][]) => { const by = new Map<string, string[]>(); for (const [n, c] of z) by.set(c, [...by.get(c) ?? [], n]); return [...by].map(([c, n]) => [n.map((s, i) => i ? s[0]!.toLowerCase() + s.slice(1) : s).join(', '), c] as const); };
-  modeEl.onchange = () => { r.mode = +modeEl.value; invalidate(); showLegend(); };
+  const groups = (z: [string, string][]) => { const by = new Map<string, string[]>(); for (const [n, c] of z) by.set(c, [...by.get(c) ?? [], n]); return [...by].map(([c, n]) => [n.map((s, i) => i ? s[0]!.toLowerCase() + s.slice(1) : s).join(', '), c, n] as const); };
+  modeEl.onchange = () => { open(''); r.mode = +modeEl.value; invalidate(); showLegend(); };
   const planBtn = $<HTMLButtonElement>('plan');
   planBtn.onclick = async () => {
-    planBtn.disabled = true;
+    planBtn.disabled = true; open('');
     try {
-      if (planOn) { planOn = false; await r.setPlan(null); }
+      if (planOn) { planOn = false; again = true; picks.clear(); await r.setPlan(null); }
       else { say('Loading the Master Plan…', 0); const grids = await plan.load(); await r.setPlan({ info: plan.info!, grids }); planOn = true; say('', 0); }
     } catch (e) { console.error(e); say('The Master Plan could not be loaded. Check your connection and try again.'); }
     planBtn.disabled = false; planBtn.setAttribute('aria-pressed', String(planOn)); showLegend(); invalidate();
@@ -237,10 +290,10 @@ async function start() {
     <h3>Data, by date last updated</h3><table>${m.sources.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
     <p><small>The Master Plan layer is <a href="https://data.gov.sg/datasets/d_7a03324bed531cdff76a16239b0e84e1/view" target="_blank" rel="noreferrer">URA's Master Plan 2025 land use, with amendments</a>. It is indicative, drawn here on a 5 m grid. For decisions, check <a href="https://eservice.ura.gov.sg/maps/index.html?service=mp" target="_blank" rel="noreferrer">URA's own map</a>.</small></p>
     <h3>What is illustrative</h3><p>Windows, most trees, lane markings and bridge heights are generated from the data, not surveyed. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
-    <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typeface: Hanken Grotesk (SIL Open Font License).</small></p>`;
+    <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typefaces: Hanken Grotesk and, on the town signs, Alegreya Sans (SIL Open Font License).</small></p>`;
   $('about').onclick = () => info.showModal();
 
-  addEventListener('resize', resize); resize(); setSun();
+  addEventListener('resize', resize); new ResizeObserver(() => { if (cover()) invalidate(); }).observe(card); resize(); setSun();
   // Drivers reset now and then. Reload into the same view, but not over and over.
   r.device.lost.then((l) => {
     if (l.reason === 'destroyed') return;
@@ -250,7 +303,7 @@ async function start() {
   r.device.addEventListener('uncapturederror', (e) => console.error('GPU', (e as GPUUncapturedErrorEvent).error.message));
   const entries = await retry(() => fetchGzJson<Entry[]>(cityUrl('search.bin', m.v))).catch((e) => { console.error(e); return [] as Entry[]; });
   labels.set(entries); invalidate();
-  void Promise.all(['600', '650', '700'].map((w) => document.fonts.load(`${w} 13px 'Hanken Grotesk'`))).then(() => { labels.remeasure(); invalidate(); });
+  void Promise.all(["600 13px 'Hanken Grotesk'", "650 13px 'Hanken Grotesk'", "700 13px 'Hanken Grotesk'", "700 18px 'Alegreya Sans'"].map((f) => document.fonts.load(f))).then(() => { labels.remeasure(); invalidate(); });
   const tour = new Map(TOUR.map(([n, d, p]): [Entry, Pose] => [[n, d, p.x, p.y, 'tour', 0, 0], p]));
   bindSearch($<HTMLInputElement>('q'), $('results'), entries, [...tour.keys()], (e) => { const p = tour.get(e); if (p) visit(p); else visitEntry(e); });
   Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, plan } });

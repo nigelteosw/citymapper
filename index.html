@@ -36,15 +36,16 @@
 </nav>
 
 <div class="over panel"><canvas id="mini" aria-label="Overview map. Click to go somewhere."></canvas><div><span id="where">Singapore</span><span id="bar" aria-hidden="true"></span></div></div>
-<div class="time panel"><span id="clock">10:00</span><div class="sky"><input id="hour" type="range" min="0" max="24" step="0.1" aria-label="Time of day"><span id="rise"></span><span id="set"></span></div></div>
-<div class="tools panel">
+<div class="time panel"><span id="clock">10:00</span><div class="sky"><input id="hour" type="range" min="0" max="24" step="0.1" aria-label="Time of day"><span id="rise"></span><span id="set"></span></div><button id="layers" aria-expanded="false" aria-controls="tools"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 4l9 5-9 5-9-5z"/><path d="M3 14l9 5 9-5"/></svg>Layers</button></div>
+<div id="tools" class="tools panel">
   <label><span>Colours</span><select id="mode" aria-label="Colour buildings by">
     <option value="0">Natural</option><option value="1">Height</option><option value="2">Year built</option><option value="3">Height source</option>
   </select></label>
   <button id="plan" aria-pressed="false" title="Colour the map by URA Master Plan land use">Master Plan</button>
   <button id="about">Sources</button>
 </div>
-<div id="legend" class="panel" hidden></div>
+<div id="legend" class="panel" hidden><button id="less" aria-label="Shrink the legend"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 9l6 6 6-6"/></svg></button><div></div></div>
+<div id="strip" class="panel" hidden><div></div><button id="more" aria-label="Show the whole legend" aria-expanded="false" aria-controls="legend"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 15l6-6 6 6"/></svg></button></div>
 <div id="hint" class="panel" role="status" hidden></div>
 <dialog id="info"><div></div><p id="stats"></p><form method="dialog"><button>Close</button></form></dialog>
 <div id="fail" hidden></div>

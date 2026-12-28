@@ -1,4 +1,4 @@
-import type { Entry } from './labels.ts';
+import { type Entry, tag } from './labels.ts';
 
 export const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const ALIAS: Record<string, string> = { avenue: 'ave', street: 'st', road: 'rd', drive: 'dr', crescent: 'cres', central: 'ctrl', north: 'nth', south: 'sth', bukit: 'bt', jalan: 'jln', lorong: 'lor', upper: 'upp', block: 'blk', close: 'cl', place: 'pl' };
@@ -22,7 +22,7 @@ export function bindSearch(input: HTMLInputElement, list: HTMLElement, entries: 
   const show = () => {
     const blank = !input.value.trim(); if (blank) hits = suggested;
     list.hidden = false; input.setAttribute('aria-expanded', String(!list.hidden));
-    list.innerHTML = hits.length ? hits.map((e, i) => `<li role="option" id="r${i}" data-i="${i}" aria-selected="${i === at}">${esc(e[0])}<small>${esc(e[1])}</small></li>`).join('') : '<li>No matches</li>';
+    list.innerHTML = hits.length ? hits.map((e, i) => { const [name, detail] = tag(e); return `<li role="option" id="r${i}" data-i="${i}" aria-selected="${i === at}"><span>${name}</span><small>${esc(detail)}</small></li>`; }).join('') : '<li>No matches</li>';
     if (hits.length) input.setAttribute('aria-activedescendant', 'r' + at); else input.removeAttribute('aria-activedescendant');
   };
   const pick = (i: number) => { const e = hits[i]; if (!e) return; input.value = e[0]; list.hidden = true; input.setAttribute('aria-expanded', 'false'); input.blur(); go(e); };

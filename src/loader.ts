@@ -1,94 +1,121 @@
 import { fetchGzJson, openStore, type Manifest, type TileData, type TileInfo } from './format.ts';
 import type { Renderer } from './renderer.ts';
+import { away, CLOSE, corner, type View, type Want, wants } from './stream.ts';
 
 const BASE = `${import.meta.env.BASE_URL}city/`;
-interface Loaded { base: number; count: number; info: TileInfo; x: number; y: number; walls: Uint32Array; meta?: Promise<Meta[]> }
+/** Megabytes on their way at once: enough to keep the line busy, few enough that a new view is served soon. */
+const FLIGHT = 2;
+/** Files on their way at once. Over HTTP/1 a browser runs six and holds back the rest in no fair order, so what matters most could wait longest. */
+const files = () => /^h[23]/.test((performance.getEntriesByName(cityUrl('manifest.json'))[0] as PerformanceResourceTiming | undefined)?.nextHopProtocol ?? '') ? 32 : 6;
+/** The walls of one level of a tile. `key` is the tile's, as its buildings may be spread over levels. */
+interface Walls { x: number; y: number; key: number; walls: Uint32Array }
 /** name, address, postal code, OSM id, latitude, longitude. Index 0 is a placeholder for tile infrastructure. */
 export type Meta = [string, string, string, string, number, number];
+interface Job { tile: TileInfo; level: number }
 
-/** Streams tiles nearest-first through a small worker pool into the renderer. A tile that fails is retried until it arrives. */
+/** Streams what the view needs through a small worker pool into the renderer, most useful first. What fails is retried until it arrives. */
 export class Loader {
-  readonly tiles: Loaded[] = [];
-  /** Megabytes to download on this visit, and how much of that has arrived. */
-  need = 0; got = 0;
-  private queue: TileInfo[];
-  private tries = new Map<TileInfo, number>();
-  private busy = new Map<Worker, Set<TileInfo>>();
-  private fresh = new Set<TileInfo>();
-  private m: Manifest; private r: Renderer; private focus: () => [number, number]; private onTile: () => void;
+  readonly tiles: Walls[] = [];
+  /** Files needed for what is in view and not here yet, and all that are. */
+  remaining = 1; inView = 1;
+  /** Megabytes still to download for the view, and downloaded since the last view was complete. */
+  left = 0; got = 0;
+  /** Has any view been completed? */
+  settled = false;
+  private most = files(); private queue: Want[] = []; private last = '';
+  private have = new Set<string>(); private cached = new Set<string>();
+  private tries = new Map<string, number>(); private resting = new Set<string>();
+  private busy = new Map<Worker, Map<string, Job>>();
+  private base = new Map<TileInfo, number>(); private at = new Map<string, TileInfo>();
+  private records = new Map<TileInfo, Uint32Array>(); private metas = new Map<TileInfo, Promise<Meta[]>>();
+  private m: Manifest; private r: Renderer; private view: () => View; private onTile: () => void;
 
-  constructor(m: Manifest, r: Renderer, focus: () => [number, number], onTile: () => void) {
-    this.m = m; this.r = r; this.focus = focus; this.onTile = onTile;
-    this.queue = [...m.tiles];
-    addEventListener('online', () => { for (const t of this.tries.keys()) this.requeue(t); });
+  constructor(m: Manifest, r: Renderer, view: () => View, onTile: () => void) {
+    this.m = m; this.r = r; this.view = view; this.onTile = onTile;
+    let n = 0; for (const t of m.tiles) { this.base.set(t, n); n += t.n[0]; this.at.set(t.id, t); }
+    addEventListener('online', () => { this.resting.clear(); this.fill(); });
     void this.start();
   }
   private async start() {
-    const store = await openStore(), old = new Set((await store?.keys().catch(() => []) ?? []).map((q) => q.url));
-    for (const t of this.m.tiles) if (!old.has(tileUrl(t))) { this.fresh.add(t); this.need += t.gz / 1e6; }
-    const keep = new Set([...this.m.tiles.flatMap((t) => [tileUrl(t), tileUrl(t, 'meta')]), ...['search.bin', 'terrain.bin'].map((f) => cityUrl(f, this.m.v))]);
-    for (const u of old) if (!keep.has(u) && !u.includes('/masterplan')) void store!.delete(u);
+    const store = await openStore(), old = (await store?.keys().catch(() => []) ?? []).map((q) => q.url);
+    const files = new Map(this.m.tiles.flatMap((t) => t.gz.flatMap((g, level) => g ? [[partUrl(t, level), key({ tile: t, level })] as const] : [])));
+    const keep = new Set([...this.m.tiles.map(metaUrl), ...['search.bin', 'terrain.bin'].map((f) => cityUrl(f, this.m.v))]);
+    for (const u of old) { const k = files.get(u); if (k) this.cached.add(k); else if (!keep.has(u) && !u.includes('/masterplan')) void store!.delete(u); }
+    this.last = ''; this.look();   // count again, now that it is known what this browser holds
     const n = Math.min(6, Math.max(2, (navigator.hardwareConcurrency || 4) - 2));
     for (let i = 0; i < n; i++) this.spawn();
     this.onTile();
   }
   private spawn() {
     const w = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
-    this.busy.set(w, new Set());
+    this.busy.set(w, new Map());
     w.onmessage = (e: MessageEvent<{ id: string; tile?: TileData; error?: string }>) => this.done(w, e.data);
-    w.onerror = (e) => {   // the worker itself died: hand its tiles back and replace it
+    w.onerror = (e) => {   // the worker itself died: hand its files back and replace it
       const lost = this.busy.get(w); if (!lost) return;
-      this.busy.delete(w); w.terminate(); lost.forEach((t) => this.failed(t, e.message)); setTimeout(() => this.spawn(), 2000);
+      this.busy.delete(w); w.terminate(); for (const k of lost.keys()) this.failed(k, e.message); setTimeout(() => this.spawn(), 2000);
     };
     this.fill();
   }
-  get remaining() { return this.m.tiles.length - this.tiles.length; }
-  /** Tiles that have failed several times in a row and are still being retried. */
+  /** Files that have failed several times in a row and are still being retried. */
   get stuck() { let n = 0; for (const c of this.tries.values()) if (c >= 3) n++; return n; }
 
-  private fill() { for (const [w, jobs] of this.busy) while (jobs.size < 2 && this.queue.length) this.next(w, jobs); }
-  private next(w: Worker, jobs: Set<TileInfo>) {
-    const [x, y] = this.focus();
-    let best = 0, bd = Infinity;
-    this.queue.forEach((t, i) => {
-      const [a, b] = t.id.split('_').map(Number) as [number, number];
-      const d = Math.hypot(this.m.x0 + (a + .5) * this.m.tile - x, this.m.y0 + (b + .5) * this.m.tile - y) + (t.sg ? 0 : 1e5);
-      if (d < bd) { bd = d; best = i; }
-    });
-    const t = this.queue[best]!; this.queue[best] = this.queue.at(-1)!; this.queue.pop();
-    jobs.add(t); w.postMessage({ id: t.id, url: tileUrl(t), n: t.n });
+  /** Work out what the present view needs. Cheap to call when nothing has moved. */
+  look() {
+    const v = this.view(), id = [...v.eye, v.x, v.y, v.dist, v.px, ...v.planes.flat()].join(); if (id === this.last) return; this.last = id;
+    const thrifty = (navigator as { connection?: { saveData?: boolean } }).connection?.saveData;   // asked to save data: nothing in advance
+    const all = wants(this.m, v).filter((q) => q.seen || !thrifty);
+    this.inView = all.filter((q) => q.seen).length;
+    this.queue = all.filter((q) => !this.have.has(key(q))); this.count(); this.fill();
   }
-  private done(w: Worker, e: { id: string; tile?: TileData; error?: string }) {
-    const jobs = this.busy.get(w), info = [...jobs ?? []].find((t) => t.id === e.id); if (!jobs || !info) return;
-    jobs.delete(info);
-    if (e.tile) {
-      const [tx, ty] = info.id.split('_').map(Number) as [number, number];
-      this.tiles.push({ base: this.r.addTile(e.tile), count: e.tile.buildings.length / 4, info, x: this.m.x0 + tx * this.m.tile, y: this.m.y0 + ty * this.m.tile, walls: e.tile.prims[0] });
-      this.records.set(this.tiles.at(-1)!, e.tile.buildings);
-      this.tries.delete(info); if (this.fresh.has(info)) this.got += info.gz / 1e6;
-    } else this.failed(info, e.error);
-    this.fill(); this.onTile();
+  private count() {
+    let n = 0, mb = 0; for (const q of this.queue) if (q.seen) { n++; if (!this.cached.has(key(q))) mb += size(q); }
+    this.remaining = n; this.left = mb; if (!n) { this.got = 0; this.settled = true; }
   }
-  private failed(t: TileInfo, why?: string) {
-    const n = (this.tries.get(t) ?? 0) + 1; this.tries.set(t, n);
-    if (n === 3) console.warn('tile keeps failing', t.id, why);
-    setTimeout(() => this.requeue(t), Math.min(30_000, 500 * 2 ** (n - 1)) * (.75 + Math.random() / 2));
-  }
-  private requeue(t: TileInfo) {
-    if (!this.tries.has(t) || this.queue.includes(t)) return;
-    for (const jobs of this.busy.values()) if (jobs.has(t)) return;
-    this.queue.push(t); this.fill();
+  /** Is everything near a point here, down to the smallest wall? */
+  ready(x: number, y: number): boolean {
+    const i = Math.floor((x - this.m.x0) / this.m.tile), j = Math.floor((y - this.m.y0) / this.m.tile);
+    for (let a = i - 1; a <= i + 1; a++) for (let b = j - 1; b <= j + 1; b++) {
+      const t = this.at.get(`${a}_${b}`); if (t && away(this.m, t, x, y) < CLOSE && t.gz.some((g, level) => g && !this.have.has(key({ tile: t, level })))) return false;
+    }
+    return true;
   }
 
-  private records = new Map<Loaded, Uint32Array>();
+  private fill() {
+    let flying = 0; const out = new Set<string>(); for (const jobs of this.busy.values()) for (const [k, j] of jobs) { out.add(k); flying += size(j); }
+    for (const q of this.queue) {
+      const k = key(q); if (out.has(k) || this.resting.has(k)) continue;
+      const free = [...this.busy].sort((a, b) => a[1].size - b[1].size)[0]; if (!free || flying > FLIGHT || out.size >= this.most) return;
+      out.add(k); free[1].set(k, { tile: q.tile, level: q.level }); flying += size(q); free[0].postMessage({ id: k, url: partUrl(q.tile, q.level), v: q.tile.v[q.level] });
+    }
+  }
+  private done(w: Worker, e: { id: string; tile?: TileData; error?: string }) {
+    const jobs = this.busy.get(w), job = jobs?.get(e.id); if (!jobs || !job) return;
+    jobs.delete(e.id);
+    if (e.tile) {
+      const { tile, level } = job, [x, y] = corner(this.m, tile), base = this.base.get(tile)!;
+      this.r.addTile(e.tile, base); this.have.add(e.id); this.tries.delete(e.id);
+      this.tiles.push({ x, y, key: base, walls: e.tile.prims[0] }); if (level === 0) this.records.set(tile, e.tile.buildings);
+      const at = this.queue.findIndex((q) => q.tile === tile && q.level === level), was = at < 0 ? undefined : this.queue.splice(at, 1)[0];
+      if (was?.seen && !this.cached.has(e.id)) this.got += size(job);
+      this.cached.add(e.id); this.count();
+    } else this.failed(e.id, e.error);
+    this.fill(); this.onTile();
+  }
+  private failed(k: string, why?: string) {
+    const n = (this.tries.get(k) ?? 0) + 1; this.tries.set(k, n); this.resting.add(k);
+    if (n === 3) console.warn('tile keeps failing', k, why);
+    setTimeout(() => { this.resting.delete(k); this.fill(); }, Math.min(30_000, 500 * 2 ** (n - 1)) * (.75 + Math.random() / 2));
+  }
+
   /** Everything known about a global building id. */
   async lookup(id: number): Promise<{ meta: Meta; rec: Uint32Array } | null> {
-    const t = this.tiles.find((t) => id > t.base && id < t.base + t.count); if (!t) return null;
-    t.meta ??= fetchGzJson<Meta[]>(tileUrl(t.info, 'meta'));
-    t.meta.catch(() => { t.meta = undefined; });
-    const i = id - t.base;
-    return { meta: (await t.meta)[i]!, rec: this.records.get(t)!.subarray(i * 4, i * 4 + 4) };
+    const t = this.m.tiles.find((t) => id > this.base.get(t)! && id < this.base.get(t)! + t.n[0]), rec = t && this.records.get(t); if (!t || !rec) return null;
+    let meta = this.metas.get(t); if (!meta) { this.metas.set(t, meta = fetchGzJson<Meta[]>(metaUrl(t))); meta.catch(() => this.metas.delete(t)); }
+    const i = id - this.base.get(t)!;
+    return { meta: (await meta)[i]!, rec: rec.subarray(i * 4, i * 4 + 4) };
   }
 }
 export const cityUrl = (f: string, v = '') => new URL(BASE + f + (v && `?v=${v}`), location.href).href;
-const tileUrl = (t: TileInfo, ext = 'bin') => cityUrl(`${t.id}.${ext}`, t.v);
+const key = (j: Job) => `${j.tile.id}.${j.level}`, size = (j: Job) => j.tile.gz[j.level]! / 1e6;
+const partUrl = (t: TileInfo, level: number) => cityUrl(`${t.id}.${level}.bin`, t.v[level]);
+const metaUrl = (t: TileInfo) => cityUrl(`${t.id}.meta`, t.meta);

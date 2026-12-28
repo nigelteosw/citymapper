@@ -100,6 +100,11 @@ export class Camera {
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) { Object.assign(this.goal, to); Object.assign(this.cur, to); done?.(); return; }
     this.rate = EASE; this.trip = { ...flight(this.cur, to), t: 0, done };
   }
+  /** The view this one is heading for: the end of a trip, or wherever input has put the goal. */
+  ahead(): Camera {
+    const p = this.trip ? this.trip.at(1) : this.goal, c = new Camera(p, this.ground);
+    c.walk = this.walk; c.w = this.w; c.h = this.h; Object.assign(c.goal, p); Object.assign(c.cur, p); c.update(0); return c;
+  }
   /** Any direct input takes over from a trip. */
   interrupt() { if (this.trip || this.rate === COAST) { this.trip = null; this.rate = EASE; Object.assign(this.goal, this.cur); } }
   fly(p: Partial<Pose>) {

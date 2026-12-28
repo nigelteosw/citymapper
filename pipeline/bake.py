@@ -11,6 +11,7 @@ import geopandas as gpd
 import mapbox_earcut as earcut
 import landmarks
 import lights
+from split import BAKED, pack
 import numpy as np
 import shapely
 import warnings
@@ -177,13 +178,6 @@ def poke(q):
     return out
 
 
-def pack(d, w):
-    """u32 records -> u16 columns, delta coded, low bytes then high bytes. Undone in src/decode.ts."""
-    c = np.ascontiguousarray(d.reshape(-1, w)).view('<u2').reshape(-1, w * 2).T
-    c = np.diff(c, axis=1, prepend=np.zeros((w * 2, 1), 'u2')).astype('<u2').ravel()
-    return (c & 255).astype('u1').tobytes() + (c >> 8).astype('u1').tobytes()
-
-
 def ll(g):
     c = g.centroid; lon, lat = to_wgs.transform(c.x, c.y); return round(lat, 5), round(lon, 5)
 
@@ -342,9 +336,10 @@ if __name__ == '__main__':
     np.save(f'{WORK}/lights.npy', lights.cool(A, [json.loads(t) for t in A.t], pickle.load(open(f'{WORK}/street.pkl', 'rb'))['house']))
     with ProcessPoolExecutor(min(14, os.cpu_count()), initializer=init) as ex: res = [r for r in ex.map(bake, todo) if r]
     new = set(os.listdir(NEXT))
-    for f in new: os.replace(f'{NEXT}/{f}', f'{OUT}/{f}')
+    os.makedirs(BAKED, exist_ok=True)
+    for f in new: os.replace(f'{NEXT}/{f}', f'{BAKED}/{f}')
     if len(sys.argv) == 1:
-        for f in glob.glob(f'{OUT}/*_*.*'):
+        for f in glob.glob(f'{BAKED}/*_*.*'):
             if os.path.basename(f) not in new: os.remove(f)
     tot = np.array([r['n'] for r in res]).sum(0); gz = sum(r['gz'] for r in res)
     print(len(res), 'tiles; buildings, walls, roof tris, ground tris, trees, clusters =', tot.tolist(), f"| {sum(r['bytes'] for r in res)/1e6:.0f} MB raw, {gz/1e6:.0f} MB gz")

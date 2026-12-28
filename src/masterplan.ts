@@ -40,6 +40,15 @@ export class MasterPlan {
     }
     return this.ask<PlanGrids>({ load: this.url('masterplan.bin'), info: this.info });
   }
+  /** The distant view again, with only some zones coloured (by number, from 1), or all of them if none are given. */
+  levels(only: number[]): Promise<Uint8Array[]> { return this.ask({ load: this.url('masterplan.bin'), info: this.info, only }); }
+  /** The zones at some points, most frequent first. Read from a thinned grid, so it is quick but only good for a summary. */
+  async tally(points: [number, number][]): Promise<[name: string, colour: string][]> {
+    const m = this.info; if (!m) return [];
+    const cells = points.map(([x, y]) => [Math.floor((x - m.x) / m.cell), Math.floor((m.y - y) / m.cell)] as const).filter(([c, r]) => c >= 0 && r >= 0 && c < m.w && r < m.h).map(([c, r]) => Math.floor(r / COARSE) * (m.w / COARSE) + Math.floor(c / COARSE));
+    const count = new Map<number, number>(); for (const z of await this.ask<number[]>({ cells })) if (z) count.set(z, (count.get(z) ?? 0) + 1);
+    return [...count].sort((a, b) => b[1] - a[1]).map(([z]) => m.zones[z - 1]!);
+  }
   /** The zone and plot ratio at a point in SVY21 metres. */
   async at(x: number, y: number): Promise<Parcel | null> {
     const m = this.info; if (!m) return null;

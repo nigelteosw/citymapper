@@ -50,7 +50,7 @@ export class Renderer {
   private planQuick?: GPURenderPipeline[]; private quick?: { lit: GPURenderPipeline[]; back: GPURenderPipeline[] }; private rough = false;
   private litBind: GPUBindGroup; private bindLit: (zones: GPUTexture, far: GPUTexture, plan: GPUBuffer) => GPUBindGroup; private makeLit: (kind: number, samples: number) => GPURenderPipelineDescriptor;
   /** Parts of the lit pass as drawn without an overlay, to go back to; and what the overlay holds on the GPU. */
-  private plain: { lit: GPURenderPipeline[]; quick?: GPURenderPipeline[]; bind: GPUBindGroup }; private overlay: { destroy(): void }[] = []; private planPipes?: Promise<GPURenderPipeline[][]>; private depthBind: GPUBindGroup; private primBinds: GPUBindGroup[];
+  private plain: { lit: GPURenderPipeline[]; quick?: GPURenderPipeline[]; bind: GPUBindGroup }; private overlay: (GPUTexture | GPUBuffer)[] = []; private planPipes?: Promise<GPURenderPipeline[][]>; private depthBind: GPUBindGroup; private primBinds: GPUBindGroup[];
   private shadowViews: GPUTextureView[];
   private msaa?: GPUTexture; private depth?: GPUTexture; private depth1?: GPUTexture;
   private pickTex: GPUTexture; private pickDepth: GPUTexture; private pickRead: GPUBuffer;
@@ -146,15 +146,14 @@ export class Renderer {
     if (timing) this.ts = { set: device.createQuerySet({ type: 'timestamp', count: 2 }), resolve: buf('tsR', 16, U.QUERY_RESOLVE | U.COPY_SRC), read: buf('tsM', 16, U.MAP_READ | U.COPY_DST), busy: false };
   }
 
-  /** Append a decoded tile to the arenas. Returns the tile's first global building id. */
-  addTile(t: TileData): number {
-    const q = this.device.queue, u = this.used, b0 = u.buildings, c = t.clusters;
+  /** Append one level of a tile to the arenas. b0 is the tile's first global building id, the same for all its levels. */
+  addTile(t: TileData, b0: number) {
+    const q = this.device.queue, u = this.used, c = t.clusters;
     for (let i = 0; i < c.length; i += CLUSTER_WORDS) { c[i]! += u.prims[c[i + 1]! >>> 16]!; c[i + 3] = b0; }
     t.prims.forEach((p, k) => { if (p.length) q.writeBuffer(this.prims[k]!, u.prims[k]! * PRIM_WORDS[k]! * 4, p as Uint32Array<ArrayBuffer>); u.prims[k]! += p.length / PRIM_WORDS[k]!; });
     q.writeBuffer(this.buildings, b0 * 16, t.buildings as Uint32Array<ArrayBuffer>); u.buildings += t.buildings.length / 4;
     q.writeBuffer(this.clusters, u.clusters * CLUSTER_WORDS * 4, c as Uint32Array<ArrayBuffer>); u.clusters += c.length / CLUSTER_WORDS;
     this.loaded++;
-    return b0;
   }
 
   /** Drape land use zones over the map, or take them off again and free their memory. */
@@ -164,13 +163,18 @@ export class Renderer {
     const [pipes, quick] = await (this.planPipes ??= Promise.all([SAMPLES, 1].map((n) => Promise.all(this.plain.lit.map((_, k) => device.createRenderPipelineAsync(this.makeLit(k, n)))))));
     const zones = device.createTexture({ size: [hw, m.h, HALVES], format: 'r8uint', usage });
     device.queue.writeTexture({ texture: zones }, g.zones as Uint8Array<ArrayBuffer>, { bytesPerRow: hw, rowsPerImage: m.h }, [hw, m.h, HALVES]);
-    const far = device.createTexture({ size: [g.lw, g.lh], format: 'rgba8unorm', usage, mipLevelCount: g.levels.length });
-    g.levels.forEach((l, i) => { const w = g.lw >> i; device.queue.writeTexture({ texture: far, mipLevel: i }, l as Uint8Array<ArrayBuffer>, { bytesPerRow: w * 4 }, [w, g.lh >> i]); });
-    const f = new Float32Array(PLAN_BYTES / 4); f.set([m.x, m.y, m.cell, hw, m.w, m.h, COARSE]);
-    m.zones.forEach(([, c], i) => f.set([...[1, 3, 5].map((k) => (parseInt(c.slice(k, k + 2), 16) / 255) ** 2), 1], 8 + (i + 1) * 4));
-    const table = device.createBuffer({ size: PLAN_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(table, 0, f);
-    this.overlay.forEach((o) => o.destroy()); this.overlay = [zones, far, table];
+    const far = device.createTexture({ size: [g.lw, g.lh], format: 'rgba8unorm-srgb', usage, mipLevelCount: g.levels.length });
+    const table = device.createBuffer({ size: PLAN_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.overlay.forEach((o) => o.destroy()); this.overlay = [zones, far, table]; this.shadePlan(m, g.levels, []);
     this.litBind = this.bindLit(zones, far, table); this.lit = pipes!; this.planQuick = quick; if (this.quick) this.quick.lit = quick!;
+  }
+  /** Colour only some zones (by number, from 1) and grey the rest of the map; or colour them all, if none are given. */
+  shadePlan(m: PlanInfo, levels: Uint8Array[], only: number[]) {
+    const [, far, table] = this.overlay as [GPUTexture, GPUTexture, GPUBuffer], q = this.device.queue; if (!far) return;
+    levels.forEach((l, i) => { const w = far.width >> i; q.writeTexture({ texture: far, mipLevel: i }, l as Uint8Array<ArrayBuffer>, { bytesPerRow: w * 4 }, [w, far.height >> i]); });
+    const f = new Float32Array(PLAN_BYTES / 4); f.set([m.x, m.y, m.cell, m.w / HALVES, m.w, m.h, COARSE, only.length ? 1 : 0]);
+    m.zones.forEach(([, c], i) => { if (!only.length || only.includes(i + 1)) f.set([...[1, 3, 5].map((k) => (parseInt(c.slice(k, k + 2), 16) / 255) ** 2), 1], 8 + (i + 1) * 4); });
+    q.writeBuffer(table, 0, f);
   }
 
   private resize(cam: Camera) {

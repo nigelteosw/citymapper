@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 import { decodeTile, type Manifest } from '../src/format.ts';
+import { Camera, FOV } from '../src/camera.ts';
+import { type Want, wants } from '../src/stream.ts';
 import { mul, ortho, perspective, planes, sunDirection } from '../src/math.ts';
 import { fold, search } from '../src/search.ts';
 import { COARSE, HALVES, type PlanInfo } from '../src/masterplan.ts';
@@ -10,20 +12,46 @@ import type { Entry } from '../src/labels.ts';
 
 const dir = new URL('../public/city/', import.meta.url), m = JSON.parse(fs.readFileSync(new URL('manifest.json', dir), 'utf8')) as Manifest;
 
-test('every tile decodes, matches the manifest, and has valid references', () => {
+test('every level of every tile decodes, and together they match the manifest and have valid references', () => {
   const total = [0, 0, 0, 0, 0, 0];
   for (const t of m.tiles) {
-    const d = decodeTile(new Uint8Array(gunzipSync(fs.readFileSync(new URL(t.id + '.bin', dir))))), nb = d.buildings.length / 4, f = new Float32Array(d.clusters.buffer);
-    [nb, ...d.prims.map((p, k) => p.length / [4, 6, 6, 2][k]!), d.clusters.length / 12].forEach((n, i) => { assert.equal(n, t.n[i]); total[i]! += n; });
-    for (let i = 3; i < d.prims[0].length; i += 4) if (d.prims[0][i]! >= nb) assert.fail(`${t.id}: wall refers to missing building`);
-    for (let i = 5; i < d.prims[1].length; i += 6) if (d.prims[1][i - 1]! >>> 16 === 0 && d.prims[1][i]! >= nb) assert.fail(`${t.id}: roof refers to missing building`);
-    for (let i = 0; i < d.clusters.length; i += 12) {
-      const count = d.clusters[i + 1]! & 0xffff, kind = d.clusters[i + 1]! >>> 16, w = [4, 6, 6, 2][kind]!;
-      assert.ok(count > 0 && count <= 64 && (d.clusters[i]! + count) * w <= d.prims[kind as 0]!.length);
-      assert.ok(f[i + 4]! <= f[i + 8]! && f[i + 5]! <= f[i + 9]! && f[i + 6]! <= f[i + 10]!, 'bounds are ordered');
-    }
+    const sum = [0, 0, 0, 0, 0, 0], nb = t.n[0]; assert.equal(t.gz.length, m.cuts.length + 1);
+    t.gz.forEach((gz, level) => {
+      if (!gz) return;
+      const raw = new Uint8Array(gunzipSync(fs.readFileSync(new URL(`${t.id}.${level}.bin`, dir)))), d = decodeTile(raw), f = new Float32Array(d.clusters.buffer);
+      assert.equal(new Uint32Array(raw.slice(28, 32).buffer)[0], parseInt(t.v[level]!, 16), 'checksum');
+      [d.buildings.length / 4, ...d.prims.map((p, k) => p.length / [4, 6, 6, 2][k]!), d.clusters.length / 12].forEach((n, i) => { sum[i]! += n; });
+      for (let i = 3; i < d.prims[0].length; i += 4) if (d.prims[0][i]! >= nb) assert.fail(`${t.id}: wall refers to missing building`);
+      for (let i = 5; i < d.prims[1].length; i += 6) if (d.prims[1][i - 1]! >>> 16 === 0 && d.prims[1][i]! >= nb) assert.fail(`${t.id}: roof refers to missing building`);
+      for (let i = 0; i < d.clusters.length; i += 12) {
+        const count = d.clusters[i + 1]! & 0xffff, kind = d.clusters[i + 1]! >>> 16, w = [4, 6, 6, 2][kind]!, size = f[i + 2]! * [1, 1, 2.5, .5][kind]!;
+        if (!(count > 0 && count <= 64 && (d.clusters[i]! + count) * w <= d.prims[kind as 0]!.length)) assert.fail(`${t.id}.${level}: cluster out of range`);
+        if (!(f[i + 4]! <= f[i + 8]! && f[i + 5]! <= f[i + 9]! && f[i + 6]! <= f[i + 10]!)) assert.fail('bounds are ordered');
+        if (level && size >= m.cuts[level - 1]! || level < m.cuts.length && size < m.cuts[level]!) assert.fail(`${t.id}.${level}: holds something of size ${size}`);
+      }
+    });
+    assert.deepEqual(sum, t.n); sum.forEach((n, i) => { total[i]! += n; });
   }
   assert.deepEqual(total, m.totals);
+});
+const looking = (x: number, y: number, dist: number, yaw = 0, pitch = .5, walk = false) => {
+  const c = new Camera({ x, y, dist, yaw, pitch }, () => 10); c.walk = walk; c.w = 390; c.h = 844; c.update(0);
+  return wants(m, { eye: c.eye, planes: c.planes, x, y, dist, px: 1688 / (2 * Math.tan(FOV / 2)) });
+};
+test('a view downloads a fraction of the city, starting with the place looked at', () => {
+  const mb = (q: Want[]) => q.reduce((a, w) => a + w.tile.gz[w.level]! / 1e6, 0), whole = m.tiles.reduce((a, t) => a + t.gz.reduce((b, g) => b + g), 0) / 1e6;
+  const home = looking(30150, 29550, 2700, -.75), here = home.findIndex((w) => w.tile.id === '30_15' && w.level === 0);
+  assert.ok(mb(home.filter((w) => w.seen)) < whole / 5, `${mb(home)} of ${whole} MB`); assert.ok(here >= 0 && here < 20, `the tile looked at comes ${here}th`);
+  assert.ok(home.every((w, i) => !i || home[i - 1]!.rank >= w.rank)); assert.equal(new Set(home.map((w) => w.tile.id + w.level)).size, home.length);
+});
+test('the wide view has land everywhere it looks, and no small detail far away', () => {
+  const wide = looking(28500, 35500, 47000, 0, 1.05), land = new Set(wide.filter((w) => w.level === 0 && w.seen).map((w) => w.tile.id));
+  for (const id of ['28_21', '30_15', '21_23', '36_29']) assert.ok(land.has(id), id);
+  assert.ok(wide.filter((w) => w.level > 2).length < 12);
+});
+test('a walker gets every wall nearby, also behind', () => {
+  const at = looking(30030, 29500, 120, 0, .02, true), have = new Set(at.map((w) => `${w.tile.id}.${w.level}`));   // 30 m from a tile's edge
+  for (const id of ['30_15', '29_15']) { const t = m.tiles.find((t) => t.id === id)!; t.gz.forEach((g, k) => assert.ok(!g || have.has(`${id}.${k}`), `${id}.${k}`)); }
 });
 test('reversed-Z: near is 1, far tends to 0, frustum planes agree', () => {
   const p = perspective(1, 1.5, 2), depth = (z: number) => (p[10]! * z + p[14]!) / (p[11]! * z);
@@ -70,9 +98,10 @@ test('walkers cannot pass through walls', async () => {
   const { Walker } = await import('../src/walk.ts');
   const q = (x: number, y: number) => (x + 512) * 32 | ((y + 512) * 32) << 16, z = 6000 | 9000 << 16, c = [[10, 10], [30, 10], [30, 30], [10, 30]] as const;
   const walls = new Uint32Array(c.flatMap(([x, y], i) => { const n = c[(i + 1) % 4]!; return [q(x, y), q(n[0], n[1]), z, 1]; }));
-  const cam = { goal: { x: 0, y: 20 } }, w = new Walker(cam as never, () => [{ x: 0, y: 0, walls }], () => 0);
+  const cam = { goal: { x: 0, y: 20 } }, w = new Walker(cam as never, () => [{ x: 0, y: 0, key: 0, walls }], () => 0);
   w.move(200, 0); assert.ok(cam.goal.x < 10, `stopped at ${cam.goal.x}`);
   const [x, y] = w.open(20, 20); assert.ok(x < 10 || x > 30 || y < 10 || y > 30, 'placed outside the building');
+  Object.assign(cam.goal, { x: 20, y: 20 }); w.settle(); assert.ok(cam.goal.x < 10 || cam.goal.x > 30 || cam.goal.y < 10 || cam.goal.y > 30, 'steps out of a building that arrives late');
 });
 
 test('Master Plan grid is complete and puts known places in the right zone', () => {

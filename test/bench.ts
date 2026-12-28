@@ -6,7 +6,7 @@ await p.goto(process.env['URL'] ?? 'http://localhost:5199/'); await p.waitForFun
 const views = { street: [29900, 30300, 300, 0, .12], downtown: [30150, 29550, 2700, -.75, .5], oblique: [29500, 31000, 6000, .3, .25], heartland: [38000, 38000, 1500, 1, .4], island: [28000, 37000, 45000, 0, .9], topdown: [30000, 31000, 5000, 0, 1.57] };
 for (const [name, a] of Object.entries(views)) {
   const r = await p.evaluate(async (a, fixed) => {
-    const c = (window as any).__city, g = c.cam.goal; const s = { x: a[0], y: a[1], dist: a[2], yaw: a[3], pitch: a[4] }; Object.assign(g, s); Object.assign(c.cam.cur, s);
+    const c = (window as any).__city, g = c.cam.goal; const s = { x: a[0], y: a[1], dist: a[2], yaw: a[3], pitch: a[4] }; Object.assign(g, s); Object.assign(c.cam.cur, s); c.loader.look(); while (c.loader.remaining) await new Promise((r) => setTimeout(r, 50));
     const gpu: number[] = [], sc: number[] = [], cpu: number[] = []; let n = 0; const t0 = performance.now(), render = c.r.render.bind(c.r);
     c.r.render = (cam: unknown) => { if (fixed) c.r.scale = 1; const t = performance.now(); render(cam); cpu.push(performance.now() - t); };
     while (performance.now() - t0 < 2500) { g.yaw += .006; c.invalidate(); await new Promise(requestAnimationFrame); n++; gpu.push(c.r.stats.gpuMs); sc.push(c.r.scale); }

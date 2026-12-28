@@ -99,7 +99,7 @@ def build(N, gaps, style, info, water, only=None):
                 if e: t[-1] = w
                 else: f[0] = -w
                 meet[e] = m[0]
-                if i in N.K.sides and m[0] in N.K.sides:
+                if i in N.K.sides and m[0] in N.K.sides and not (N.K.planned(i) and N.K.planned(m[0])):
                     o2, h2 = [float(v[0]) for v in N.K.lane(m[0], np.array([N.long[m[0]][-1] if m[1] else 0.]))]; o2 = -o2 if m[1] == e else o2; near = np.clip(1 - (np.abs(u - u[-e])) / 12, 0, 1); half += near * (h2 - half[-e]) / 2; off += near * (o2 - off[-e]) / 2
             s = f + t; l = np.hypot(*s.T); s = np.where(l[:, None] > .2, s / np.maximum(l, 1e-6)[:, None], t); k = 1 / np.clip((s * t).sum(1), .6, 1); nrm = np.c_[-s[:, 1], s[:, 0]] * k[:, None]
             q = q + nrm * off[:, None]; spans.append(dict(i=i, u=u, q=q, n=nrm, half=half, z=np.interp(u, d, z), g=g, lanes=n, st=st, meet=meet, up=i in N.up, dug=dug))
@@ -144,9 +144,12 @@ def build(N, gaps, style, info, water, only=None):
     rails = []; tips = [(num, e) for num, s in enumerate(spans) if s['dug'] for e in (0, -1) if roofed[size[num + 1] - 1 if e else size[num]]]; at_ = np.array([(*spans[n]['q'][e], spans[n]['z'][e]) for n, e in tips]).reshape(-1, 3)
     near = shapely.STRtree(shapely.points(at_[:, :2])).query(shapely.points(at_[:, :2]), predicate='dwithin', distance=2.5) if len(tips) else ((), ()); carried = {a for a, b in zip(*near) if a != b and abs(at_[a, 2] - at_[b, 2]) < 2}
     for k, (num, e) in enumerate(tips): spans[num].setdefault('front', []).extend([] if k in carried else [e])       # a roof that begins where one mapped way takes over from another
+    def hall(p, z, own):
+        """Whether another tunnel already lies open here, so that no entrance belongs."""
+        _, b, zb, _ = C.at(np.array([p]), .3); return any(y != own and C.id[y] in N.under and abs(h - z) < 2 and T(p[0], p[1]) + SURFACE - h > ROOF - .3 for y, h in zip(b, zb))
     for num, s in enumerate(spans):
         r = slice(size[num], size[num + 1]); i, u, hw = s['i'], s['u'], s['half']; c = N.cls[i]; rail = c == 'rail'
-        if s['dug']: trench(N, s, r, ground, top, roofed[r], way[size[num]], TOP[c], face, rails, faces, info); s.update(depth=np.zeros(len(u)), w=2 * float(np.median(hw))); continue
+        if s['dug']: trench(N, s, r, ground, top, roofed[r], way[size[num]], TOP[c], face, rails, faces, info, hall); s.update(depth=np.zeros(len(u)), w=2 * float(np.median(hw))); continue
         L, R = [np.c_[ground[k][0][r], ground[k][1][r]] for k in 'lr']; il, ic, ir = [ground[k][2][r] for k in 'lcr']; z, tg, wat = s['z'], tz[r], pool[r]; h = z - tg - SURFACE
         joint = np.zeros(len(u), bool)
         for a, k in s['g']: joint |= np.abs(u - a) < k + .5
@@ -231,7 +234,7 @@ def build(N, gaps, style, info, water, only=None):
     return faces, piers, prints, holes
 
 
-def trench(N, s, r, ground, top, roofed, own, plain, face, rails, faces, info):
+def trench(N, s, r, ground, top, roofed, own, plain, face, rails, faces, info, hall):
     """A road below ground: its surface, walls to either side, and a lit roof once it is deep enough for one."""
     u, hw, z, nr, q = s['u'], s['half'], s['z'], s['n'], s['q']; L, R = [np.c_[ground[k][0][r], ground[k][1][r]] for k in 'lr']; tl, tc, tr = [top[k][r] for k in 'lcr']; joint = np.zeros(len(u), bool)
     for a, k in s['g']: joint |= np.abs(u - a) < k + .5
@@ -239,12 +242,13 @@ def trench(N, s, r, ground, top, roofed, own, plain, face, rails, faces, info):
     for k in range(1, len(u) - 1):
         a = keep[-1]; f = (u[a + 1:k + 1] - u[a]) / (u[k + 1] - u[a]); far = max(np.abs(e[a + 1:k + 1] - e[a] - f[:, None] * (e[k + 1] - e[a])).max() for e in (L, R, np.c_[tl, tr, lid]))
         if far > .06 or u[k + 1] - u[a] > 40 or roofed[k] != roofed[k + 1] or roofed[k] != roofed[k - 1] or joint[k] != joint[k + 1] or joint[k] != joint[k - 1]: keep.append(k)
-    keep.append(len(u) - 1); up = lambda e, h: (e[0], e[1], h)
+    keep.append(len(u) - 1); up = lambda e, h: (e[0], e[1], h); (o, h), (po, ph) = N.K.lane(s['i'], u), N.K.painted(s['i'], u); half = np.maximum(h, .1)
+    soft = lambda k: tuple(max(float(v), 0.) * hw[k] / half[k] for v in (o[k] + h[k] - po[k] - ph[k], h[k] - o[k] - ph[k] + po[k]))      # shoulders, left and right
     for a, b in zip(keep[:-1], keep[1:]):
         shut = roofed[a] and roofed[b]
         if joint[a] and joint[b] or s['st'] == PLAIN: face(FLOOR if shut else plain, R[a], R[b], L[b], L[a], 0)
         else:
-            f = [shoulders(2 * hw[k], N, s['i']) if shut else (0, 0) for k in (a, b)]; l0, l1, r0, r1 = [E[k] + (F[k] - E[k]) * g[m] / (2 * hw[k]) for E, F, m in ((L, R, 0), (R, L, 1)) for k, g in zip((a, b), f)]
+            f = [soft(k) if shut else (0, 0) for k in (a, b)]; l0, l1, r0, r1 = [E[k] + (F[k] - E[k]) * g[m] / (2 * hw[k]) for E, F, m in ((L, R, 0), (R, L, 1)) for k, g in zip((a, b), f)]
             face(LINED, r0, r1, l1, l0, info(u[a] % 12, s['lanes'], (hw[a] + hw[b] - sum(map(sum, f)) / 2) / 2, s['st']) | (INSIDE if shut else np.uint32(0)))
             if max(f[0][0], f[1][0]) > .05: face(FLOOR, l0, l1, L[b], L[a], 0); face(FLOOR, R[a], R[b], r1, r0, 0)
         for e, sg, t in ((L, 1, tl), (R, -1, tr)):
@@ -255,8 +259,10 @@ def trench(N, s, r, ground, top, roofed, own, plain, face, rails, faces, info):
             for f in ((-.55, 0, .55) if hw[a] > 9 else (-.5, .5) if hw[a] > 4.5 else (0,)):     # rows of short lamps
                 for c in np.arange(math.ceil(u[a] / 5) * 5., u[b], 5.):
                     e = [((q[a] + nr[a] * (hw[a] * f + v)) * (1 - g) + (q[b] + nr[b] * (hw[b] * f + v)) * g, lid[a] + (lid[b] - lid[a]) * g - .08) for g in ((c - u[a]) / (u[b] - u[a]), min((c + 2.6 - u[a]) / (u[b] - u[a]), 1)) for v in (.17, -.17)]; face(LAMP, *(up(*e[k]) for k in (0, 2, 3, 1)))
-    n = len(u); fronts = [a if roofed[a] else a + 1 for a in range(n - 1) if roofed[a] != roofed[a + 1]] + [n - 1 if e else 0 for e in s.get('front', ())]
-    for k in fronts:                                                     # the front over each entrance
+    n = len(u); fronts = [(a, 1) if roofed[a] else (a + 1, -1) for a in range(n - 1) if roofed[a] != roofed[a + 1]] + [(n - 1, 1) if e else (0, -1) for e in s.get('front', ())]
+    for k, way_out in fronts:                                                     # the front over each entrance
+            t = np.array([nr[k][1], -nr[k][0]]) * way_out * 2.5
+            if hall(q[k][:2] + t, z[k], own): continue
             out = nr[k] * .28; l, m = L[k][:2] + out, R[k][:2] - out; face(CONCRETE, up(l, lid[k]), up(m, lid[k]), up(m, tr[k] + .9), up(l, tl[k] + .9))
     s.update(u=u[keep], z=z[keep], q=q[keep])
 

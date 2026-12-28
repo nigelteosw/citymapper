@@ -54,7 +54,7 @@ export class Roads {
   /** Where to put a vehicle near a point: in the left lane, facing the way that lane goes, and as near to `yaw` as that allows. */
   lane(x: number, y: number, yaw: number, z?: number): { x: number; y: number; z: number; yaw: number } | null {
     let s: Spot | null = null; for (const r of [40, 150, 600, 2500, 9000]) if ((s = this.nearest(x, y, r, z))) break; if (!s) return null;
-    const n = this.net, one = n.oneway[s.road], lanes = n.lanes[s.road]!, half = n.half[s.road]!, back = !one && s.dx * Math.sin(yaw) + s.dy * Math.cos(yaw) < 0 ? -1 : 1, left = half - half / lanes, dx = s.dx * back, dy = s.dy * back;
+    const n = this.net, one = n.oneway[s.road], lanes = n.lanes[s.road]!, half = n.half[s.road]!, back = !one && s.dx * Math.sin(yaw) + s.dy * Math.cos(yaw) < 0 ? -1 : 1, w = half - (n.cls[s.road] === 2 && half > 4 ? .9 : .35), left = w - w / lanes, dx = s.dx * back, dy = s.dy * back;
     return { x: s.x - dy * left, y: s.y + dx * left, z: s.z, yaw: Math.atan2(dx, dy) };
   }
 }

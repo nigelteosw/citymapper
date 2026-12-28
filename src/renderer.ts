@@ -13,7 +13,8 @@ const DRAWS = 6;
 const VERTS = [6, 3, 3, 144, 39, 666].map((v) => v * CLUSTER_SIZE);
 /** Words per indirect draw. */
 const ARGS = 5;
-const VIEW_STRIDE = 256, SAMPLES = 4, DEPTH: GPUTextureFormat = 'depth32float';
+export const SAMPLES = 4, DEPTH: GPUTextureFormat = 'depth32float';
+const VIEW_STRIDE = 256;
 /** The Plan struct in shaders.ts: eight numbers, then 64 colours. */
 const PLAN_BYTES = 32 + 64 * 16;
 export const NONE = 0xffffffff;
@@ -47,7 +48,7 @@ export class Renderer {
   private shadows: GPUTextureView; private shadowSampler: GPUSampler; private night = 0;
 
   private ctx: GPUCanvasContext;
-  private fmt: GPUTextureFormat;
+  readonly fmt: GPUTextureFormat;
   private m: Manifest;
   private prims: GPUBuffer[]; private buildings: GPUBuffer; private clusters: GPUBuffer;
   private visible: GPUBuffer; private args: GPUBuffer; private argsZero: GPUBuffer; private quads: GPUBuffer; private viewBuf: GPUBuffer; private sceneBuf: GPUBuffer;

@@ -317,7 +317,7 @@ async function start() {
   let lampsAsked = false;
   const lamps = async () => {
     if (lampsAsked || !streets || !loader.settled || cam.cur.dist > 9000) return; lampsAsked = true;
-    try { const [{ Lamps }, raw] = await Promise.all([import('./lamps.ts'), fetchGz(cityUrl('lamps.bin', streets.lamps), (b) => b)]); r.scenery.push(new Lamps(r, raw, invalidate)); } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
+    try { const [{ Lamps }, raw] = await Promise.all([import('./lamps.ts'), fetchGz(cityUrl('lamps.bin', streets.lamps), (b) => b)]); r.scenery.push(new Lamps(r, raw, invalidate)); if (streets.signs?.length) r.scenery.push(new (await import('./signs.ts')).Signs(r, streets.signs, invalidate)); } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
   };
   const movers = () => r.setMoving(...[ships, cars].filter((l) => !!l));
   const stopCars = () => { cars?.destroy(); cars = undefined; movers(); carsBtn.setAttribute('aria-pressed', 'false'); invalidate(); };

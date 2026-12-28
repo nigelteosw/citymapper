@@ -516,9 +516,9 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   }
   if (v.mat >= 46u || (v.mat >= 32u && v.mat <= 36u && (v.id & 0x8000000u) != 0u)) {      // inside a tunnel no daylight counts, only its own lamps
     if (v.mat == 47u) {                      // pale panels, a joint every 1.5 m, washed by the lamps above
-      let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let w = dot(v.uv, e2) / 1.5; let f = max(fwidth(w), 0.004); c = hex(0xeeebe2u) * (1.0 - 0.22 * (1.0 - smoothstep(0.0, f + 0.012, abs(fract(w + 0.5) - 0.5))) * (1.0 - smoothstep(0.1, 0.5, f)));
+      let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let w = dot(v.uv, e2) / 1.5; let f = max(length(fw) / 1.5, 0.004); c = hex(0xeeebe2u) * (1.0 - 0.22 * (1.0 - smoothstep(0.0, f + 0.012, abs(fract(w + 0.5) - 0.5))) * (1.0 - smoothstep(0.1, 0.5, f)));
     }
-    if (v.mat == 46u) { c = hex(0x2c2c2eu); }
+    if (v.mat == 46u) { c = hex(0x2c2c2eu); } if (v.mat == 50u) { c = hex(0x85878au); }
     return finish(c * select(vec3f(0.62, 0.60, 0.55), vec3f(2.6), v.mat == 49u), v.rel);
   }
   let lit = c * (ambient(n) + scene.sunCol.rgb * sunlight(v.rel, n));

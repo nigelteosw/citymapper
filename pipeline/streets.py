@@ -13,6 +13,7 @@ import numpy as np
 import osmium
 import pandas as pd
 import shapely
+import signs
 from common import *
 
 LIMIT = dict(motorway=90, trunk=70, motorway_link=50, trunk_link=50, primary=60, secondary=60)      # km/h where OSM has none; 50 elsewhere, the general limit
@@ -23,6 +24,9 @@ T = Terrain()
 def tagint(t, k):
     try: return int(float(t[k]))
     except (KeyError, ValueError): return 0
+
+
+LONGEST = 250.
 
 
 def simplify(p, tol=.2):
@@ -38,13 +42,14 @@ def simplify(p, tol=.2):
 
 def build():
     """Pieces of road between junctions: end nodes, points, and (class, limit, lanes, one-way, half width in 1/8 m)."""
-    N = pickle.load(open(f'{WORK}/network.pkl', 'rb')); L = gpd.read_parquet(f'{WORK}/lines.parquet', columns=['geometry']); ways = []
+    N = pickle.load(open(f'{WORK}/network.pkl', 'rb')); ways = []
     # the middle of the road as measured lies beside the mapped line. Roads that meet agree on how far beside: the widest class there decides
-    shift, tips = {}, defaultdict(list)
+    shift, tips = {}, defaultdict(list); laid = {n for w in N.values() if w['planned'] and not w['slip'] for n in (w['nodes'][0], w['nodes'][-1])}      # tunnels are laid out to meet exactly, so the others come to them
     for i, w in N.items():
         if w['cls'] not in CLS or w['lane'] is None or len(w['xy']) < 2: continue
         u, l, r = w['lane']; v = np.gradient(w['xy'], axis=0); v /= np.maximum(np.hypot(*v.T), 1e-6)[:, None]; shift[i] = np.c_[-v[:, 1], v[:, 0]] * np.interp(w['d'], u, (l - r) / 2)[:, None]
-        for e in (0, -1): tips[w['nodes'][e]].append((CLS[w['cls']], shift[i][e]))
+        for e in (0, -1):
+            if w['nodes'][e] not in laid or w['planned'] and not w['slip']: tips[w['nodes'][e]].append((CLS[w['cls']], shift[i][e]))
     tips = {n: np.mean([s for c, s in v if c == max(c for c, _ in v)], 0) for n, v in tips.items()}
     for i, w in N.items():
         t = w['tags']; h = t.get('highway')
@@ -52,11 +57,11 @@ def build():
         one = t.get('oneway') in ('yes', '-1', 'true') or h == 'motorway' or t.get('junction') in ('roundabout', 'circular') or h.endswith('_link') and t.get('oneway') != 'no'
         n = tagint(t, 'lanes') or (max(1, round(w['half'] / 1.75)) if w['cls'] in ('express', 'major') else 1 if one else 2)
         kmh = min(max(tagint(t, 'maxspeed') or LIMIT.get(h, 50), 10), 110)
-        xy = shapely.get_coordinates(L.geometry.iloc[i]); at = np.r_[0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]     # mapped points; samples were added between them
-        k = np.abs(w['d'][:, None] - at[None]).argmin(0); p = np.c_[w['xy'], w['z']]; half = w['half']; nd = list(w['nodes'])
+        k = np.abs(w['d'][:, None] - w['points'][None]).argmin(0);        # mapped points; samples were added between them
+        p = np.c_[w['xy'], w['z']]; half = w['half']; nd = list(w['nodes'])
         if i in shift:
             half = float(np.median(w['lane'][1] + w['lane'][2])) / 2; o = shift[i].copy(); d = w['d']
-            for e, near in ((0, d - d[0]), (-1, d[-1] - d)): o += np.clip(1 - near / min(25., max(d[-1] / 2, .1)), 0, 1)[:, None] * (tips[nd[e]] - shift[i][e])
+            for e, near in () if w['planned'] else ((0, d - d[0]), (-1, d[-1] - d)): o += np.clip(1 - near / min(25., max(d[-1] / 2, .1)), 0, 1)[:, None] * (tips[nd[e]] - shift[i][e])
             p[:, :2] += o
         else:
             for e in (0, -1): p[e, :2] += tips.get(nd[e], 0)
@@ -83,8 +88,13 @@ def build():
         if not A or not B or A[0] == B[1]: continue
         pieces[i] = [A[0], B[1], np.r_[A[2], B[2][1:]], A[3]]; pieces[j] = None
         ends[B[1]] = [i if q == j else q for q in ends[B[1]]]
-    pieces = [q for q in pieces if q and np.hypot(*np.diff(q[2][:, :2], axis=0).T).sum() > .5]
-    return pieces
+    # traffic comes and goes a road at a time, by where the road is: a tunnel of 4 km in one piece would empty all at once
+    out = []
+    for q in pieces:
+        if not q or (ln := np.hypot(*np.diff(q[2][:, :2], axis=0).T).sum()) <= .5: continue
+        m = max(1, math.ceil(ln / LONGEST)); s = np.r_[0, np.cumsum(np.hypot(*np.diff(q[2][:, :2], axis=0).T))]; at = lambda u: np.array([np.interp(u, s, q[2][:, c]) for c in range(3)]); ids = [q[0], *(('cut', len(out), j) for j in range(1, m)), q[1]]
+        for j in range(m): a, b = ln * j / m, ln * (j + 1) / m; out.append([ids[j], ids[j + 1], np.r_[[at(a)], q[2][(s > a + .5) & (s < b - .5)], [at(b)]], q[3]])
+    return out
 
 
 def junctions(E):
@@ -178,7 +188,7 @@ def lamps():
 
 
 if __name__ == '__main__':
-    v = dict(traffic=traffic(build()), lamps=lamps()); f = f'{OUT}/manifest.json'
+    v = dict(traffic=traffic(build()), lamps=lamps(), signs=signs.build()); f = f'{OUT}/manifest.json'
     if os.path.exists(f):
         m = json.load(open(f)); m['streets'] = v; raw = json.load(open(f'{RAW}/manifest.json')).get('lta_lamppost.geojson', {}); date = pd.to_datetime(raw.get('updated') or raw.get('fetched') or os.path.getmtime(f'{RAW}/lta_lamppost.geojson') * 1e9).strftime('%-d %b %Y')
         m['sources'] = [s for s in m['sources'] if s[0] != 'LTA lamp posts']; m['sources'].insert(1, ['LTA lamp posts', date])

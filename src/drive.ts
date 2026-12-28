@@ -114,10 +114,12 @@ export class Drive {
     const aspect = h.cam.w / h.cam.h, wide = 2 * Math.atan(Math.tan(.47) / aspect), base = clamp(wide, this.inside ? 1.02 : .95, 1.5); m.fov = base + .1 * Math.min(1, v / 45) ** 2; m.vx = c.vx; m.vy = c.vy;
     if (this.inside) {
       const e = seat(c.kind), up: Vec3 = [-f[2] * s, -f[2] * q, Math.cos(slope)], ex = e.x + e.z * c.dip, ey = e.y - e.z * c.roll, ez = e.z - e.x * c.dip + e.y * c.roll + jolt * .03;
-      m.eye = [0, 1, 2].map((i) => [x, y, z][i]! + f[i]! * ex + l[i]! * ey + up[i]! * ez) as Vec3; this.swing.to(yaw, dt, .12, .2); m.yaw = this.swing.at + look.yaw;   // the head turns a moment after the car m.pitch = .02 - slope + c.dip + look.pitch; m.roll = c.roll * .35 + jolt * .01; m.near = .08;
+      m.eye = [0, 1, 2].map((i) => [x, y, z][i]! + f[i]! * ex + l[i]! * ey + up[i]! * ez) as Vec3; this.swing.to(yaw, dt, .12, .2); m.yaw = this.swing.at + look.yaw;   // the head turns a moment after the car
+      m.pitch = .02 - slope + c.dip + look.pitch; m.roll = c.roll * .35 + jolt * .01; m.near = .08;
     } else {
       const K = KINDS[c.kind]!, tall = HANDLING[c.kind]!.tall, far = c.kind < LORRY ? 2.4 + K.long * .95 : 5 + K.long * .9;
-      this.swing.to(yaw, dt, .38, .7);   // no faster than the car turns, and never past it this.pitch += (-slope * .7 - this.pitch) * (dt ? ease(dt, 3) : 1);
+      this.swing.to(yaw, dt, .38, .7);   // no faster than the car turns, and never past it
+      this.pitch += (-slope * .7 - this.pitch) * (dt ? ease(dt, 3) : 1);
       const a = this.swing.at + look.yaw, p = clamp((c.kind < LORRY ? .17 : .24) + this.pitch + look.pitch, -.12, 1.2), from: Vec3 = [x + s * c.lead, y + q * c.lead, z + tall * .82 + .2], dir: Vec3 = [-Math.sin(a) * Math.cos(p), -Math.cos(a) * Math.cos(p), Math.sin(p)]; let room = 1;
       const end: Side = [from[0], from[1], from[0] + dir[0] * far, from[1] + dir[1] * far], mx = (end[0] + end[2]) / 2, my = (end[1] + end[3]) / 2, lo = from[2] + Math.min(0, dir[2]) * far, hi = from[2] + .3;
       for (const g of [...this.walls.near(mx, my, far / 2, lo, hi), ...h.surfaces.sides(mx, my, z, far / 2, tall, tall + 1)] as unknown as Side[]) if (crosses(g, end)) { const ux = end[2] - end[0], uy = end[3] - end[1], gx = g[2] - g[0], gy = g[3] - g[1], u = ((g[0] - end[0]) * gy - (g[1] - end[1]) * gx) / (ux * gy - uy * gx); room = Math.min(room, Math.max(.12, u - .5 / far)); }

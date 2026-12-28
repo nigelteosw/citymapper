@@ -6,6 +6,7 @@ import geopandas as gpd
 import numpy as np
 import shapely
 import shapely.ops
+import bores
 import landmarks
 import decks as D
 import markings
@@ -20,7 +21,7 @@ M = dict(land=1, abroad=2, grass=3, park=4, forest=5, sand=6, golf=7, wetland=8,
 MARK, CROSS = 25, 26            # road surface with lane lines, and pedestrian crossings
 
 A = gpd.read_parquet(f'{WORK}/areas.parquet'); at = [json.loads(s) for s in A.tags]
-L = gpd.read_parquet(f'{WORK}/lines.parquet'); lt = [json.loads(s) for s in L.tags]
+L, lt, nodes_, BORES = bores.load(WORK)
 coast = gpd.read_file(f'{WORK}/coast.gpkg')
 sla = gpd.read_file(f'{RAW}/sla_polygons.geojson').to_crs(CRS)
 sla['geometry'] = shapely.make_valid(shapely.force_2d(sla.geometry.values))
@@ -62,7 +63,7 @@ for g, f, name in zip(sla.geometry, sla.FOLDERPATH, sla.NAME.fillna('')):
     if f == 'Layers/Hydrographic': polys[wet(g, name)].append(g)
     elif f == 'Layers/Parks_NaturalReserve': polys['park'].append(g)
 
-nodes_ = [json.loads(n) for n in L.nodes]; NET = Network(L, lt, nodes_, T); print('network', check(NET))
+NET = Network(L, lt, nodes_, T, BORES); print('network', check(NET))
 def level_parts(i):
     """Stretches of way i that stay on the ground."""
     if i not in NET.ways: return [(0., L.geometry.iloc[i].length)]
@@ -114,9 +115,10 @@ def gaps(i, c):
     """Distances along way i where its lines stop for a junction, with the half width to clear."""
     me = RANK[c]; link = lt[i]['highway'].endswith('_link'); d = np.r_[0, np.cumsum(np.hypot(*np.diff(coords[i], axis=0).T))]; out = []
     if len(d) != len(nodes_[i]): return out, d
+    near_ = lambda n: all(NET.K.planned(q[0]) for q in at_node[n]) and i in NET.K.sides and NET.K.planned(i)      # lanes run on through where an exit parts in a tunnel
     for k, n in enumerate(nodes_[i]):
         near = at_node[n]
-        if len(near) < 2: continue
+        if len(near) < 2 or near_(n): continue
         end = k in (0, len(d) - 1)
         if len(near) == 2 and end and not any(q[3] for q in near): continue        # one road, split into two ways
         other = [q for q in near if q[0] != i and (q[1] >= me or me >= 2 and q[1] >= 2 and q[3]) and not (me == 4 and not link)]
@@ -259,4 +261,4 @@ pickle.dump(dict(polys={k: np.array(v, dtype=object) for k, v in polys.items()},
 pickle.dump(prints, open(f'{WORK}/raised.pkl', 'wb'))          # (centre line with heights, half width, class) for street.py
 # Solved centre lines for anything that follows the network: OSM line index -> class, half width, tags, node ids, distance along, x y, and surface height z.
 # z is absolute and is the road's own surface, on the ground as well as on bridges. Ways that share a node share its z.
-pickle.dump({i: dict(cls=NET.cls[i], half=NET.half[i], tags=lt[i], nodes=nodes_[i], raised=NET.raised(i), sunk=NET.sunk(i), roof=i in NET.under, lane=NET.K.carriageway(i) if i in NET.K.sides else None, d=d, xy=xy, z=z) for i, (d, xy, z, _) in NET.ways.items()}, open(f'{WORK}/network.pkl', 'wb'))
+pickle.dump({i: dict(cls=NET.cls[i], half=NET.half[i], tags=lt[i], nodes=nodes_[i], raised=NET.raised(i), sunk=NET.sunk(i), roof=i in NET.under, lane=NET.K.carriageway(i) if i in NET.K.sides else None, d=d, xy=xy, z=z, points=NET.long[i], planned=i in NET.K.sides and NET.K.planned(i), slip=i in BORES.beside) for i, (d, xy, z, _) in NET.ways.items()}, open(f'{WORK}/network.pkl', 'wb'))

@@ -11,6 +11,7 @@ import numpy as np
 import shapely
 from scipy.sparse import coo_matrix
 from scipy.spatial import cKDTree
+import bores
 from common import *
 from kerbs import JOIN, Kerbs
 
@@ -77,9 +78,10 @@ def spikes(L, tags, nodes):
 
 class Network:
     """ways[i] = (d, xy, z, h) along OSM line i: distance, position, surface height, and height above the ground's own road surface."""
-    def __init__(s, L, tags, nodes, T):
-        s.tags, s.T, s.nodes = tags, T, nodes; spikes(L, tags, nodes); s.geo = L.geometry.values; s.xy = [shapely.get_coordinates(g) for g in s.geo]
+    def __init__(s, L, tags, nodes, T, B):
+        s.tags, s.T, s.nodes, s.B = tags, T, nodes, B; s.geo = L.geometry.values; s.xy = [shapely.get_coordinates(g) for g in s.geo]
         s.use = [i for i, t in enumerate(tags) if (k := kind(t)) and (k[0] != 'path' and not hidden(t) or tunnel(t)) and len(s.xy[i]) == len(nodes[i]) and s.geo[i].length > .5]
+        s.use = [i for i in s.use if i in B.beside] + [i for i in s.use if i not in B.beside]      # a slip road shares samples with the main road, whose own data win
         s.under = {i for i in s.use if hidden(tags[i])}; s.cls = {i: kind(tags[i])[0] for i in s.use}; s.half = {i: kind(tags[i])[1] / 2 for i in s.use}
         s.links = {}; s.long = {i: length(s.xy[i]) for i in s.use}; s.lifted(); s.K = Kerbs(s); s.crossings(); s.sample(); s.solve(); s.K.share()
 
@@ -126,12 +128,13 @@ class Network:
         for i, u, j, v, r in s.cross: cut[i] += [u - r, u, u + r]; cut[j] += [v]
         ids, s.idx, s.d, P, own = {}, {}, {}, [], []
         A, B, D, Gr = [], [], [], []
-        for i in s.use:
+        for i in sorted(s.use, key=lambda i: i in s.B.beside):
             p = s.xy[i]; d = length(p); n = s.nodes[i]; rail = s.cls[i] == 'rail'; e = np.r_[np.arange(STEP, d[-1], STEP), [min(max(c, 0), d[-1]) for c in cut[i]]]
             e = np.unique(np.round(e, 2)); e = e[np.abs(e[:, None] - d[None]).min(1) > 1.5] if len(e) else e
             if len(e): e = e[np.r_[True, np.diff(e) > 1.5]]
-            v = np.r_[d, e]; o = np.argsort(v, kind='stable'); k = np.empty(len(v), int)
+            v = np.r_[d, e]; o = np.argsort(v, kind='stable'); k = np.empty(len(v), int); same = s.level(i, v)
             for q in range(len(v)):
+                if q in same: j, u = same[q]; k[q] = s.idx[j][np.abs(s.d[j] - u).argmin()]; continue
                 key = (n[q], rail) if q < len(d) else (i, q, 0)           # a few viaducts wrongly share a point with the road below, so rail and road never join
                 if key not in ids: ids[key] = len(P); P.append((np.interp(v[q], d, p[:, 0]), np.interp(v[q], d, p[:, 1]))); own.append(i)
                 k[q] = ids[key]
@@ -139,6 +142,14 @@ class Network:
         s.P = np.array(P); s.node = {n: k for n, k in ids.items() if len(n) == 2}; s.A, s.B, s.D, s.Gr = [np.concatenate(v) for v in (A, B, D, Gr)]
         s.G = s.T(s.P[:, 0], s.P[:, 1]) + SURFACE; s.adj = defaultdict(list)
         for a, b, d, g in zip(s.A.tolist(), s.B.tolist(), s.D.tolist(), s.Gr.tolist()): s.adj[a].append((b, d, g)); s.adj[b].append((a, d, g))
+
+    def level(s, i, v):
+        """Where a slip road still lies beside the main one: {number of the distance in v: (main way, distance along it)}."""
+        if i not in s.B.beside: return {}
+        leaving, ln, own = s.B.beside[i]; end = s.long[i][-1]; u = v if leaving else end - v; out = {}; ways = [j for j, _ in own if j in s.long]
+        for q in np.flatnonzero(u <= ln):
+            x = shapely.Point(np.interp(v[q], s.long[i], s.xy[i][:, 0]), np.interp(v[q], s.long[i], s.xy[i][:, 1])); j = min(ways, key=lambda j: shapely.distance(s.geo[j], x)); out[int(q)] = j, float(shapely.line_locate_point(s.geo[j], x))
+        return out
 
     def spread(s, Z, src):
         """Raise neighbours so that nothing falls away faster than its grade. Height above ground always shrinks, so a ramp ends even on a hillside."""
@@ -202,6 +213,10 @@ class Network:
             Z = s.smooth(Z, free, np.maximum(G, need), side, 25)
         s.Z = Z; s.free = free; s.need = need
         s.ways = {i: (s.d[i], s.P[s.idx[i]], Z[s.idx[i]], Z[s.idx[i]] - G[s.idx[i]]) for i in s.use}; s.deep = {i: s.drop[s.idx[i]] for i in s.use}
+        for i in s.B.beside:                                            # exactly level with it, not only at the nearest sample
+            if i not in s.ways: continue
+            d, _, z, _ = s.ways[i]; z[:] = z
+            for q, (j, u) in s.level(i, d).items(): z[q] = np.interp(u, s.ways[j][0], s.ways[j][2])
 
     def sink(s, grade=.08):
         """Lower the ground itself under tunnels and roads in cuttings, and along the ways that lead down to them. The rest of the solver then
@@ -345,7 +360,7 @@ class Network:
 
 
 def load(T):
-    L = gpd.read_parquet(f'{WORK}/lines.parquet'); return Network(L, [json.loads(t) for t in L.tags], [json.loads(n) for n in L.nodes], T)
+    L, tags, nodes, B = bores.load(WORK); return Network(L, tags, nodes, T, B)
 
 
 def check(N):

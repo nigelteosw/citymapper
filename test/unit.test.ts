@@ -44,6 +44,16 @@ test('search finds blocks, postal codes and landmarks', async () => {
     run('ang mo kio avenue 3').then((r) => assert.ok(r.length > 3)), run('singapore flyer').then((r) => assert.match(r[0]![0], /Flyer/)), run('zzzz').then((r) => assert.equal(r.length, 0)),
   ]);
 });
+test('schools carry their full names, in search and on their buildings', () => {
+  const e = JSON.parse(gunzipSync(fs.readFileSync(new URL('search.bin', dir))).toString()) as Entry[], keys = e.map((x) => ` ${fold(x[0] + ' ' + x[1])} `);
+  for (const [name, level] of [['Victoria Junior College', 'Junior college'], ['Temasek Junior College', 'Secondary school and junior college'], ['Ngee Ann Secondary School', 'Secondary school'], ['Xinmin Primary School', 'Primary school']] as const) {
+    const r = search(e, keys, name)[0]!; assert.equal(r[0], name); assert.equal(r[4], 'school'); assert.ok(r[1].startsWith(level + ', '), r[1]);
+    const id = `${Math.floor((r[2] - m.x0) / m.tile)}_${Math.floor((r[3] - m.y0) / m.tile)}`;
+    const meta = JSON.parse(gunzipSync(fs.readFileSync(new URL(id + '.meta', dir))).toString()) as string[][];
+    assert.ok(meta.some((b) => b[0] === name), `${name} is on a building in ${id}`);
+  }
+  assert.ok(e.filter((x) => x[4] === 'school').length > 440);
+});
 test('GPS positions land on the survey grid', async () => {
   const { toSvy21 } = await import('../src/svy21.ts');
   for (const [lon, lat, x, y] of [[103.8607, 1.2834, 31047.3264, 29537.3875], [103.63, 1.3, 5372.4181, 31373.8245], [104.03, 1.45, 49887.555, 47960.1014]] as const) {

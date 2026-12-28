@@ -192,6 +192,7 @@ def init():
     DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
     PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
     shapely.prepare(G['SG'])
+    global SCHOOL, SCHOOLS; SCHOOLS = gpd.read_file(f'{WORK}/schools.gpkg'); SCHOOLS = SCHOOLS.iloc[np.argsort(SCHOOLS.area)].reset_index(drop=True); SCHOOL = shapely.STRtree(SCHOOLS.geometry.values)   # smallest grounds first
 
 
 def bake(ij):
@@ -279,6 +280,10 @@ def bake(ij):
         no = b.blk or t.get('addr:housenumber') or pt.get('addr:housenumber') or ''
         st = b.street or t.get('addr:street') or pt.get('addr:street') or ''
         pc = b.postal or t.get('addr:postcode') or pt.get('addr:postcode') or ''
+        at = SCHOOL.query(b.geometry.representative_point(), predicate='intersects') if b.src not in ('hdb', 'hdbuc') else []
+        if len(at):                                  # the name is on the grounds, not the building
+            q = SCHOOLS.iloc[min(at)]; pc = q.postal or pc; adr = q.address or f'{no} {st}'.strip()
+            meta.append([nm or q['name'], f"{q['name']}, {adr}".strip(', ') if nm and nm.lower() != q['name'].lower() else adr, pc if pc not in ('nan', 'None') else '', b.osm or '', *ll(b.geometry)]); continue
         meta.append([nm, f'{no} {st}'.strip(), pc if pc not in ('nan', 'None') else '', b.osm or '', *ll(b.geometry)])
     for name, year, where, x, y, parts in SP:
         if (math.floor((x - X0) / TILE), math.floor((y - Y0) / TILE)) != (i, j): continue

@@ -41,7 +41,11 @@ The source used is stored with every building and shown in the UI. Terrain is a 
 
 ## Interface
 
-White panels turn dark after sunset. Labels follow the street: green plates for towns, brown for attractions, line-coloured codes for stations. The typeface is Hanken Grotesk, served from `src/fonts`.
+White panels turn dark after sunset. Labels follow the street: green plates for towns, brown for attractions, line-coloured codes for stations; schools are plain blue text, shown close up. The typeface is Hanken Grotesk, served from `src/fonts`.
+
+## Schools
+
+OpenStreetMap puts a school's name on its grounds, not its buildings, so `pipeline/schools.py` reads the grounds and pairs them with MOE's yearly list (data.gov.sg), which gives the official name, level and address. Where MOE's address is far from the mapped grounds, as when a school is in a temporary site, MOE's address wins. Buildings with no name of their own take the school's; named ones show the school in their address. Grounds of schools MOE no longer lists are marked "Former" or "previous site", and can be searched but are not labelled. The result, `data/work/schools.gpkg`, is one row per site in SVY21, for use elsewhere.
 
 ## Master Plan overlay
 

@@ -3,10 +3,10 @@ import type { Camera } from './camera.ts';
 /** name, detail, x, y, type, rank, z */
 export type Entry = [string, string, number, number, string, number, number];
 /** Furthest distance (m) each label type shows at. */
-const REACH: Record<string, number> = { area: 60000, subzone: 7000, station: 6500, landmark: 4500 };
+const REACH: Record<string, number> = { area: 60000, subzone: 7000, station: 6500, landmark: 4500, school: 2600 };
 
 const FACE = "'Hanken Grotesk', system-ui, sans-serif", PILL = `700 11px ${FACE}`;
-const FONT: Record<string, string> = { area: `700 14px ${FACE}`, subzone: `650 13px ${FACE}`, station: `650 13px ${FACE}`, landmark: `600 12px ${FACE}` };
+const FONT: Record<string, string> = { area: `700 14px ${FACE}`, subzone: `650 13px ${FACE}`, station: `650 13px ${FACE}`, landmark: `600 12px ${FACE}`, school: `600 12px ${FACE}` };
 /** Colours of the rail lines, as on the network map; darkened where white text would not read. */
 const LINES: Record<string, string> = { NS: '#d42e12', EW: '#00793a', CG: '#00793a', NE: '#8f1fa6', CC: '#8a5200', CE: '#8a5200', DT: '#005ec4', TE: '#8a4d1c' };
 
@@ -29,7 +29,7 @@ export class Labels {
     return wide && best[1] !== 'Island' ? best[1].replace('Subzone, ', '') : best[0];
   }
 
-  /** Signs follow the ones on the street: green plates for towns, brown for attractions, line-coloured codes for stations. */
+  /** Signs follow the ones on the street: green plates for towns, brown for attractions, line-coloured codes for stations. Schools are plain blue text. */
   draw(cam: Camera, night: boolean) {
     const dpr = Math.min(devicePixelRatio, 2), W = Math.round(cam.w * dpr), H = Math.round(cam.h * dpr), g = this.g;
     if (this.c.width !== W || this.c.height !== H) { this.c.width = W; this.c.height = H; }
@@ -55,7 +55,7 @@ export class Labels {
       g.globalAlpha = Math.min(1, (1 - d / max) * 5);
       if (type === 'area') { plate(b[0], b[1], b[2] - b[0], 28, 5, '#00684a'); g.beginPath(); g.roundRect(b[0] + 2.5, b[1] + 2.5, b[2] - b[0] - 5, 23, 3); g.lineWidth = 1.25; g.strokeStyle = '#fff'; g.stroke(); }
       if (type === 'landmark') plate(b[0], sy - 10, b[2] - b[0], 20, 4, '#74401c');
-      const plain = type === 'station' || type === 'subzone';
+      const plain = type !== 'area' && type !== 'landmark';
       if (plain) {
         if (side) {
           plate(left - 1.5, sy - 10.5, side + 3, 21, 10.5, '#fff'); let at = left; g.font = PILL;
@@ -63,7 +63,7 @@ export class Labels {
         } else if (type === 'station') { g.beginPath(); g.arc(left + 5, sy, 4.5, 0, 7); g.fillStyle = '#5c6b64'; g.fill(); g.lineWidth = 1.5; g.strokeStyle = '#fff'; g.stroke(); }
       }
       g.font = font; if (plain) { g.strokeStyle = night ? '#06110dd9' : '#ffffffe6'; g.lineWidth = 3.5; g.strokeText(name, left + lead, sy + .5); }
-      g.fillStyle = plain ? night ? '#eef4f0' : '#14231d' : '#fff'; g.fillText(name, left + lead, sy + .5);
+      g.fillStyle = type === 'school' ? night ? '#a9d3f5' : '#1b4f80' : plain ? night ? '#eef4f0' : '#14231d' : '#fff'; g.fillText(name, left + lead, sy + .5);
     }
     g.globalAlpha = 1;
   }

@@ -43,6 +43,25 @@ class Kerbs:
         (l0, l1, _), (r0, r1, _) = near; w = 2 * W; L, R = l1.copy(), r1.copy(); ok = np.isfinite(l0) & (np.abs(l0 + r1 - w) < 2.5); L[ok] = l0[ok]; ok = np.isfinite(r0) & ~ok & (np.abs(r0 + l1 - w) < 2.5); R[ok] = r0[ok]
         s.found = np.isfinite(L), np.isfinite(R); s.P, s.H = P, H; s.sunk = {i: (near[0][2][x:y] == -1) & (near[1][2][x:y] == -1) for i, x, y in zip(s.ids, end[:-1], end[1:])}
         for i, x, y, u in zip(s.ids, end[:-1], end[1:], U): s.sides[i] = u, s.fill(L[x:y], u, N.half[i]), s.fill(R[x:y], u, N.half[i])
+        s.share(P, V)
+
+    def share(s, P, V):
+        """Below ground a kerb is often missing, and the road beside is taken in as well. Two that run side by side divide the space between their centre lines."""
+        N = s.N; ids = [i for i in s.ids if i not in N.up]; geo = N.geo[ids]; tree = shapely.STRtree(geo); below = np.array([i in N.under or bool(s.sunk[i].any()) for i in ids]); half = np.array([N.half[i] for i in ids]); at = {i: k for k, i in enumerate(ids)}
+        own, k0, far = [], [], []; e = 0
+        for i in s.ids:
+            n = len(s.sides[i][0])
+            if i in at: own.append(np.full(n, at[i])); k0.append(np.arange(e, e + n)); far.append(np.c_[s.sides[i][1], s.sides[i][2]])
+            e += n
+        own, k0, far = map(np.concatenate, (own, k0, far))
+        for side, sg in ((0, 1), (1, -1)):
+            p, v = P[k0], V[k0] * sg; a, b = tree.query(shapely.linestrings(np.stack([p + v * .5, p + v * (far[:, side] + 9)[:, None]], 1)), predicate='intersects'); k = (own[a] != b) & (below[own[a]] | below[b]); a, b = a[k], b[k]
+            x = shapely.intersection(shapely.linestrings(np.stack([p[a] + v[a] * .5, p[a] + v[a] * (far[a, side] + 9)[:, None]], 1)), geo[b]); gap = shapely.distance(shapely.points(p[a]), x); u = shapely.line_locate_point(geo[b], shapely.get_point(shapely.shortest_line(shapely.points(p[a]), x), -1))
+            q0, q1 = [shapely.get_coordinates(shapely.line_interpolate_point(geo[b], np.clip(u + o, 0, None))) for o in (-1, 1)]; t = q1 - q0; t /= np.maximum(np.hypot(*t.T), 1e-6)[:, None]; k = (gap > 4) & (np.abs((t * v[a]).sum(1)) < .4)
+            np.minimum.at(far, (a[k], np.full(int(k.sum()), side)), np.maximum(gap[k] * half[own[a[k]]] / (half[own[a[k]]] + half[b[k]]), 1.9))
+        e = 0
+        for i in s.ids:
+            if i in at: n = len(s.sides[i][0]); s.sides[i] = s.sides[i][0], far[e:e + n, 0].copy(), far[e:e + n, 1].copy(); e += n
 
     @staticmethod
     def hits(tree, a, b, level, P, V, H, W):

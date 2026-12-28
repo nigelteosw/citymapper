@@ -252,6 +252,8 @@ class Network:
         own = np.zeros(n, int)
         for i in s.use: own[s.idx[i]] = RANK[s.cls[i]] if i not in s.up else -1
         cross = list(zip(*s.over_tunnels())); s.links = {}; most = aim + DOWN; k = [t for t, o in cross if (t, o) in s.equal and own[t] == RANK['express']]; most[k] = aim[k] + 2 * DOWN      # where two expressway tunnels really cross, the upper one may be deep itself
+        climb = np.where(inside, .055, grade); climb[k] = grade
+        for i in {i for i in s.under if s.tags[i]['highway'].endswith('_link') and np.isin(s.idx[i], k).any()}: climb[s.idx[i]] = grade      # and a ramp comes up from under it as quickly as in the open
         for turn in range(3):
             # the way down: outwards along the same line of road until it would drag a side road with it
             far = {int(k): float(aim[k]) for k in np.nonzero(aim)[0]}; pq = [(-v, k) for k, v in far.items()]; heapq.heapify(pq)
@@ -259,7 +261,7 @@ class Network:
                 h, a = heapq.heappop(pq)
                 if -h < far.get(a, 0) - 1e-6 or not inside[a] and not straight(a): continue
                 for b, d, _ in s.adj[a]:
-                    v = -h - (.055 if inside[b] else grade) * d
+                    v = -h - climb[b] * d
                     if v > .05 and b not in deck and own[b] >= 2 and own[b] < 5 and v > far.get(b, 0) + .01: far[b] = v; heapq.heappush(pq, (-v, b))
             D = np.zeros(n); D[list(far)] = list(far.values())
             # no deeper than the road can get down to from where it is still on the ground
@@ -286,7 +288,8 @@ class Network:
             more = 0
             for t, o in cross:
                 if (t, o) in s.equal and Z[t] >= Z[o]: continue
-                if D[o] > .5 and Z[t] > Z[o] - 6.6: v = min(float(s.G[t] - Z[o] + 6.7), most[t]); more += v > aim[t] + .3; aim[t] = max(aim[t], v)
+                room = 5.8 if (t, o) in s.equal else 6.6
+                if D[o] > .5 and Z[t] > Z[o] - room: v = min(float(s.G[t] - Z[o] + room + .1), most[t]); more += v > aim[t] + .3; aim[t] = max(aim[t], v)
             print('sunk, turn', turn, 'tunnel samples to deepen', more)
             if not more: break
         mask = D > .02
@@ -310,7 +313,7 @@ class Network:
                 j = s.idx[w]; e = a[b == t]
                 if i in s.under and s.lay[i] == s.lay[w]:                       # mapped as equally deep: only where they really cross, and the lower one gives way
                     c = shapely.intersection(s.geo[i], s.geo[w]); e = e[shapely.distance(g[e], c) < 25] if not c.is_empty else e[:0]
-                    if not len(e): continue
+                    if not len(e) or ends(i) & ends(w): continue               # nor do arms of one fork that weave past each other
                     s.equal |= {(int(p), int(q)) for p in j for q in k[e]}
                 x = k[e]; y = j[np.hypot(*(P[e][:, None] - line(w)[None]).transpose(2, 0, 1)).argmin(1)]; ok = ~s.linked(x, y, np.ones(len(x), bool), apart); A += y[ok].tolist(); B += x[ok].tolist()
         return A, B

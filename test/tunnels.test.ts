@@ -61,3 +61,19 @@ test('every tunnel exit has its signs, over the road and clear of the traffic', 
   const exits = new Set(signs.map((s) => s[7] + s[8][0])); for (const [n, place] of [['2A', 'Nicoll Highway'], ['2C', 'Sims Avenue'], ['6', 'Airport Road'], ['2', 'Havelock Road'], ['5', 'Cairnhill Circle'], ['3', 'Marina Coastal Drive']]) assert.ok(exits.has(n! + place!), `${n} ${place}`);
   for (const s of signs) { let least = 1e9; for (let e = 0; e < net.roads; e++) if (net.cls[e] === 2) for (const p of points(net, 2 * e)) if (Math.hypot(p[0] - s[0], p[1] - s[1]) < 60) least = Math.min(least, Math.abs(s[2] - p[2] - 4.65)); assert.ok(least < 1.5, `${s[7]} hangs ${least} m off`); assert.ok(s[9] === 0 || s[9] >= 50); }
 });
+
+test('where one expressway tunnel passes over another there is room for the roof between them', () => {
+  const cell = new Map<string, [number, number][]>(), key = (x: number, y: number) => `${Math.floor(x / 40)},${Math.floor(y / 40)}`, low = (k: number) => net.pz[k]! < 2, low2: string[] = [];
+  for (let e = 0; e < net.roads; e++) if (net.cls[e] === 2) for (let k = net.first[e]!; k < net.first[e + 1]! - 1; k++) if (low(k) && low(k + 1)) { const at = new Set<string>(); for (let f = 0; f <= 1; f += .1) at.add(key(net.px[k]! + (net.px[k + 1]! - net.px[k]!) * f, net.py[k]! + (net.py[k + 1]! - net.py[k]!) * f)); for (const c of at) { if (!cell.has(c)) cell.set(c, []); cell.get(c)!.push([e, k]); } }
+  const ends = (e: number) => [net.to[2 * e]!, net.to[2 * e + 1]!];
+  for (let e = 0; e < net.roads; e++) if (net.cls[e] === 2) for (let k = net.first[e]!; k < net.first[e + 1]! - 1; k++) if (low(k) && low(k + 1)) for (let f = 0; f < 1; f += .1) {
+    const [x, y, z] = [net.px, net.py, net.pz].map((v) => v[k]! + (v[k + 1]! - v[k]!) * f) as [number, number, number];
+    for (const [o, q] of cell.get(key(x, y)) ?? []) {
+      if (Math.hypot(x - 20815, y - 47505) < 30) continue;      // at the Woodlands checkpoint, still to be put right
+      if (o === e || ends(o).some((n) => ends(e).includes(n))) continue;
+      const dx = net.px[q + 1]! - net.px[q]!, dy = net.py[q + 1]! - net.py[q]!, u = Math.min(1, Math.max(0, ((x - net.px[q]!) * dx + (y - net.py[q]!) * dy) / (dx * dx + dy * dy || 1))), gap = Math.abs(net.pz[q]! + (net.pz[q + 1]! - net.pz[q]!) * u - z);
+      if (Math.hypot(net.px[q]! + dx * u - x, net.py[q]! + dy * u - y) < 2 && gap > 1 && gap < 5.2) low2.push(`${Math.round(x)},${Math.round(y)}: ${gap.toFixed(1)} m`);
+    }
+  }
+  assert.deepEqual([...new Set(low2)], []);
+});

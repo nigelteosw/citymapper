@@ -10,7 +10,7 @@
     "test": "node --test 'test/*.test.ts'",
     "data:download": ".venv/bin/python pipeline/overture.py && node pipeline/download.ts",
     "data:export": "cd pipeline && ../.venv/bin/python export.py",
-    "data:build": "cd pipeline && for s in terrain osm_extract masterplan schools footprints heights ground street bake split index streets; do ../.venv/bin/python $s.py || exit 1; done"
+    "data:build": "cd pipeline && for s in terrain osm_extract masterplan schools footprints heights ground street bake split index streets ships; do ../.venv/bin/python $s.py || exit 1; done"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

@@ -27,6 +27,8 @@ export interface Manifest {
   cuts: number[]; tiles: TileInfo[]; totals: number[]; heightSources: number[]; sources: [string, string][]; v: string;
   /** Checksums of traffic.bin and lamps.bin, if pipeline/streets.py has run. */
   streets?: { traffic: string; lamps: string };
+  /** Checksum of ships.bin, if pipeline/ships.py has run. */
+  ships?: string;
 }
 export interface TileData { buildings: Uint32Array; prims: [Uint32Array, Uint32Array, Uint32Array, Uint32Array]; clusters: Uint32Array }
 

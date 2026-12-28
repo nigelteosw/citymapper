@@ -139,7 +139,9 @@ class Network:
                 if key not in ids: ids[key] = len(P); P.append((np.interp(v[q], d, p[:, 0]), np.interp(v[q], d, p[:, 1]))); own.append(i)
                 k[q] = ids[key]
             s.idx[i], s.d[i] = k[o], v[o]; A.append(k[o][:-1]); B.append(k[o][1:]); D.append(np.maximum(np.diff(v[o]), .05)); Gr.append(np.full(len(v) - 1, GRADE[s.cls[i]]))
-        s.P = np.array(P); s.node = {n: k for n, k in ids.items() if len(n) == 2}; s.A, s.B, s.D, s.Gr = [np.concatenate(v) for v in (A, B, D, Gr)]
+        s.P = np.array(P); s.rise = np.zeros(len(P), bool)
+        for i in s.bores.rise & set(s.idx): q = s.level(i, s.d[i]); s.rise[[k for e, k in enumerate(s.idx[i]) if e not in q]] = True
+        s.node = {n: k for n, k in ids.items() if len(n) == 2}; s.A, s.B, s.D, s.Gr = [np.concatenate(v) for v in (A, B, D, Gr)]
         s.G = s.T(s.P[:, 0], s.P[:, 1]) + SURFACE; s.adj = defaultdict(list)
         for a, b, d, g in zip(s.A.tolist(), s.B.tolist(), s.D.tolist(), s.Gr.tolist()): s.adj[a].append((b, d, g)); s.adj[b].append((a, d, g))
 
@@ -147,7 +149,7 @@ class Network:
         """Where a slip road still lies beside the main one: {number of the distance in v: (main way, distance along it)}."""
         if i not in s.bores.beside: return {}
         leaving, ln, own = s.bores.beside[i]; end = s.long[i][-1]; u = v if leaving else end - v; out = {}; ways = [j for j, _ in own if j in s.long]
-        for q in np.flatnonzero(u <= ln):
+        for q in np.flatnonzero((u <= ln) & (u < end - .01)):                   # its far end belongs to the road it leads on to
             x = shapely.Point(np.interp(v[q], s.long[i], s.xy[i][:, 0]), np.interp(v[q], s.long[i], s.xy[i][:, 1])); j = min(ways, key=lambda j: shapely.distance(s.geo[j], x)); out[int(q)] = j, float(shapely.line_locate_point(s.geo[j], x))
         return out
 
@@ -333,7 +335,7 @@ class Network:
             if i in s.K.sides: off[k], hf[k] = s.K.lane(i, s.d[i])
         dr /= np.maximum(np.hypot(*dr.T), 1e-6)[:, None]; near = np.nonzero(deck)[0] if touch is None else np.unique(np.concatenate(cKDTree(s.P).query_ball_point(s.P[deck], 16))); p = cKDTree(s.P[near]).query_pairs(16, output_type='ndarray'); a, b = near[p].T
         v = s.P[b] - s.P[a]; turn = (dr[a] * dr[b]).sum(1); across = np.abs(v[:, 0] * -dr[a, 1] + v[:, 1] * dr[a, 0] + off[b] * turn - off[a]); along = np.abs((v * dr[a]).sum(1))
-        k = (own[a] != own[b]) & (np.abs((dr[a] * dr[b]).sum(1)) > .92) & (across < hf[a] + hf[b] + .5) & (along < 8); a, b = a[k], b[k]
+        k = (own[a] != own[b]) & (s.rise[a] == s.rise[b]) & (np.abs((dr[a] * dr[b]).sum(1)) > .92) & (across < hf[a] + hf[b] + .5) & (along < 8); a, b = a[k], b[k]
         rail, lay = np.array([s.cls[i] == 'rail' for i in own]), np.array([s.lay[i] for i in own]); same = rail[a] == rail[b]; top = (lay[a] > lay[b]) | (lay[a] == lay[b]) & rail[a]; 
         if touch is None: s.over = np.where(top, a, b)[~same], np.where(top, b, a)[~same]      # one deck above another, as the railway over Tuas Viaduct
         if touch is None: return a[same], b[same]

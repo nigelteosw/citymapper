@@ -32,14 +32,16 @@ class Bores:
     """plan[i] = (lanes' middle left of the line at its start and end), room[i] = room for lanes about to open or just closed, (left, right) at its start and at its end;
     beside[i] = (at its start?, length, way it lies beside) for a slip road level with the road it leaves or joins."""
     def __init__(s, L, tags, nodes, tunnel, kind):
-        s.tags, s.nodes = tags, nodes; s.xy = [shapely.get_coordinates(g) for g in L.geometry.values]; s.new = -1; s.source = {}; s.shift, s.room, s.beside = defaultdict(lambda: [0., 0.]), defaultdict(lambda: [(0., 0.), (0., 0.)]), {}
+        s.rise = set(); s.tags, s.nodes = tags, nodes; s.xy = [shapely.get_coordinates(g) for g in L.geometry.values]; s.new = -1; s.source = {}; s.shift, s.room, s.beside = defaultdict(lambda: [0., 0.]), defaultdict(lambda: [(0., 0.), (0., 0.)]), {}
         good = lambda i: len(s.xy[i]) == len(nodes[i]) and (k := kind(tags[i])) and k[0] in ('express', 'major', 'minor')
         s.under = {i for i, t in enumerate(tags) if tunnel(t) and good(i)}; s.fast = {i for i in range(len(tags)) if good(i) and kind(tags[i])[0] == 'express' and tags[i].get('oneway') != '-1'}
         s.lanes_beside(); near = s.under | {j for n in {n for i in s.under for n in (nodes[i][0], nodes[i][-1])} for j in s.start[n] + s.stop[n]}
         main = {i for i in near if i not in s.slips}; s.smooth(main, {}); s.part(); s.smooth(near - main, s.want)
         for turn in range(8): s.smooth(near, {}, s.apart()); print('apart', (lambda q: (np.percentile(q[q > .1], [50, 90, 100]).round(1), int((q > .5).sum() * STEP)))(np.concatenate([np.hypot(*m.T) for m in s.left_over.values()])))
         s.part(); s.ends(); tips = {s.nodes[i][-1 if s.beside[i][0] else 0] for i in s.slips}      # the main roads have moved, so their slip roads are laid beside them anew, and what these lead on to follows
-        s.smooth((near - main) | {j for n in tips for j in s.start[n] + s.stop[n] if j in near and s.tags[j]['highway'].endswith('_link')}, s.want); s.ends()
+        link = lambda n: {j for j in s.start[n] + s.stop[n] if j in near and s.tags[j]['highway'].endswith('_link')}
+        ramps = (near - main).union(*map(link, tips)); s.smooth(ramps, s.want); s.ends(); s.climbs(); ramps = ramps.union(*(link(n) for i in ramps for n in (s.nodes[i][0], s.nodes[i][-1])))
+        for turn in range(4): s.smooth(ramps, {}, s.apart()); s.ends()
 
     def ends(s):
         s.start, s.stop = defaultdict(list), defaultdict(list)
@@ -115,6 +117,9 @@ class Bores:
 
     def one_by_one(s, each=80.):
         """Where several lanes come or go at once, they do so one after the other, on the side with fewer lanes."""
+        for i in s.under & s.fast:                                              # a ramp is not wider for a few metres only
+            a, b = s.stop[s.nodes[i][0]], s.start[s.nodes[i][-1]]
+            if s.tags[i]['highway'].endswith('_link') and i not in s.slips and len(a) == len(b) == 1 and along(s.xy[i])[-1] < 120 and lanes(s.tags[a[0]]) == lanes(s.tags[b[0]]) < lanes(s.tags[i]): s.tags[i]['lanes'] = str(lanes(s.tags[a[0]])); print('one width', i, a[0], b[0])
         for i in sorted(s.under & s.fast):
             for on in (True, False):
                 if s.tags[i]['highway'].endswith('_link'): break
@@ -123,6 +128,17 @@ class Bores:
                     n = lanes(s.tags[j]) - 1; far = s.cut(a, ln - each if on else each)
                     if on: s.tags[far]['lanes'] = str(n)
                     else: s.tags[far]['lanes'] = s.tags[a]['lanes']; s.tags[a]['lanes'] = str(n); a = far
+
+    def climbs(s):
+        """Slip roads that go on to cross the main road they lie beside, with the ways up to there: these have to leave its level at once."""
+        s.rise = set()
+        for i, (leaving, t, m, k) in s.slips.items():
+            line = shapely.LineString(s.chain(m, 420, leaving)[0]); run, j, far = [i], i, 0.
+            while far < 400:
+                far += along(s.xy[j])[-1]; n = s.nodes[j][-1 if leaving else 0]; c = (s.start if leaving else s.stop)[n] or [q for q, e in enumerate(s.nodes) if e and e[0 if leaving else -1] == n and s.tags[q].get('highway', '').endswith('_link')]
+                if len(c) != 1 or c[0] in run: break
+                j = c[0]; run.append(j)
+                if shapely.crosses(shapely.LineString(s.xy[j]), line): s.rise |= set(run); print('climbs over or dives under', i, run); break
 
     def chain(s, i, far, on):
         """The main road from way i on, or back: its points, and which way each stretch belongs to."""
@@ -141,7 +157,9 @@ class Bores:
             e = along(p); u = np.arange(0, e[-1] + STEP / 2, STEP); u[-1] = e[-1]; x = at(p, e, u); v = shapely.line_locate_point(line, shapely.points(x)); f = (np.c_[at(q, d, v)]); w = np.c_[np.interp(v, d, nr[:, 0]), np.interp(v, d, nr[:, 1])]; off = ((x - f) * w).sum(1)
             side = 1 if np.median(off[(u > 5) & (u < 90)]) >= 0 else -1; n = lanes(s.tags[m]); first = side * (n + k) * LANE / 2; clear = n * LANE / 2 + (SLOW if side > 0 else FAST) + k * LANE / 2 + (FAST if side > 0 else SLOW) + 1.
             on = np.maximum.accumulate(np.arange(len(u)) * 0 + (np.abs(off) > np.abs(first) + 3) * 1) == 0; o = np.where(on, side * np.maximum(np.abs(off) - max(abs(off[0]) - abs(first), 0) * ease(1 - u / 60), abs(first)), off); v = np.where(on, np.maximum(v, u * .99), v); f = at(q, d, v); w = np.c_[np.interp(v, d, nr[:, 0]), np.interp(v, d, nr[:, 1])]
-            g = np.where(on[:, None], f + w * o[:, None], x); b = np.flatnonzero(np.abs(o) > clear); ln = float(u[b[0]]) if len(b) else float(e[-1])
+            b = np.flatnonzero(np.abs(o) > clear)
+            if not len(b): o = side * np.maximum(np.abs(o), abs(first) + min(clear - abs(first), .07 * max(e[-1] - 30, 0)) * ease((u - 30) / max(e[-1] - 30, 1)))      # at least on its way out
+            g = np.where(on[:, None], f + w * o[:, None], x); ln = float(u[b[0]]) if len(b) else min(30., float(e[-1]) / 2)      # one that never gets clear of the main road climbs over it, or dives below
             s.want[i] = g if leaving else g[::-1]; s.beside[i] = (leaving, ln, own); z = 1 if leaving else 0
             s.shift[t][z] = side * k * LANE / 2                                 # the main road's own lanes run straight on
             before = [j for j in (s.stop if leaving else s.start)[s.nodes[t][0 if leaving else -1]] if j != t]
@@ -177,7 +195,7 @@ class Bores:
                 if not len(q): continue
                 n = normals(s.xy[o]); m = np.c_[np.interp(v, side[j][0], n[:, 0]), np.interp(v, side[j][0], n[:, 1])]; d = ((at(s.xy[o], side[j][0], v) - p[q]) * nr[q]).sum(1); same = (m * nr[q]).sum(1); left = d > 0
                 need = np.where(left, side[k][1][q], side[k][2][q]) + np.where((same > 0) == left, np.interp(v, side[j][0], side[j][2]), np.interp(v, side[j][0], side[j][1])) + .5
-                part = 1. if link[k] and not link[j] else 0. if link[j] and not link[k] else .5; w = np.where(np.abs(same) > .94, np.maximum(need - np.abs(d), 0) * part, 0); np.maximum.at(move[0], q[left], w[left]); np.maximum.at(move[1], q[~left], w[~left])
+                part = 1. if link[k] and not link[j] or o in s.rise and i not in s.rise else 0. if link[j] and not link[k] or i in s.rise and o not in s.rise else .5; w = np.where(np.abs(same) > .94, np.maximum(need - np.abs(d), 0) * part, 0); np.maximum.at(move[0], q[left], w[left]); np.maximum.at(move[1], q[~left], w[~left])
             out[i] = nr * (move[1] - move[0])[:, None]
         s.left_over = out; return out
 
@@ -190,7 +208,8 @@ class Bores:
                 e = np.arange(STEP, d[-1] - STEP / 2, STEP); e = e[np.abs(e[:, None] - d[None]).min(1) > 1.2] if len(e) else e; u = np.r_[d, e]; o = np.argsort(u, kind='stable'); x = at(p, d, u)[o]; own_n = np.r_[np.arange(k), np.full(len(e), -1)][o]; w = np.where(own_n >= 0, 1., .02 if i in s.under else .5)
                 if i not in s.under: w = np.maximum(w, 100 * ease(np.minimum(*(lambda c: (c, c))(s.off(i, u[o]))) / 60))
             else: x = g; own_n = np.full(len(x), -1); own_n[0], own_n[-1] = 0, k - 1; w = np.full(len(x), .3)
-            if move is not None: x = x + move[i][o] if i in move and g is None and len(move[i]) == len(x) else x; w = np.where(w == 1., .15, w)
+            if move is not None:
+                free = np.array([q < 0 or users[s.nodes[i][q]] == 0 for q in own_n]); x = x + move[i][o] * free[:, None] if i in move and g is None and len(move[i]) == len(x) else x; w = np.where(w == 1., .15, w)      # where other roads join, it stays
             row = []
             for q in range(len(x)):
                 n = s.nodes[i][own_n[q]] if own_n[q] >= 0 else None; tip = (g is not None or move is not None and i in s.beside) and q == (0 if s.beside[i][0] else len(x) - 1)

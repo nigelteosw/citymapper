@@ -29,6 +29,8 @@ const TOUR: [string, string, Pose][] = [
   ['Kallang', 'Indoor Stadium and Sports Hub', { x: 32560, y: 31480, dist: 480, yaw: .4, pitch: .42 }],
   ['Our Tampines Hub', 'Community hub round a football pitch', { x: 39918, y: 37250, dist: 420, yaw: .4, pitch: .6 }],
 ];
+/** Small screens; the same test as in style.css. */
+const PHONE = '(max-width: 700px), (max-height: 500px)';
 const parse = (h: string) => { const v = h.slice(1).split(',').map(Number); return v.length >= 5 && v.every(Number.isFinite) ? v : null; };
 
 function fail(title: string, text: string) { const f = $('fail'); f.hidden = false; f.innerHTML = `<h2>${title}</h2><p>${esc(text)}</p>`; }
@@ -54,7 +56,13 @@ async function start() {
   const time = (h: number) => `${String(Math.floor(h) % 24).padStart(2, '0')}:${String(Math.floor(h % 1 * 60 + .01)).padStart(2, '0')}`;
   const setSun = () => { r.sun = sunDirection(day, hour); $('clock').textContent = time(hour); document.documentElement.classList.toggle('night', r.sun[2] < -.02); invalidate(); };
   const [sunrise, sunset] = [[5, 1], [21, -1]].map(([h, step]) => { let t = h!; while (sunDirection(day, t)[2] < -.0145) t += step! / 120; return t; }) as [number, number];
-  const resize = () => { cam.w = innerWidth; cam.h = innerHeight; invalidate(); };
+  const resize = () => { cam.w = innerWidth; cam.h = innerHeight; cover(); invalidate(); };
+  /** Tell the labels which parts of the screen are under panels. True if that has changed. */
+  const cover = () => {
+    const was = String(labels.covered);
+    labels.covered = [...document.querySelectorAll('.search > *, .nav > *, .time, .tools, #legend, #strip')].map((e) => e.getBoundingClientRect()).filter((b) => b.width).map((b) => [b.left, b.top, b.right, b.bottom]);
+    return String(labels.covered) !== was;
+  };
 
   // Frames are drawn only while something changes. While moving, edges are not smoothed, and resolution drops a step when frames keep arriving late; at rest both are always full.
   // GPU timings are no guide here: the GPU lowers its clock when lightly loaded, so easy frames look slow.
@@ -82,7 +90,7 @@ async function start() {
     } else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
     else if (++idle === 8 && !r.smooth) { r.scale = 1; r.smooth = true; dirty = true; }
     if (moving || dirty || idle < 10) requestAnimationFrame(frame);
-    else { running = false; fps = 0; loader.look(); showStats(); save(); }
+    else { running = false; fps = 0; loader.look(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
   }
   let barHtml = '';
   /** Name what is in view, and draw a scale bar for the middle of the screen. */
@@ -112,7 +120,7 @@ async function start() {
   const visitEntry = (e: Entry) => visit({ x: e[2], y: e[3], dist: e[4] === 'area' ? 5000 : e[4] === 'subzone' ? 2200 : Math.max(420, (e[6] - terrain.at(e[2], e[3])) * 3.5), pitch: Math.min(.6, Math.max(.35, cam.goal.pitch)) });
   addEventListener('popstate', () => { const v = parse(location.hash); if (!v) return; if (cam.walk) street(false); cam.travel({ x: v[0]!, y: v[1]!, dist: v[2]!, yaw: v[3]!, pitch: v[4]! }); invalidate(); });
 
-  let placing = false;
+  let placing = false, sheet: '' | 'layers' | 'key' = '';
   const arm = (on: boolean) => { placing = on; canvas.classList.toggle('place', on); walkBtn.setAttribute('aria-pressed', String(on || cam.walk)); };
   function street(on: boolean) {
     cam.walk = on; walker.stop(); arm(false); document.body.classList.toggle('street', on); walkBtn.querySelector('span')!.textContent = on ? 'Exit' : 'Walk'; if (!on) say('', 0);
@@ -127,7 +135,7 @@ async function start() {
   }
   const leave = () => { if (placing) { arm(false); say('', 0); } else if (cam.walk) { street(false); cam.interrupt(); Object.assign(cam.goal, { dist: 40, pitch: .12 }); Object.assign(cam.cur, cam.goal); cam.travel({ dist: 700, pitch: .55 }); invalidate(); } };
   walkBtn.onclick = () => { if (placing || cam.walk) leave(); else { arm(true); if (cam.goal.dist > 2500) visit({ dist: 1500, pitch: .8 }); say(`${touch ? 'Tap' : 'Click'} a street to stand there`, 0); } };
-  window.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Escape' && !(e.target instanceof HTMLInputElement) && !info.open) leave(); });
+  window.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Escape' && !(e.target instanceof HTMLInputElement) && !info.open) { if (sheet) open(''); else leave(); } });
   const zoomBy = (f: number) => { cam.interrupt(); cam.zoom(f, cam.w / 2, cam.h / 2); invalidate(); };
   $('zin').onclick = () => zoomBy(.55); $('zout').onclick = () => zoomBy(1.8); $('home').onclick = () => visit(ISLAND);
   $('locate').onclick = () => {
@@ -210,23 +218,62 @@ async function start() {
   hourEl.style.setProperty('--sky', `linear-gradient(90deg,${[stop('#16263f', sunrise - .9), stop('#e58a4e', sunrise), stop('#8cc4e6', sunrise + 1.4), stop('#8cc4e6', sunset - 1.4), stop('#e58a4e', sunset), stop('#16263f', sunset + .9)]})`);
   for (const [id, h] of [['rise', sunrise], ['set', sunset]] as const) { $(id).textContent = time(h); $(id).style.left = along(h); $(id).title = id === 'rise' ? 'Sunrise' : 'Sunset'; }
   hourEl.oninput = () => { hour = +hourEl.value; setSun(); };
-  const RAMP = 'linear-gradient(90deg,#2b3a67,#2f6f8f,#3fa38a,#a9c25a,#f0b44c,#e4572e)', legend = $('legend'), modeEl = $<HTMLSelectElement>('mode');
+  const RAMP = 'linear-gradient(90deg,#2b3a67,#2f6f8f,#3fa38a,#a9c25a,#f0b44c,#e4572e)', legend = $('legend'), key = legend.lastElementChild as HTMLElement, modeEl = $<HTMLSelectElement>('mode');
   const showLegend = () => {
-    legend.hidden = r.mode === 0 && !planOn; legend.innerHTML = '';
+    legend.hidden = r.mode === 0 && !planOn; key.innerHTML = ''; if (legend.hidden && sheet === 'key') open('');
     const bar = (a: string, b: string, note = '') => `<div class="bar" style="background:${RAMP}"></div><div class="ends"><span>${a}</span><span>${b}</span></div>${note}`;
-    if (r.mode === 1) legend.innerHTML = bar('Low', '280 m');
-    if (r.mode === 2) legend.innerHTML = bar('1960', '2026', '<div class="key" style="margin-top:6px"><i style="background:#aaa"></i>Not known (most private buildings)</div>');
-    if (r.mode === 3) legend.innerHTML = HEIGHT_SOURCES.map((s, i) => `<div class="key"><i style="background:${['#2f7f79', '#3b6fb6', '#7fb069', '#e0a83a', '#b8b2a9'][i]}"></i>${s}</div>`).join('');
-    if (planOn) legend.innerHTML += `<div class="zones"><b>Master Plan land use</b>${groups(plan.info!.zones).map(([names, c]) => `<div class="key"><i style="background:${c}"></i>${esc(names)}</div>`).join('')}</div>`;
+    if (r.mode === 1) key.innerHTML = bar('Low', '280 m');
+    if (r.mode === 2) key.innerHTML = bar('1960', '2026', '<div class="key" style="margin-top:6px"><i style="background:#aaa"></i>Not known (most private buildings)</div>');
+    if (r.mode === 3) key.innerHTML = HEIGHT_SOURCES.map((s, i) => swatch(s, SOURCE_COLOURS[i]!)).join('');
+    if (planOn) key.innerHTML += `<div class="zones"><div class="head"><b>Master Plan land use</b><button class="all">Show all</button></div><p>Choose land uses to highlight</p>${plan.info!.zones.map(([n, c]) => chip(n, c, [n])).join('')}</div>`;
+    marks();
+    void showStrip();
   };
+  const SOURCE_COLOURS = ['#2f7f79', '#3b6fb6', '#7fb069', '#e0a83a', '#b8b2a9'], swatch = (s: string, c: string) => `<div class="key"><i style="background:${c}"></i>${esc(s)}</div>`;
+  // Any land uses picked from the legend are highlighted and the rest of the map goes grey. With none picked, all are coloured.
+  const picks = new Set<string>(); let shading = false, again = false;
+  const chip = (s: string, c: string, zones: string[]) => `<button class="key" data-zones="${esc(zones.join('|'))}" aria-pressed="${zones.every((z) => picks.has(z))}"><i style="background:${c}"></i><span>${esc(s)}</span></button>`;
+  const marks = () => { document.body.classList.toggle('picking', picks.size > 0); key.querySelectorAll<HTMLElement>('[data-zones]').forEach((b) => b.setAttribute('aria-pressed', String(picks.has(b.dataset['zones']!)))); };
+  async function shade() {
+    again = true; if (shading) return; shading = true;   // quick taps are drawn together
+    try { while (again) { again = false; const only = plan.info!.zones.flatMap(([n], i) => picks.has(n) ? [i + 1] : []), levels = await plan.levels(only); if (planOn && !again) { r.shadePlan(plan.info!, levels, only); invalidate(); } } }
+    catch (e) { console.error(e); say('The highlight could not be drawn. Try again.'); } finally { shading = false; }
+  }
+  const onPick = (e: Event) => {
+    const b = (e.target as Element).closest<HTMLElement>('[data-zones], .all'), zones = b?.dataset['zones']?.split('|'); if (!b) return;
+    if (!zones) picks.clear(); else { const had = zones.every((z) => picks.has(z)); for (const z of zones) if (had) picks.delete(z); else picks.add(z); }
+    marks(); void showStrip(); void shade();
+  };
+  legend.addEventListener('click', onPick); $('strip').addEventListener('click', onPick);
+  // On a phone the legend is one line, which for the Master Plan holds only the zones now on screen. The whole legend and the layer choices open over the map when asked for, and close when it is touched.
+  const strip = $('strip'), line = strip.firstElementChild as HTMLElement; let stripTurn = 0, stripHtml = '';
+  async function showStrip() {
+    const turn = ++stripTurn; strip.hidden = legend.hidden; if (strip.hidden || !matchMedia(PHONE).matches) return;
+    let html = '';
+    if (planOn) {
+      const at: [number, number][] = []; for (let i = 0; i < 12; i++) for (let k = 0; k < 24; k++) { const p = cam.hit((i + .5) / 12 * cam.w, (k + .5) / 24 * cam.h); if (p) at.push(p); }
+      const zones = await plan.tally(at).catch(() => []); if (turn !== stripTurn) return;
+      const seen = zones.filter(([n, c]) => c !== '#ffffff' && !picks.has(n));   // white is roads and rail lines
+      html = (picks.size ? '<button class="all">Show all</button>' : '') + plan.info!.zones.filter(([n]) => picks.has(n)).map(([n, c]) => chip(n, c, [n])).join('') + groups(seen).map(([names, c, each]) => chip(names, c, each)).join('') || 'No zones here';
+    } else if (r.mode === 3) html = HEIGHT_SOURCES.map((s, i) => swatch(s, SOURCE_COLOURS[i]!)).join('');
+    else { const [a, b] = r.mode === 1 ? ['Low', '280 m'] : ['1960', '2026']; html = `<span>${a}</span><div class="bar" style="background:${RAMP}"></div><span>${b}</span>`; }
+    if (html !== stripHtml) { line.innerHTML = stripHtml = html; line.scrollLeft = 0; }
+  }
+  const layersBtn = $('layers');
+  function open(name: '' | 'layers' | 'key') {
+    sheet = name; for (const s of ['layers', 'key'] as const) document.body.classList.toggle('show-' + s, name === s);
+    layersBtn.setAttribute('aria-expanded', String(name === 'layers')); $('more').setAttribute('aria-expanded', String(name === 'key')); invalidate();
+  }
+  layersBtn.onclick = () => open(sheet === 'layers' ? '' : 'layers'); $('more').onclick = () => open('key'); $('less').onclick = () => open('');
+  canvas.addEventListener('pointerdown', () => { if (sheet) open(''); });
   /** URA gives some zones the same colour: list those together. */
-  const groups = (z: [string, string][]) => { const by = new Map<string, string[]>(); for (const [n, c] of z) by.set(c, [...by.get(c) ?? [], n]); return [...by].map(([c, n]) => [n.map((s, i) => i ? s[0]!.toLowerCase() + s.slice(1) : s).join(', '), c] as const); };
-  modeEl.onchange = () => { r.mode = +modeEl.value; invalidate(); showLegend(); };
+  const groups = (z: [string, string][]) => { const by = new Map<string, string[]>(); for (const [n, c] of z) by.set(c, [...by.get(c) ?? [], n]); return [...by].map(([c, n]) => [n.map((s, i) => i ? s[0]!.toLowerCase() + s.slice(1) : s).join(', '), c, n] as const); };
+  modeEl.onchange = () => { open(''); r.mode = +modeEl.value; invalidate(); showLegend(); };
   const planBtn = $<HTMLButtonElement>('plan');
   planBtn.onclick = async () => {
-    planBtn.disabled = true;
+    planBtn.disabled = true; open('');
     try {
-      if (planOn) { planOn = false; await r.setPlan(null); }
+      if (planOn) { planOn = false; again = true; picks.clear(); await r.setPlan(null); }
       else { say('Loading the Master Plan…', 0); const grids = await plan.load(); await r.setPlan({ info: plan.info!, grids }); planOn = true; say('', 0); }
     } catch (e) { console.error(e); say('The Master Plan could not be loaded. Check your connection and try again.'); }
     planBtn.disabled = false; planBtn.setAttribute('aria-pressed', String(planOn)); showLegend(); invalidate();
@@ -246,7 +293,7 @@ async function start() {
     <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typeface: Hanken Grotesk (SIL Open Font License).</small></p>`;
   $('about').onclick = () => info.showModal();
 
-  addEventListener('resize', resize); resize(); setSun();
+  addEventListener('resize', resize); new ResizeObserver(() => { if (cover()) invalidate(); }).observe(card); resize(); setSun();
   // Drivers reset now and then. Reload into the same view, but not over and over.
   r.device.lost.then((l) => {
     if (l.reason === 'destroyed') return;

@@ -29,19 +29,22 @@ export class Labels {
     return wide && best[1] !== 'Island' ? best[1].replace('Subzone, ', '') : best[0];
   }
 
+  /** Screen areas under panels, where a label would be cut off. Used on phones only. */
+  covered: [number, number, number, number][] = [];
+
   /** Signs follow the ones on the street: green plates for towns, brown for attractions, line-coloured codes for stations. Schools are plain blue text. */
   draw(cam: Camera, night: boolean) {
     const dpr = Math.min(devicePixelRatio, 2), W = Math.round(cam.w * dpr), H = Math.round(cam.h * dpr), g = this.g;
     if (this.c.width !== W || this.c.height !== H) { this.c.width = W; this.c.height = H; }
     g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, cam.w, cam.h);
     g.textAlign = 'left'; g.textBaseline = 'middle'; g.lineJoin = 'round';
-    const boxes: [number, number, number, number][] = [], high = cam.cur.dist, budget = Math.max(5, Math.min(11, cam.w * cam.h / 110000));
+    const small = cam.w <= 700 || cam.h <= 500, most = small ? 16 : 60, boxes: [number, number, number, number][] = small ? [...this.covered] : [], high = cam.cur.dist, budget = small ? 4 : Math.max(5, Math.min(11, cam.w * cam.h / 110000));
     const measure = (font: string, s: string) => { g.font = font; const key = font + s; let w = this.width.get(key); if (w === undefined) this.width.set(key, w = g.measureText(s).width); return w; };
     const plate = (x: number, y: number, w: number, h: number, r: number, c: string) => { g.beginPath(); g.roundRect(x, y, w, h, r); g.fillStyle = c; g.fill(); };
     let n = 0, sights = 0; this.shown = [];
     for (const e of this.items) {
       const [name, detail, x, y, type, , z] = e;
-      if (n >= 60) break;
+      if (n >= most) break;
       if (type === 'area' ? high < 3500 : type === 'subzone' ? high > 7000 || high < 1200 : false) continue;
       if (type === 'landmark' && sights >= budget) continue;
       const p = cam.project(x, y, z); if (!p) continue;
@@ -50,6 +53,7 @@ export class Labels {
       const font = FONT[type]!, w = measure(font, name), codes = type === 'station' ? detail.match(/\b[A-Z]{2}\d+\b/g) ?? [] : [];
       const pills = codes.map((c) => measure(PILL, c) + 10), side = pills.reduce((a, b) => a + b, 0), lead = type !== 'station' ? 0 : side ? side + 7 : 14;
       const pad = type === 'area' ? 12 : type === 'landmark' ? 7 : 0, half = type === 'area' ? 14 : 11, left = sx - (w + lead) / 2, b: [number, number, number, number] = [left - pad, sy - half, left + lead + w + pad, sy + half];
+      if (small && (b[0] < 4 || b[2] > cam.w - 4)) continue;   // no half names at the edges of a phone
       if (boxes.some((o) => b[0] - 5 < o[2] && b[2] + 5 > o[0] && b[1] - 4 < o[3] && b[3] + 4 > o[1])) continue;
       boxes.push(b); n++; if (type === 'landmark') sights++; this.shown.push({ box: b, e });
       g.globalAlpha = Math.min(1, (1 - d / max) * 5);

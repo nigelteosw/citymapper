@@ -37,6 +37,14 @@ await drag((t) => [[195 - 80 * Math.cos(t), 420 - 80 * Math.sin(t)], [195 + 80 *
 await reset(); a = await pose();
 await drag((t) => [[130, 400 - 120 * t], [260, 405 - 120 * t]]); await wait(300); q = await pose(); check(Math.abs(q.pitch - a.pitch) > .2 && Math.abs(q.dist / a.dist - 1) < .02, `two fingers up tilts ${(q.pitch - a.pitch).toFixed(2)}`); await send('touchEnd', []);
 
+// Land uses can be picked from the one-line legend, and all shown again.
+await reset(); await p.evaluate(() => document.getElementById('plan')!.click()); await p.waitForSelector('#strip [data-zones]', { visible: true, timeout: 30000 });
+const picked = () => p.evaluate(() => [document.body.classList.contains('picking'), document.querySelectorAll('#legend [aria-pressed=true]').length] as const);
+await p.tap('#strip [data-zones]'); await p.waitForSelector('#strip .all', { visible: true }); let on = await picked(); check(on[0] && on[1] > 0, `a tap on the legend highlights ${on[1]} land use(s)`);
+await wait(900); if (process.env['OUT']) await p.screenshot({ path: process.env['OUT'] + '/pick-strip.png' });
+await p.tap('#more'); await wait(300); await p.tap('#legend [data-zones="Park"]'); await wait(900); check((await picked())[1] === on[1] + 1, 'the whole legend adds another'); if (process.env['OUT']) await p.screenshot({ path: process.env['OUT'] + '/pick-key.png' });
+await p.tap('#legend .all'); await wait(300); on = await picked(); check(!on[0] && !on[1], 'Show all clears them'); await p.evaluate(() => document.getElementById('plan')!.click()); await wait(400);
+
 // Slow frames make the app lower its resolution, as a phone would.
 await reset(); await p.evaluate(() => { const r = (window as any).__city.r, f = r.render; r.render = function (k: unknown) { const t = performance.now(); while (performance.now() - t < 30); f.call(r, k); }; });
 const smooth = () => p.evaluate(() => (window as any).__city.r.smooth as boolean);

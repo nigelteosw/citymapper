@@ -43,6 +43,8 @@ The source used is stored with every building and shown in the UI. Terrain is a 
 
 White panels turn dark after sunset. Labels follow the street: green plates for towns, brown for attractions, line-coloured codes for stations; schools are plain blue text, shown close up. The typeface is Hanken Grotesk, served from `src/fonts`.
 
+**Phones.** Below 700 px wide or 500 px high the map comes first. Colours, Master Plan and Sources sit behind one Layers button. The legend is a single line that, for the Master Plan, lists only the zones on screen, most common first, and opens to the whole list. Either panel closes when the map is touched. Fewer names are drawn, and none under a panel or cut off by the edge.
+
 ## Schools
 
 OpenStreetMap puts a school's name on its grounds, not its buildings, so `pipeline/schools.py` reads the grounds and pairs them with MOE's yearly list (data.gov.sg), which gives the official name, level and address. Where MOE's address is far from the mapped grounds, as when a school is in a temporary site, MOE's address wins. Buildings with no name of their own take the school's; named ones show the school in their address. Grounds of schools MOE no longer lists are marked "Former" or "previous site", and can be searched but are not labelled. The result, `data/work/schools.gpkg`, is one row per site in SVY21, for use elsewhere.
@@ -51,7 +53,7 @@ OpenStreetMap puts a school's name on its grounds, not its buildings, so `pipeli
 
 `pipeline/masterplan.py` turns URA's land use parcels (data.gov.sg, Singapore Open Data Licence, indicative only) into a 5 m grid of zone numbers and a second of plot ratios, about 1.2 MB each. It needs only the download, not the city tiles, and also writes `data/work/masterplan.gpkg`, one row per parcel in SVY21, for use elsewhere. Zone colours are those of URA's own legend.
 
-`src/masterplan.ts` and its worker fetch and unpack the grid when the layer is switched on; `Renderer.setPlan` drapes it. The shaders have a compile-time `OVERLAY` switch, so while the layer is off nothing is fetched, held in memory or tested per pixel. Trees take the colour of the zone they stand in, one zone per tree, so that woods do not hide it. Close up, the zone with most say among the four nearest cells wins, which rounds off the grid; far away, averaged colours are used. Surfaces are greyed before tinting so that every colour shown is one in the legend.
+`src/masterplan.ts` and its worker fetch and unpack the grid when the layer is switched on; `Renderer.setPlan` drapes it. The shaders have a compile-time `OVERLAY` switch, so while the layer is off nothing is fetched, held in memory or tested per pixel. Trees take the colour of the zone they stand in, one zone per tree, so that woods do not hide it. Picking land uses in the legend colours only those and greys the rest: the colour table and the distant levels are rewritten with the other zones left out, so it costs nothing per frame. Close up, the zone with most say among the four nearest cells wins, which rounds off the grid; far away, averaged colours are used. Surfaces are greyed before tinting so that every colour shown is one in the legend.
 
 ## Loading and frame rate
 

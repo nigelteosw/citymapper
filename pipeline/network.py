@@ -251,7 +251,7 @@ class Network:
             if not leads and (long < 45 or near[group].mean() > .3): aim[group] = 0
         own = np.zeros(n, int)
         for i in s.use: own[s.idx[i]] = RANK[s.cls[i]] if i not in s.up else -1
-        cross = list(zip(*s.over_tunnels())); s.links = {}; most = aim + DOWN
+        cross = list(zip(*s.over_tunnels())); s.links = {}; most = aim + DOWN; k = [t for t, o in cross if (t, o) in s.equal and own[t] == RANK['express']]; most[k] = aim[k] + 2 * DOWN      # where two expressway tunnels really cross, the upper one may be deep itself
         for turn in range(3):
             # the way down: outwards along the same line of road until it would drag a side road with it
             far = {int(k): float(aim[k]) for k in np.nonzero(aim)[0]}; pq = [(-v, k) for k, v in far.items()]; heapq.heapify(pq)
@@ -298,20 +298,21 @@ class Network:
     def over_tunnels(s, apart=70.):
         """Pairs (sample of a tunnel, sample of an open road or a higher tunnel over it) for roads that are not joined to that tunnel nearby."""
         tun = np.array(sorted(s.under)); tree = shapely.STRtree(s.geo[tun]); A, B = [], []; s.equal = set()
+        line = lambda i: np.c_[np.interp(s.d[i], s.long[i], s.xy[i][:, 0]), np.interp(s.d[i], s.long[i], s.xy[i][:, 1])]      # its own, also where a slip road shares the main road's samples
         ends = lambda i: {s.nodes[i][0], s.nodes[i][-1]}; at = defaultdict(set); [at[n].update(ends(i)) for i in s.use for n in ends(i)]; near = lambda i: set().union(*(at[n] for n in ends(i)))
         for i in s.use:
             if s.cls[i] == 'rail' or i in s.up: continue
-            k = s.idx[i]; g = shapely.points(s.P[k]); a, b = tree.query(g, predicate='dwithin', distance=s.half[i] + 4)
+            k = s.idx[i]; P = line(i); g = shapely.points(P); a, b = tree.query(g, predicate='dwithin', distance=s.half[i] + 4)
             for t in np.unique(b):
                 w = int(tun[t])
                 if i == w or i in s.under and s.lay[i] < s.lay[w]: continue
                 if near(i) & ends(w) and not shapely.crosses(s.geo[i], s.geo[w]): continue      # two arms of a fork, or the piece after one of them
-                j = s.idx[w]; x = k[a[b == t]]
+                j = s.idx[w]; e = a[b == t]
                 if i in s.under and s.lay[i] == s.lay[w]:                       # mapped as equally deep: only where they really cross, and the lower one gives way
-                    c = shapely.intersection(s.geo[i], s.geo[w]); x = x[shapely.distance(shapely.points(s.P[x]), c) < 25] if not c.is_empty else x[:0]
-                    if not len(x): continue
-                    s.equal |= {(int(p), int(q)) for p in j for q in x}
-                y = j[np.hypot(*(s.P[x][:, None] - s.P[j][None]).transpose(2, 0, 1)).argmin(1)]; ok = ~s.linked(x, y, np.ones(len(x), bool), apart); A += y[ok].tolist(); B += x[ok].tolist()
+                    c = shapely.intersection(s.geo[i], s.geo[w]); e = e[shapely.distance(g[e], c) < 25] if not c.is_empty else e[:0]
+                    if not len(e): continue
+                    s.equal |= {(int(p), int(q)) for p in j for q in k[e]}
+                x = k[e]; y = j[np.hypot(*(P[e][:, None] - line(w)[None]).transpose(2, 0, 1)).argmin(1)]; ok = ~s.linked(x, y, np.ones(len(x), bool), apart); A += y[ok].tolist(); B += x[ok].tolist()
         return A, B
 
     def linked(s, a, b, some, reach=150.):

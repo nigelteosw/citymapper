@@ -2,7 +2,7 @@ import './drive.css';
 import { BODY, CORNER, model, seat } from './bodywork.ts';
 import type { Camera, Mount } from './camera.ts';
 import { Car, crosses, HANDLING, Obstacles, type Side, STEP, type Walls, type World } from './car.ts';
-import { clamp, type Vec3 } from './math.ts';
+import { clamp, Follower, type Vec3 } from './math.ts';
 import type { Layer, Renderer, Way } from './renderer.ts';
 import { Roads } from './roads.ts';
 import type { Surfaces } from './surfaces.ts';
@@ -57,7 +57,7 @@ export class Drive {
   private keys = new Set<string>(); private pad = { steer: 0, go: 0 }; private steer = 0;
   private left = 0; private was = { x: 0, y: 0, yaw: 0, front: 0, rear: 0 }; private quiet = 0; private put?: Place;
   /** The camera: from inside or behind; which way it faces; how far it has been turned by hand and when; how far back it is; and shake after a knock. */
-  private inside = false; private yaw = 0; private pitch = 0; private look = { yaw: 0, pitch: 0, at: -1e9 }; private back = 1; private shake = 0; private lead = 0; private now = 0;
+  private inside = false; private swing = new Follower(); private pitch = 0; private look = { yaw: 0, pitch: 0, at: -1e9 }; private back = 1; private shake = 0; private now = 0;
   private hud: HTMLElement; private shown = ''; private mount: Mount;
   private world: World;
 
@@ -70,7 +70,7 @@ export class Drive {
 
   /** Put the vehicle down. */
   place(p: Place) {
-    this.walls.ready(p.x, p.y, 99); this.car.place(p.x, p.y, p.z, p.yaw, this.world); this.put = this.h.arrived(p.x, p.y) ? undefined : p; this.hold(); this.left = 0; this.fresh = true; this.quiet = 0; this.yaw = p.yaw; this.pitch = 0; this.look = { yaw: 0, pitch: 0, at: -1e9 }; this.back = 1; this.lead = 0;
+    this.walls.ready(p.x, p.y, 99); this.car.place(p.x, p.y, p.z, p.yaw, this.world); this.put = this.h.arrived(p.x, p.y) ? undefined : p; this.hold(); this.left = 0; this.fresh = true; this.quiet = 0; this.swing.set(p.yaw); this.pitch = 0; this.look = { yaw: 0, pitch: 0, at: -1e9 }; this.back = 1;
     this.h.cam.walk = true; this.h.cam.mount = this.mount; this.view(0); this.h.wake();
   }
   /** Back onto the nearest road, facing the way its traffic goes. */
@@ -78,7 +78,7 @@ export class Drive {
   choose(i: number) {
     this.pick = (i + GARAGE.length) % GARAGE.length; const [kind, name] = GARAGE[this.pick]!; this.car.kind = kind; this.mine.use(kind); this.hud.querySelector('.kind')!.textContent = name; this.h.wake();
   }
-  turnView() { this.inside = !this.inside; this.look = { yaw: 0, pitch: 0, at: -1e9 }; this.yaw = this.car.yaw; this.hud.querySelector('.view span')!.textContent = this.inside ? 'Outside' : 'Driver'; this.h.wake(); }
+  turnView() { this.inside = !this.inside; this.look = { yaw: 0, pitch: 0, at: -1e9 }; this.swing.set(this.car.yaw); this.hud.querySelector('.view span')!.textContent = this.inside ? 'Outside' : 'Driver'; this.h.wake(); }
   private hold() { const { x, y, yaw, front, rear } = this.car; this.was = { x, y, yaw, front, rear }; }
   /** What the traffic needs to know about you. */
   you(): You {
@@ -110,18 +110,18 @@ export class Drive {
   private view(dt: number) {
     const c = this.car, t = this.left / STEP, w = this.was, mix = (a: number, b: number) => a + (b - a) * t, x = mix(w.x, c.x), y = mix(w.y, c.y), yaw = w.yaw + turn(c.yaw - w.yaw) * t, zf = mix(w.front, c.front), zr = mix(w.rear, c.rear), half = c.base / 2, z = (zf + zr) / 2, slope = Math.atan2(zf - zr, c.base);
     const s = Math.sin(yaw), q = Math.cos(yaw), f: Vec3 = [s * Math.cos(slope), q * Math.cos(slope), Math.sin(slope)], l: Vec3 = [-q, s, 0], v = Math.hypot(c.vx, c.vy), m = this.mount, h = this.h, look = this.look;
-    if (this.now - look.at > 1.2 && v > 2) { const k = ease(dt, 3); look.yaw -= look.yaw * k; look.pitch -= look.pitch * k; } this.shake *= Math.exp(-dt * 7); this.lead += (clamp(c.turning * .3, -.4, .4) - this.lead) * ease(dt, 6); const jolt = Math.sin(this.now * 61) * this.shake;
+    if (this.now - look.at > 1.2 && v > 2) { const k = ease(dt, 3); look.yaw -= look.yaw * k; look.pitch -= look.pitch * k; } this.shake *= Math.exp(-dt * 7); const jolt = Math.sin(this.now * 61) * this.shake;
     const aspect = h.cam.w / h.cam.h, wide = 2 * Math.atan(Math.tan(.47) / aspect), base = clamp(wide, this.inside ? 1.02 : .95, 1.5); m.fov = base + .1 * Math.min(1, v / 45) ** 2; m.vx = c.vx; m.vy = c.vy;
     if (this.inside) {
       const e = seat(c.kind), up: Vec3 = [-f[2] * s, -f[2] * q, Math.cos(slope)], ex = e.x + e.z * c.dip, ey = e.y - e.z * c.roll, ez = e.z - e.x * c.dip + e.y * c.roll + jolt * .03;
-      m.eye = [0, 1, 2].map((i) => [x, y, z][i]! + f[i]! * ex + l[i]! * ey + up[i]! * ez) as Vec3; m.yaw = yaw + look.yaw + this.lead * .7; m.pitch = .02 - slope + c.dip + look.pitch; m.roll = c.roll * .6 + jolt * .01; m.near = .08;
+      m.eye = [0, 1, 2].map((i) => [x, y, z][i]! + f[i]! * ex + l[i]! * ey + up[i]! * ez) as Vec3; this.swing.to(yaw, dt, .12, .2); m.yaw = this.swing.at + look.yaw;   // the head turns a moment after the car m.pitch = .02 - slope + c.dip + look.pitch; m.roll = c.roll * .35 + jolt * .01; m.near = .08;
     } else {
-      const K = KINDS[c.kind]!, tall = HANDLING[c.kind]!.tall, far = c.kind < LORRY ? 2.4 + K.long * .95 : 5 + K.long * .9, way = v > 5 && c.speed > 0 ? yaw + turn(Math.atan2(c.vx, c.vy) - yaw) * .5 : yaw;
-      this.yaw += turn(way + this.lead - this.yaw) * (dt ? ease(dt, 7) : 1); this.pitch += (-slope * .7 - this.pitch) * (dt ? ease(dt, 3) : 1);
-      const a = this.yaw + look.yaw, p = clamp((c.kind < LORRY ? .17 : .24) + this.pitch + look.pitch, -.12, 1.2), from: Vec3 = [x + s * c.lead, y + q * c.lead, z + tall * .82 + .2], dir: Vec3 = [-Math.sin(a) * Math.cos(p), -Math.cos(a) * Math.cos(p), Math.sin(p)]; let room = 1;
+      const K = KINDS[c.kind]!, tall = HANDLING[c.kind]!.tall, far = c.kind < LORRY ? 2.4 + K.long * .95 : 5 + K.long * .9;
+      this.swing.to(yaw, dt, .38, .7);   // no faster than the car turns, and never past it this.pitch += (-slope * .7 - this.pitch) * (dt ? ease(dt, 3) : 1);
+      const a = this.swing.at + look.yaw, p = clamp((c.kind < LORRY ? .17 : .24) + this.pitch + look.pitch, -.12, 1.2), from: Vec3 = [x + s * c.lead, y + q * c.lead, z + tall * .82 + .2], dir: Vec3 = [-Math.sin(a) * Math.cos(p), -Math.cos(a) * Math.cos(p), Math.sin(p)]; let room = 1;
       const end: Side = [from[0], from[1], from[0] + dir[0] * far, from[1] + dir[1] * far], mx = (end[0] + end[2]) / 2, my = (end[1] + end[3]) / 2, lo = from[2] + Math.min(0, dir[2]) * far, hi = from[2] + .3;
       for (const g of [...this.walls.near(mx, my, far / 2, lo, hi), ...h.surfaces.sides(mx, my, z, far / 2, tall, tall + 1)] as unknown as Side[]) if (crosses(g, end)) { const ux = end[2] - end[0], uy = end[3] - end[1], gx = g[2] - g[0], gy = g[3] - g[1], u = ((g[0] - end[0]) * gy - (g[1] - end[1]) * gx) / (ux * gy - uy * gx); room = Math.min(room, Math.max(.12, u - .5 / far)); }
-      this.back = room < this.back ? room : this.back + (room - this.back) * ease(dt, 2.5); const d = far * this.back, e: Vec3 = [from[0] + dir[0] * d, from[1] + dir[1] * d, from[2] + dir[2] * d + (1 - this.back) * 1.9];   // with a wall close behind it looks down over the roof instead
+      this.back += (room - this.back) * (dt ? ease(dt, room < this.back ? 10 : 2) : 1); const d = far * this.back, e: Vec3 = [from[0] + dir[0] * d, from[1] + dir[1] * d, from[2] + dir[2] * d + (1 - this.back) * 1.9];   // with a wall close behind it looks down over the roof instead
       e[2] = Math.max(e[2], h.surfaces.at(e[0], e[1], from[2], .3).z + .5); const roof = h.surfaces.over(e[0], e[1], z, tall) - 2.1; if (roof > z + 1.2) e[2] = Math.min(e[2], roof); e[2] += jolt * .08;
       m.eye = e; m.yaw = a; m.pitch = p + .05 + (1 - this.back) ** 2 * .55; m.roll = 0; m.near = .2;
     }

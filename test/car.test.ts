@@ -40,3 +40,10 @@ test('it takes a junction with the key held down, and does not gain speed by tur
   const corner = (kmh: number, go: number) => { const c = new Car(0); c.place(0, 0, 0, 0, flat); c.vy = kmh / 3.6; let t = 0; for (; c.yaw < Math.PI / 2 && t < 9; t += STEP) c.step({ go, steer: 1, hand: false }, flat); return { t, ahead: c.y, kmh: c.speed * 3.6 }; };
   const a = corner(50, 1); assert.ok(a.t < 2.2 && a.ahead < 19 && a.kmh < 55, JSON.stringify(a)); assert.ok(corner(20, 0).kmh < 20); assert.ok(corner(90, 0).kmh < 60);
 });
+
+test('the camera never turns faster than the vehicle or swings past it, and calms quick steering', async () => {
+  const { Follower } = await import('../src/math.ts'), flat: World = { floor: () => ({ z: 0, deck: false }), sides: [], others: [] };
+  const run = (steer: (t: number, c: Car) => number, time: number, most: number) => { const c = new Car(0), f = new Follower(); c.place(0, 0, 0, 0, flat); c.vy = 11; let car = 0, cam = 0, past = 0, far = 0; for (let t = 0; t < 3; t += 1 / 60) { const y = c.yaw, a = f.at; for (let k = 0; k < 2; k++) c.step({ go: .3, steer: steer(t, c), hand: false }, flat); f.to(c.yaw, 1 / 60, time, most); car = Math.max(car, Math.abs(c.yaw - y)); cam = Math.max(cam, Math.abs(f.at - a)); past = Math.max(past, f.at); far = Math.max(far, c.yaw); } return { car, cam, past, far, end: Math.abs(f.at - c.yaw) }; };
+  for (const [time, most] of [[.38, .7], [.12, .2]] as const) { let done = false; const j = run((_, c) => (done ||= c.yaw > 1.5) ? 0 : 1, time, most); assert.ok(j.cam <= j.car * 1.02 && j.past <= j.far + .01 && j.end < .05, JSON.stringify(j)); }
+  const q = run((t) => Math.floor(t / .35) % 2 ? 1 : -1, .38, .7); assert.ok(q.cam < q.car * .6, JSON.stringify(q));
+});

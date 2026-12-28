@@ -58,7 +58,7 @@ export class Car {
   step(i: Input, w: World, dt = STEP) {
     const H = HANDLING[this.kind]!; let s = Math.sin(this.yaw), c = Math.cos(this.yaw), f = this.vx * s + this.vy * c, l = this.vx * c - this.vy * s; const v = Math.abs(f), grounded = this.fall[0] === 0 || this.fall[1] === 0;
     // steering: as far as the tyres would hold. Full lock takes the same time at any speed, so a tap is a small correction on an expressway too
-    const slide = i.hand && v > 4, most = Math.min(.62, Math.atan(this.base * H.turn * (slide ? 1.5 : 1) / Math.max(v * v, 1))), want = clamp(i.steer, -1, 1) * most, rate = Math.max(most, .02) * (want * this.steer < 0 || Math.abs(want) < Math.abs(this.steer) ? 7 : 4) * dt;
+    const slide = i.hand && v > 4, most = Math.min(.62, Math.atan(this.base / 4.9), Math.atan(this.base * H.turn * (slide ? 1.5 : 1) / Math.max(v * v, 1))), want = clamp(i.steer, -1, 1) * most, rate = Math.max(most, .02) * (want * this.steer < 0 || Math.abs(want) < Math.abs(this.steer) ? 6 : 3.2) * dt;
     const slow = Math.sqrt(H.turn * 10), work = Math.min(1, Math.abs(this.steer) / most) ** 2 * clamp((v - slow * .6) / 5, 0, 1);   // the share of the grip that goes into turning
     this.steer = clamp(this.steer + clamp(want - this.steer, -rate, rate), -most - .02, most + .02);
     let a = 0; this.braking = false;

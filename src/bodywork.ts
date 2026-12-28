@@ -7,7 +7,7 @@
 import { DRAWN, LIGHT } from './shaders.ts';
 import { BUS, DECKER, KINDS, LORRY, SUV, TAXI, TRUCK, VAN } from './traffic.ts';
 
-const PAINT = 0, GLASS = 1, DARK = 2, TYRE = 3, RIM = 4, HEAD = 5, TAIL = 6, PLATE = 7, SIGN = 8, BOX = 9, COACH = 10, INSIDE = 11, DASH = 12, GRIP = 13;
+const PAINT = 0, GLASS = 1, DARK = 2, TYRE = 3, RIM = 4, HEAD = 5, TAIL = 6, PLATE = 7, SIGN = 8, BOX = 9, COACH = 10, INSIDE = 11, DASH = 12, GRIP = 13, MIRROR = 14;
 export const SHADOW = 20, BEAM = 21, GLOW = 22, REAR = 23, HIDE = 31;
 /** Wheels turn about their own hubs; the front ones steer as well. */
 const ROLLS = 32, STEERS = 64, HANDS = 128;
@@ -52,6 +52,8 @@ class Mesh {
     this.quad(role, q(a, -1, -1), q(b, -1, -1), q(b, -1, 1), q(a, -1, 1)); this.quad(role, q(a, 1, 1), q(b, 1, 1), q(b, 1, -1), q(a, 1, -1));
     this.quad(role, q(a, 1, -1), q(a, -1, -1), q(a, -1, 1), q(a, 1, 1)); this.quad(role, q(b, -1, -1), q(b, 1, -1), q(b, 1, 1), q(b, -1, 1));
   }
+  /** A mirror's glass, facing back. */
+  pane(p: P3, w: number, h: number) { this.quad(MIRROR, [p[0], p[1] + w, p[2] - h], [p[0], p[1] - w, p[2] - h], [p[0], p[1] - w, p[2] + h], [p[0], p[1] + w, p[2] + h]); }
   /** A box with rounded corners all round. */
   round(role: number, x0: number, x1: number, w: number, z0: number, z1: number, r: number, lean = 0, mid = 0) {
     const arc = [0, .3, .62, 1].map((t) => [Math.sin(t * Math.PI / 2), 1 - Math.cos(t * Math.PI / 2)] as const), rows: P3[][] = [];
@@ -84,13 +86,13 @@ function normal(a: P3, b: P3, c: P3, d: P3): P3 { const u = [0, 1, 2].map((k) =>
 function build(kind: number): { v: number[]; open: number; shut: number } {
   const m = new Mesh(), K = KINDS[kind]!, L = LOOKS[kind]!, ax = K.base / 2, x1 = ax + K.nose, x0 = x1 - K.long, w = HALF[kind]!, tall = TALL[kind]!, S = L.seat;
   const lamps = (y: number, z: number, h: number, wide: number, back = y, zb = z, hb = h) => { for (const s of [1, -1]) {
-    m.beam(HEAD, [x1 - .3, s * y, z], [x1 - .015, s * (y - .03), z], wide, h); m.beam(TAIL, [x0 + .012, s * back, zb], [x0 + .25, s * back, zb], kind < VAN ? wide : .09, hb); } };
+    m.beam(HEAD, [x1 - .3, s * y, z], [x1 + .012, s * y, z], wide, h); m.beam(TAIL, [x0 - .012, s * back, zb], [x0 + .25, s * back, zb], kind < VAN ? wide : .09, hb); } };
   let open = 0;
   if (L.line) {
     const [a, b, c, d] = L.line, belt = L.waist!, lerp = (p: number, q: number, t: number) => p + (q - p) * Math.min(1, Math.max(0, t));
     // lower body, station by station from the tail to the nose: place, half width, foot and shoulder
     const deck = (x: number) => x < a ? lerp(L.tail! - .03, L.tail!, (x - x0) / .3) : x > d ? lerp(belt - .02, L.nose!, ((x - d) / (x1 - d)) ** 1.6) : lerp(L.tail!, belt - .02, (x - a) / (d - a));
-    const ends: [number, number, number, number][] = [[0, .86, .36, -.16], [.03, .91, .3, -.07], [.1, .955, .25, -.025], [.28, .985, .22, 0]], at: [number, number, number, number][] = [];
+    const ends: [number, number, number, number][] = [[0, .86, .25, -.16], [.03, .91, .235, -.07], [.1, .955, .225, -.025], [.28, .985, .22, 0]], at: [number, number, number, number][] = [];
     for (const [q, k, f, s] of ends) at.push([x0 + q, w * k, f, deck(x0 + q) + s]);
     for (let x = x0 + .5; x < x1 - .4; x += .16) at.push([x, w, .2, deck(x)]);
     for (const [q, k, f, s] of [...ends].reverse()) at.push([x1 - q, w * (k - (q < .2 ? .02 : 0)), f, deck(x1 - q) + s]);
@@ -98,8 +100,8 @@ function build(kind: number): { v: number[]; open: number; shut: number } {
     m.sheet(rows, (i, j) => j > 4 && j < 9 && at[i]![0] > a + .12 && at[i + 1]![0] < d - .1 ? -1 : PAINT);
     m.ends(rows, PAINT);
     m.beam(DARK, [x0 + .25, 0, .45], [x1 - .3, 0, .45], w * .66, .24);
-    lamps(w * .68, L.nose! - .1, .055, .17, w * .7, L.tail! - .2, .065); m.beam(PLATE, [x1 - .1, 0, .42], [x1 + .015, 0, .42], .26, .055); m.beam(PLATE, [x0 - .015, 0, kind === VAN ? .6 : .72], [x0 + .1, 0, kind === VAN ? .6 : .72], .26, .055);
-    for (const s of [1, -1]) { m.beam(PAINT, [d - .38, s * (w + .1), belt + .09], [d - .2, s * (w + .09), belt + .08], .1, .065); m.beam(DARK, [d - .32, s * (w - .02), belt + .02], [d - .24, s * (w - .02), belt + .02], .1, .02); }
+    lamps(w * .66, L.nose! - .215, .05, .17, w * .68, L.tail! - .245, .06); m.beam(PLATE, [x1 - .1, 0, .42], [x1 + .015, 0, .42], .26, .055); m.beam(PLATE, [x0 - .015, 0, kind === VAN ? .6 : .72], [x0 + .1, 0, kind === VAN ? .6 : .72], .26, .055);
+    for (const s of [1, -1]) { m.beam(PAINT, [d - .32, s * (w + .1), belt + .06], [d - .22, s * (w + .09), belt + .055], .085, .05); m.beam(DARK, [d - .3, s * (w - .01), belt + .035], [d - .24, s * (w - .01), belt + .03], .1, .012); m.pane([d - .324, s * (w + .1), belt + .06], .074, .04); }
     for (const x of [-ax, ax]) for (const s of [1, -1]) m.wheel(x, s, w - .015, L.r, .2, x > 0);
     open = m.v.length / CORNER;
     // the cabin: sides, the painted rail over the doors, and the top, which is glass wherever it slopes
@@ -118,23 +120,23 @@ function build(kind: number): { v: number[]; open: number; shut: number } {
       m.round(COACH, back, x1, w - .03, z, top, .12, .035); m.beam(DARK, [x0 + .05, 0, foot - .2], [back + .2, 0, foot - .2], w * .4, .15); m.round(BOX, x0, back - .15, w, foot, tall, .03);
     }
     lamps(w * .74, .72, .08, .17, w * .84, kind < BUS ? .78 : 1.05, kind < BUS ? .07 : .2); m.beam(PLATE, [x1 - .1, 0, .5], [x1 + .015, 0, .5], .26, .055); m.beam(PLATE, [x0 - .015, 0, .62], [x0 + .1, 0, .62], .26, .055);
-    for (const s of [1, -1]) { const [mx, , mz] = S.head; m.beam(DARK, [mx + .28, s * (w + .16), mz - .3], [mx + .36, s * (w + .16), mz - .3], .1, .2); m.beam(DARK, [mx + .1, s * (w + .02), mz - .08], [mx + .34, s * (w + .16), mz - .1], .03, .03); }
+    for (const s of [1, -1]) { const [mx, , mz] = S.head; m.beam(DARK, [mx + .28, s * (w + .16), mz - .3], [mx + .36, s * (w + .16), mz - .3], .1, .2); m.pane([mx + .276, s * (w + .16), mz - .3], .085, .18); m.beam(DARK, [mx + .1, s * (w + .02), mz - .08], [mx + .34, s * (w + .16), mz - .1], .03, .03); }
     for (const x of kind === TRUCK ? [-ax - .65, -ax + .65, ax] : [-ax, ax]) for (const s of [1, -1]) m.wheel(x, s, w - .015, L.r, .28, x > 0);
   }
   const shut = m.v.length / CORNER;
 
   // --- inside: dashboard, wheel, pillars, door tops and mirror, all placed from the driver's eye
-  const [fx, fy, fz] = S.foot, [hx, hy, hz] = S.head, near = S.x + .62, lip = S.z - .27, big = kind >= LORRY, half = fy - .02;
+  const [fx, fy, fz] = S.foot, [hx, hy, hz] = S.head, near = S.x + .62, lip = S.z - (kind >= LORRY ? .4 : .32), big = kind >= LORRY, half = fy - .02;
   m.sheet([[near + .04, lip - .42], [near - .02, lip - .1], [near + .02, lip - .015], [near + .12, lip], [Math.max(near + .2, fx - .02), fz - .02]].map(([x, z]): P3[] => [-half, -half / 3, half / 3, half].map((y): P3 => [x!, y, z!])), () => INSIDE);
   m.round(DASH, near - .06, near + .16, .2, lip - .16, lip + .055, .04, 0, S.y);
   for (const s of [1, -1]) {
-    const y = s * (fy - .03), t = s * (hy - .03); m.post(INSIDE, [fx, y, fz - .05], [hx, t, hz], big ? .06 : .035); m.beam(INSIDE, [S.x - 1.2, s * (fy + .005), lip - .16], [near + .1, s * (fy + .005), lip - .16], .06, big ? .1 : .16);
+    const y = s * (fy - .03), t = s * (hy - .03); m.post(INSIDE, [fx, y, fz - .05], [hx, t, hz], big ? .032 : .024); m.beam(INSIDE, [S.x - 1.2, s * (fy + .005), lip - .16], [near + .1, s * (fy + .005), lip - .16], .06, big ? .1 : .16);
     m.beam(INSIDE, [S.x - 1.2, t, hz + .01], [hx, t, hz + .01], .05, .035);
   }
   m.beam(INSIDE, [hx - .06, 0, hz + .015], [hx + .02, 0, hz + .015], hy, .03); m.beam(INSIDE, [S.x - 1.2, 0, hz + .06], [hx, 0, hz + .06], hy, .015); m.beam(INSIDE, [S.x - 1.2, 0, lip - .75], [near + .3, 0, lip - .75], half, .02);
-  if (!big) m.beam(DARK, [hx - .03, 0, hz - .075], [hx, 0, hz - .075], .11, .032);
+  if (!big) m.beam(DARK, [hx - .03, 0, hz - .075], [hx, 0, hz - .075], .11, .032), m.pane([hx - .034, 0, hz - .075], .1, .025);
   // steering wheel, about its own hub so that it can turn
-  const c: P3 = [S.x + (big ? .4 : .44), S.y, S.z - (big ? .42 : .36)], R = big ? .23 : .18, tilt = big ? .75 : .42, N = 32, fwd: P3 = [Math.cos(tilt), 0, -Math.sin(tilt)], up: P3 = [Math.sin(tilt), 0, Math.cos(tilt)];
+  const c: P3 = [S.x + (big ? .4 : .44), S.y, S.z - (big ? .48 : .4)], R = big ? .23 : .18, tilt = big ? .75 : .42, N = 32, fwd: P3 = [Math.cos(tilt), 0, -Math.sin(tilt)], up: P3 = [Math.sin(tilt), 0, Math.cos(tilt)];
   const on = (a: number, r: number, out: number): P3 => [0, 1, 2].map((k) => c[k]! + (k === 1 ? Math.cos(a) * r : 0) + Math.sin(a) * r * up[k]! + out * fwd[k]!) as P3; m.hub = c;
   m.sheet(Array.from({ length: N + 1 }, (_, k) => Array.from({ length: 9 }, (_, j) => on(k / N * 2 * Math.PI, R + .016 * Math.cos(j / 8 * 2 * Math.PI), -.016 * Math.sin(-j / 8 * 2 * Math.PI)))), () => GRIP | HANDS);
   for (const a of [0, Math.PI, -Math.PI / 2]) { const side = a + Math.PI / 2, p = (r: number, s: number): P3 => { const q = on(a, r, .005), e = on(side, s * .022, 0); return [0, 1, 2].map((k) => q[k]! + e[k]! - c[k]!) as P3; }; m.quad(GRIP | HANDS, p(.04, 1), p(R, 1), p(R, -1), p(.04, -1)); m.quad(GRIP | HANDS, p(.04, -1), p(R, -1), p(R, 1), p(.04, 1)); }
@@ -241,9 +243,10 @@ fn within(v: f32, a: f32, b: f32) -> f32 { let e = max(fwidth(v), 0.002); return
     case ${SIGN}u: { c = vec3f(0.75, 0.74, 0.6); glow = vec3f(0.3, 0.55, 0.25) * night; }
     case ${BOX}u: { c = select(vec3f(0.72, 0.71, 0.68), paint * 0.9, k == ${TRUCK}u); if (k < ${BUS}u) { c *= 1.0 - 0.18 * step(0.5, fract(p.x * 3.4)) * flank * f32(k == ${TRUCK}u); } gloss = 0.3; }
     case ${COACH}u: { let g = coach(k, p, flank, front, end); c = mix(paint, g.rgb, min(g.a, 1.0)); if (g.a > 0.5) { shine = 0.09; } if (g.a > 1.5) { glow = vec3f(1.2, 0.55, 0.05) * g.r; shine = 0.03; } glow += vec3f(0.5, 0.45, 0.33) * night * 0.4 * f32(g.a > 0.5 && g.a < 1.5 && k >= ${BUS}u) * flank; }
-    case ${INSIDE}u: { c = vec3f(0.032, 0.033, 0.036); shine = 0.0; gloss = 0.0; }
-    case ${DASH}u: { c = vec3f(0.02); shine = 0.0; gloss = 0.0; glow = vec3f(0.03, 0.09, 0.12) * end * (1.0 - front) * (0.3 + night); }
+    case ${INSIDE}u: { c = vec3f(0.05, 0.051, 0.056) * (1.0 - 0.35 * line(p.y, 0.004)); shine = 0.0; gloss = 0.0; }
+    case ${DASH}u: { c = vec3f(0.032); shine = 0.0; gloss = 0.0; glow = vec3f(0.03, 0.09, 0.12) * end * (1.0 - front) * (0.3 + night); }
     case ${GRIP}u: { c = vec3f(0.02); shine = 0.015; gloss = 0.0; }
+    case ${MIRROR}u: { c = vec3f(0.01); shine = 0.65; gloss = 0.0; }
     default: {}
   }
   let sun = scene.sunCol.rgb * v.lit; let facing = max(dot(n, scene.sun.xyz), 0.0); var light = ambient(n) + sun * facing; if (v.role >= ${INSIDE}u) { light = ambient(n) * 0.75 + sun * facing * 0.35; }

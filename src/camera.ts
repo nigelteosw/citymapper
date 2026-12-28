@@ -10,7 +10,9 @@ const EASE = 14, TOUCH = 50, COAST = 3.5;
 /** A view held by something else, such as a car: the eye, where it looks, how it leans, how wide it sees, and how near it draws. */
 export interface Mount { eye: Vec3; yaw: number; pitch: number; roll: number; fov: number; near: number; moving: boolean;
   /** Ground speed (m/s), so that what lies ahead can be fetched in time. */
-  vx: number; vy: number }
+  vx: number; vy: number;
+  /** Turn the view by hand (rad). */
+  look(yaw: number, pitch: number): void }
 
 /** Orbit camera about a ground point. `goal` is where input puts it; `cur` eases toward it. */
 export class Camera {

@@ -83,6 +83,11 @@ export class Loader {
     return true;
   }
 
+  /** Is everything in the tile under a point here? True where there is no tile. */
+  arrived(x: number, y: number): boolean {
+    const t = this.at.get(`${Math.floor((x - this.m.x0) / this.m.tile)}_${Math.floor((y - this.m.y0) / this.m.tile)}`); return !t || t.gz.every((g, level) => !g || this.have.has(key({ tile: t, level })));
+  }
+
   private fill() {
     let flying = 0; const out = new Set<string>(); for (const jobs of this.busy.values()) for (const [k, j] of jobs) { out.add(k); flying += size(j); }
     for (const q of this.queue) {

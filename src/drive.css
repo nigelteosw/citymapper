@@ -1,0 +1,18 @@
+/* Car mode. The speed and the actions sit over the bottom of the view; on touch screens the thumbs steer on the left and drive on the right. */
+.driving { position: fixed; inset: 0; pointer-events: none; z-index: 1; } .driving > *, .driving .pedals button { pointer-events: auto; }
+.dial { position: absolute; left: 50%; bottom: calc(var(--foot) + 72px); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; height: 60px; padding: 0 14px 0 18px; font-variant-numeric: tabular-nums; }
+.dial b { font-size: 34px; line-height: 1; font-weight: 700; min-width: 62px; text-align: right; } .dial small { color: var(--soft); font-size: 13px; align-self: flex-end; margin-bottom: 12px; }
+.limit { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; border: 5px solid #d3202a; background: #fff; color: #111; font: 700 16px/1 'Hanken Grotesk', sans-serif; margin-left: 4px; } .limit.fast { background: #d3202a; color: #fff; }
+.acts { position: absolute; right: var(--gap); bottom: calc(var(--foot) + 72px); display: flex; gap: 2px; padding: 4px; } .acts button { height: 52px; min-width: 62px; padding: 0 8px; font-size: 12px; align-content: center; gap: 3px; white-space: nowrap; }
+body.drive #gl { outline: none; } body.drive :is(.nav .panel, #labels, #walk, #strip, #legend) { display: none; } body.drive #hint { bottom: calc(var(--foot) + 144px); } #drive[aria-pressed=true] { background: var(--ink); color: var(--panel); }
+
+.wheel { position: absolute; left: var(--gap); bottom: var(--foot); width: 190px; height: 96px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; touch-action: none; color: var(--soft); opacity: .88; -webkit-user-select: none; user-select: none; }
+.wheel i { width: 60px; height: 60px; border-radius: 50%; background: var(--accent); }
+.pedals { position: absolute; right: var(--gap); bottom: var(--foot); display: flex; gap: 10px; align-items: flex-end; pointer-events: none !important; } .pedals button { width: 74px; height: 96px; font-size: 15px; font-weight: 700; touch-action: none; opacity: .9; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.pedals .gas { height: 124px; background: var(--accent); color: var(--on-accent); } .pedals .brake { background: var(--panel); } .pedals .down { filter: brightness(.82); opacity: 1; }
+/* With thumbs on the glass, everything else moves out of their way. */
+body.drive:has(.driving.touch) :is(.search, .time, .tools, .over, #drive) { display: none; } body.drive:has(.driving.touch) #hint { left: 50%; transform: translateX(-50%); text-align: center; bottom: calc(var(--foot) + 140px); }
+.driving.touch .dial { left: var(--gap); top: var(--top); bottom: auto; transform: none; height: 60px; padding: 0 10px 0 12px; gap: 5px; } .driving.touch .dial b { font-size: 28px; min-width: 50px; } .driving.touch .limit { width: 36px; height: 36px; border-width: 4px; font-size: 14px; }
+.driving.touch .acts { top: var(--top); bottom: auto; } .driving.touch .acts button { min-width: 46px; padding: 0 3px; font-size: 11px; }
+@media (max-width: 700px) and (pointer: fine), (max-height: 500px) and (pointer: fine) { body.drive :is(.time, .search) { display: none; } .dial, .acts { bottom: var(--foot); } .dial { left: var(--gap); transform: none; } .acts button { min-width: 48px; padding: 0 4px; } }
+@media (max-width: 420px) and (pointer: fine) { .dial { bottom: calc(var(--foot) + 72px); } }

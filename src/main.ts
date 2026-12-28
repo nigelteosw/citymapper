@@ -11,6 +11,7 @@ import { bindSearch, esc } from './search.ts';
 import { MasterPlan } from './masterplan.ts';
 import { Minimap } from './minimap.ts';
 import { toSvy21 } from './svy21.ts';
+import type { Drive } from './drive.ts';
 import type { Vehicles } from './vehicles.ts';
 import { Walker } from './walk.ts';
 
@@ -82,13 +83,13 @@ async function start() {
   function step(now: number) {
     if (r.inflight > 1) { requestAnimationFrame(frame); return; }   // the GPU is behind: queueing more would only add lag
     const gap = now - last, dt = Math.max(0, Math.min(.1, gap / 1000)); last = now;
-    const walking = walker.tick(dt), moving = cam.update(dt) || walking, must = moving || dirty;
-    const live = !!cars && cars.advance(now, eye());   // traffic is in sight, so frames go on while the view rests
+    drive?.advance(dt); const walking = walker.tick(dt), moving = cam.update(dt) || walking, must = moving || dirty;
+    const live = !!cars && cars.advance(now, eye(), drive?.you());   // traffic is in sight, so frames go on while the view rests
     if (must || live && !r.smooth) {
       dirty = false; frames++; let again = false;
-      if (cam.walk) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
+      if (cam.walk && !cam.mount) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
       if (now - looked > 200) { looked = now; loader.look(); void lamps(); }
-      if (moving) { idle = 0; steady(gap); r.scale = motion; r.smooth = false; }
+      if (moving) { idle = 0; steady(gap); r.scale = motion; if (motion < 1) sharp = false; r.smooth = sharp && !!drive; }
       r.render(cam); dirty = r.pending || again; labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
       if (moving && now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
@@ -101,7 +102,7 @@ async function start() {
   }
   /** Moving traffic, while it is switched on. At rest it is drawn at most 60 times a second, or 30 on a phone, to spare the battery. */
   let cars: Vehicles | undefined, shown = 0; const pace = matchMedia('(pointer: coarse)').matches ? 30 : 12;
-  const eye = () => { const [x, y, z] = cam.eye, l = Math.hypot(cam.fwd[0], cam.fwd[1]) || 1; return { x, y, z: z - terrain.at(x, y), dx: cam.fwd[0] / l, dy: cam.fwd[1] / l, wide: Math.atan(Math.tan(FOV / 2) * cam.w / cam.h), px: cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(FOV / 2)) }; };
+  const eye = () => { const [x, y, z] = cam.eye, l = Math.hypot(cam.fwd[0], cam.fwd[1]) || 1; return { x, y, z: z - terrain.at(x, y), dx: cam.fwd[0] / l, dy: cam.fwd[1] / l, wide: Math.atan(Math.tan(cam.fov / 2) * cam.w / cam.h), px: cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)) }; };
   let barHtml = '';
   /** Name what is in view, and draw a scale bar for the middle of the screen. */
   function place() {
@@ -113,7 +114,7 @@ async function start() {
   const save = () => { if (!cam.walk) history.replaceState(null, '', link()); };
   /** When the loader last looked at the view; and whether every wall round a walker had arrived by the last frame. */
   let looked = 0, clear = false;
-  const view = () => { const c = cam.ahead(); return { eye: c.eye, planes: c.planes, x: c.cur.x, y: c.cur.y, dist: c.cur.dist, px: c.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(FOV / 2)) }; };
+  const view = () => { const c = cam.ahead(); return { eye: c.eye, planes: c.planes, x: c.cur.x, y: c.cur.y, dist: c.cur.dist, px: c.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(c.fov / 2)) }; };
   const surfaces = new Surfaces((x, y) => terrain.at(x, y)), loader = new Loader(m, r, surfaces, view, () => { idle = 0; invalidate(); showStats(); });
   const needle = document.querySelector<SVGElement>('#north svg')!, tilt = $('tilt'), where = $('where'), bar = $('bar'), walkBtn = $('walk'), hint = $('hint');
   const walker = new Walker(cam, () => loader.tiles, (x, y) => terrain.at(x, y), surfaces); cam.floor = (x, y) => walker.floor(x, y);
@@ -125,12 +126,12 @@ async function start() {
 
   // --- getting around. Each trip is a history entry, so the browser's Back button returns to the last view.
   function visit(p: Partial<Pose>, done?: () => void) {
-    if (cam.walk) { street(false); Object.assign(cam.goal, { dist: 300, pitch: .5 }); Object.assign(cam.cur, cam.goal); }
+    if (drive) park(); if (cam.walk) { street(false); Object.assign(cam.goal, { dist: 300, pitch: .5 }); Object.assign(cam.cur, cam.goal); }
     save(); const g = cam.goal; history.pushState(null, '', '#' + [p.x ?? g.x, p.y ?? g.y, p.dist ?? g.dist, p.yaw ?? g.yaw, p.pitch ?? g.pitch, hour].map((v) => +v.toFixed(3)).join(','));
     cam.travel(p, done); invalidate();
   }
   const visitEntry = (e: Entry) => visit({ x: e[2], y: e[3], dist: e[4] === 'area' ? 5000 : e[4] === 'subzone' ? 2200 : Math.max(420, (e[6] - terrain.at(e[2], e[3])) * 3.5), pitch: Math.min(.6, Math.max(.35, cam.goal.pitch)) });
-  addEventListener('popstate', () => { const v = parse(location.hash); if (!v) return; if (cam.walk) street(false); cam.travel({ x: v[0]!, y: v[1]!, dist: v[2]!, yaw: v[3]!, pitch: v[4]! }); invalidate(); });
+  addEventListener('popstate', () => { const v = parse(location.hash); if (!v) return; if (drive) park(); if (cam.walk) street(false); cam.travel({ x: v[0]!, y: v[1]!, dist: v[2]!, yaw: v[3]!, pitch: v[4]! }); invalidate(); });
 
   let placing = false, sheet: '' | 'layers' | 'key' = '';
   const arm = (on: boolean) => { placing = on; canvas.classList.toggle('place', on); walkBtn.setAttribute('aria-pressed', String(on || cam.walk)); };
@@ -145,7 +146,26 @@ async function start() {
       say(touch ? 'Tap a spot to walk there. Drag to look around.' : 'Click a spot to walk there, or use W A S D. Drag to look, hold Shift to run, Esc to leave.', 8000);
     }); invalidate();
   }
-  const leave = () => { if (placing) { arm(false); say('', 0); } else if (cam.walk) { street(false); cam.interrupt(); Object.assign(cam.goal, { dist: 40, pitch: .12 }); Object.assign(cam.cur, cam.goal); cam.travel({ dist: 700, pitch: .55 }); invalidate(); } };
+  const leave = () => { if (drive) { park(); cam.travel({ dist: 420, pitch: .5 }); invalidate(); } else if (placing) { arm(false); say('', 0); } else if (cam.walk) { street(false); cam.interrupt(); Object.assign(cam.goal, { dist: 40, pitch: .12 }); Object.assign(cam.cur, cam.goal); cam.travel({ dist: 700, pitch: .55 }); invalidate(); } };
+  // --- driving. The code is fetched the first time; traffic comes on with it, and goes off again if it was off before.
+  let drive: Drive | undefined, guest = false, sharp = false; const driveBtn = $<HTMLButtonElement>('drive'); driveBtn.hidden = !m.streets;
+  const park = () => {
+    if (!drive) return; const { x, y, yaw } = drive.car; drive.destroy(); drive = undefined; driveBtn.setAttribute('aria-pressed', 'false'); say('', 0); if (guest && cars) stopCars(); guest = false;
+    Object.assign(cam.goal, { x, y, yaw, dist: 40, pitch: .2 }); Object.assign(cam.cur, cam.goal); cam.rise = cam.lift = 0; invalidate();
+  };
+  driveBtn.onclick = async () => {
+    if (drive) return leave(); driveBtn.disabled = true; const on = cam.walk, from = { x: cam.goal.x, y: cam.goal.y, yaw: cam.goal.yaw, z: on ? walker.feet : undefined }; say('Getting the car ready…', 0); open(''); arm(false);
+    try {
+      const [{ Drive }, { decode }, raw] = await Promise.all([import('./drive.ts'), import('./traffic.ts'), fetchGz(cityUrl('traffic.bin', m.streets!.traffic), (b) => b)]), net = decode(raw), { Roads } = await import('./roads.ts'), at = new Roads(net).lane(from.x, from.y, from.yaw, from.z); if (!at) throw new Error('no road');
+      if (on) street(false); save(); await new Promise<void>((done) => { cam.travel({ x: at.x, y: at.y, yaw: cam.cur.yaw + Math.atan2(Math.sin(at.yaw - cam.cur.yaw), Math.cos(at.yaw - cam.cur.yaw)), dist: 40, pitch: .3 }, done); invalidate(); setTimeout(done, 6000); });
+      for (let k = 0; k < 200 && !loader.ready(at.x, at.y); k++) { loader.look(); await new Promise((f) => setTimeout(f, 100)); }
+      cam.interrupt(); drive = new Drive({ r, cam, surfaces, net, touch, tiles: () => loader.tiles, ground: (x, y) => terrain.at(x, y), arrived: (x, y) => loader.arrived(x, y), cars: () => cars, wake: () => { idle = 0; wake(); }, leave, say });
+      sharp = !touch; drive.place(at); driveBtn.setAttribute('aria-pressed', 'true'); invalidate(); canvas.focus({ preventScroll: true });
+      say(touch ? 'Slide the left pad to steer. Drag the view to look around.' : 'W A S D or arrows to drive, Space for the handbrake. C changes the view, V the vehicle, R puts you back on the road.', 9000);
+      if (!cars) { guest = true; await startCars(); } cars?.closer();
+    } catch (e) { console.error(e); if (drive) park(); say('Car mode could not be loaded. Check your connection and try again.'); }
+    driveBtn.disabled = false;
+  };
   walkBtn.onclick = () => { if (placing || cam.walk) leave(); else { arm(true); if (cam.goal.dist > 2500) visit({ dist: 1500, pitch: .8 }); say(`${touch ? 'Tap' : 'Click'} a street to stand there`, 0); } };
   window.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Escape' && !(e.target instanceof HTMLInputElement) && !info.open) { if (sheet) open(''); else leave(); } });
   const zoomBy = (f: number) => { cam.interrupt(); cam.zoom(f, cam.w / 2, cam.h / 2); invalidate(); };
@@ -216,6 +236,7 @@ async function start() {
     closable(); const z = await zoning(...toSvy21(lat, lng)); if (z && turn === asked) $('zoning').innerHTML = z;
   }
   bindControls(canvas, cam, walker, invalidate, async (x, y) => {
+    if (drive) return;
     if (placing) { const p = spot(x, y); if (p) land(p); else say('That is the sky. Pick a spot on the ground.', 0); return; }
     if (cam.walk) { const p = spot(x, y); if (p) { walker.goTo(p.x, p.y); invalidate(); } return; }
     const at = cam.hit(x, y);
@@ -297,17 +318,18 @@ async function start() {
     if (lampsAsked || !streets || !loader.settled || cam.cur.dist > 9000) return; lampsAsked = true;
     try { const [{ Lamps }, raw] = await Promise.all([import('./lamps.ts'), fetchGz(cityUrl('lamps.bin', streets.lamps), (b) => b)]); r.scenery.push(new Lamps(r, raw, invalidate)); } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
   };
-  const park = () => { cars?.destroy(); cars = undefined; r.setMoving(); carsBtn.setAttribute('aria-pressed', 'false'); invalidate(); };
-  carsBtn.onclick = async () => {
-    open(''); if (cars) return park(); carsBtn.disabled = true;
-    const fail = (e: unknown) => { console.error(e); park(); say('The traffic could not be loaded. Check your connection and try again.'); };
+  const stopCars = () => { cars?.destroy(); cars = undefined; r.setMoving(); carsBtn.setAttribute('aria-pressed', 'false'); invalidate(); };
+  carsBtn.onclick = () => { open(''); guest = false; if (cars) stopCars(); else void startCars(); };
+  async function startCars() {
+    carsBtn.disabled = true;
+    const fail = (e: unknown) => { console.error(e); stopCars(); say('The traffic could not be loaded. Check your connection and try again.'); };
     try {
       const { Vehicles } = await import('./vehicles.ts'), weak = touch || (navigator.hardwareConcurrency || 4) <= 4;
-      cars = new Vehicles(r, cityUrl('traffic.bin', streets!.traffic), weak ? 2200 : 5000, wake, fail); r.setMoving(cars); carsBtn.setAttribute('aria-pressed', 'true'); invalidate();
+      cars = new Vehicles(r, cityUrl('traffic.bin', streets!.traffic), weak ? 2200 : 5000, wake, fail); r.setMoving(cars); carsBtn.setAttribute('aria-pressed', 'true'); if (drive) cars.closer(); invalidate();
       if (cam.goal.dist > 6000) say('Zoom in to see vehicles on the roads');
     } catch (e) { fail(e); }
     carsBtn.disabled = false;
-  };
+  }
   // compass: drag turns and tilts, a plain click faces north
   const north = $('north'); let turned = 0;
   north.onpointerdown = (e) => { turned = 0; north.setPointerCapture(e.pointerId); };
@@ -336,7 +358,7 @@ async function start() {
   void Promise.all(["600 13px 'Hanken Grotesk'", "650 13px 'Hanken Grotesk'", "700 13px 'Hanken Grotesk'", "700 18px 'Alegreya Sans'"].map((f) => document.fonts.load(f))).then(() => { labels.remeasure(); invalidate(); });
   const tour = new Map(TOUR.map(([n, d, p]): [Entry, Pose] => [[n, d, p.x, p.y, 'tour', 0, 0], p]));
   bindSearch($<HTMLInputElement>('q'), $('results'), entries, [...tour.keys()], (e) => { const p = tour.get(e); if (p) visit(p); else visitEntry(e); });
-  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, surfaces, spot, land, ground: (x: number, y: number) => terrain.at(x, y), plan, get cars() { return cars; } } });
+  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, surfaces, spot, land, ground: (x: number, y: number) => terrain.at(x, y), plan, get cars() { return cars; }, get drive() { return drive; } } });
 }
 
 start().catch((e: Error) => {

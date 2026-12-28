@@ -79,6 +79,18 @@ On a 390 by 844 screen over a 20 Mbit/s line, the opening view is complete after
 
 `src/surfaces.ts` answers "what is under me at this height?" for walkers and vehicles. It reads the same triangles that are drawn, so on a flyover it finds the flyover and beneath it the road beneath. The worker that unpacks a tile also picks out its road, track, footbridge and stair tops and its upright concrete, and sorts them into 16 m squares; a lookup then takes well under a microsecond, so any number of wheels can ask every step. Where no tile has arrived it gives the ground. `Walker` uses it to climb ramps and stairs up to 0.6 m a step, to stop at parapets, abutments and piers, and to turn along the edge of a bridge instead of stepping off. `test/bridges.ts` walks over bridges with real input.
 
+## Driving
+
+The Drive button puts you in a vehicle in the nearest left lane, with a view from the driver's seat or from behind. `src/drive.ts` is the mode itself (camera, keys, touch pads, speed), and its code is fetched the first time it is used. Traffic comes on with it, and goes off again on leaving if it was off before.
+
+- **Handling** (`src/car.ts`) is easy rather than exact, and has no physics library. The front wheels never turn further than the tyres could hold at that speed. Steps are fixed at 120 a second and the picture is drawn between two of them, so a slow frame changes nothing. It has no browser code, so tests drive it too.
+- **What stops you:** building walls, parapets, bridge piers, the sea, faces too steep to climb, and other vehicles. Wheels stand on what `surfaces.ts` finds, so ramps and flyovers work. Trees and lamp posts do not stop you, and tunnels are not modelled.
+- **The road wins.** The map has walls and stairs that stand on a carriageway. `src/roads.ts` cuts away the parts of walls that are within the middle 72% of one, and keeps wheels on the road under a stair or slab.
+- **Traffic** treats your vehicle as one of its own: it queues behind you. Only those right where you are put down are removed.
+- **Near and far.** Your vehicle, and any within 45 m, get a rounded body with turning wheels, windows and lamps (`src/bodywork.ts`). Farther ones keep the simple shapes in `vehicles.ts`. The interior is only drawn from the driver's seat.
+
+`node test/roadtest.ts [drives] [seed]` drives real roads all over the island without a browser and lists what got in the way. Most of what it lists is its simple driver cutting a corner; lines on the road, near the path, are faults. `test/drive.ts`, `test/drivetraffic.ts`, `test/drivetouch.ts` and `test/safaridrive.swift` drive the app itself.
+
 ## Vehicles and street lamps
 
 **Off costs nothing.** The code, the lane data (0.9 MB) and the worker are fetched when Vehicles is switched on, and all of it is dropped when switched off. When no vehicle is in sight the app goes back to sleep.

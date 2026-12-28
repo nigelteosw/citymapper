@@ -155,3 +155,9 @@ test('walkers go up a ramp, along the bridge, and stay on it at the edges', asyn
   for (let i = 0; i < 20; i++) w.move(0, 1); assert.ok(cam.goal.y < 19.5, 'stopped by the parapet');
   Object.assign(cam.goal, { x: 250, y: 0 }); w.land(250, 0); for (let i = 0; i < 40; i++) w.move(0, 1); assert.ok(cam.goal.y > 35 && w.feet < 1, 'walked underneath');
 });
+
+test('no comment swallows the code after it', () => {
+  const code = /;\s*(?:(?:const|let|if|for|return)\b|[\w.[\]!]+(?:\(| [-+*/]?= ))|\b(?:this|m|c|h|e)\.[\w.]+ [-+*/]?= /, tail = (line: string) => /(?:^|\s)\/\/ (.*)$/.exec(line)?.[1] ?? '';
+  assert.ok(code.test(tail("  a.to(b);   // turns a moment later m.pitch = .02; m.roll = 0;")) && code.test(tail('  a.to(b);   // never past it this.pitch += x * 2;')) && !code.test(tail('  a.to(b);   // looks down over the roof instead')));
+  for (const dir of ['src', 'test']) for (const f of fs.readdirSync(new URL(`../${dir}/`, import.meta.url), { recursive: true }) as string[]) if (/\.(ts|js)$/.test(f)) fs.readFileSync(new URL(`../${dir}/${f}`, import.meta.url), 'utf8').split('\n').forEach((line, i) => assert.ok(line.includes('code.test(tail(') || !code.test(tail(line)), `${dir}/${f}:${i + 1} ${tail(line).slice(0, 120)}`));
+});

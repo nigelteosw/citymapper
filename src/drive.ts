@@ -57,7 +57,7 @@ export class Drive {
   private keys = new Set<string>(); private pad = { steer: 0, go: 0 }; private steer = 0;
   private left = 0; private was = { x: 0, y: 0, yaw: 0, front: 0, rear: 0 }; private quiet = 0; private put?: Place;
   /** The camera: from inside or behind; which way it faces; how far it has been turned by hand and when; how far back it is; and shake after a knock. */
-  private inside = false; private swing = new Follower(); private pitch = 0; private look = { yaw: 0, pitch: 0, at: -1e9 }; private back = 1; private shake = 0; private now = 0;
+  private inside = false; private swing = new Follower(); private nod = new Follower(); private pitch = 0; private look = { yaw: 0, pitch: 0, at: -1e9 }; private back = 1; private shake = 0; private now = 0;
   private hud: HTMLElement; private shown = ''; private mount: Mount;
   private world: World;
 
@@ -112,10 +112,11 @@ export class Drive {
     const s = Math.sin(yaw), q = Math.cos(yaw), f: Vec3 = [s * Math.cos(slope), q * Math.cos(slope), Math.sin(slope)], l: Vec3 = [-q, s, 0], v = Math.hypot(c.vx, c.vy), m = this.mount, h = this.h, look = this.look;
     if (this.now - look.at > 1.2 && v > 2) { const k = ease(dt, 3); look.yaw -= look.yaw * k; look.pitch -= look.pitch * k; } this.shake *= Math.exp(-dt * 7); const jolt = Math.sin(this.now * 61) * this.shake;
     const aspect = h.cam.w / h.cam.h, wide = 2 * Math.atan(Math.tan(.47) / aspect), base = clamp(wide, this.inside ? 1.02 : .95, 1.5); m.fov = base + .1 * Math.min(1, v / 45) ** 2; m.vx = c.vx; m.vy = c.vy;
+    if (dt) this.nod.to(c.dip - slope, dt, .22, .07); else this.nod.set(c.dip - slope);   // the driver's head rides over the start and end of a ramp
     if (this.inside) {
       const e = seat(c.kind), up: Vec3 = [-f[2] * s, -f[2] * q, Math.cos(slope)], ex = e.x + e.z * c.dip, ey = e.y - e.z * c.roll, ez = e.z - e.x * c.dip + e.y * c.roll + jolt * .03;
       m.eye = [0, 1, 2].map((i) => [x, y, z][i]! + f[i]! * ex + l[i]! * ey + up[i]! * ez) as Vec3; this.swing.to(yaw, dt, .12, .2); m.yaw = this.swing.at + look.yaw;   // the head turns a moment after the car
-      m.pitch = .02 - slope + c.dip + look.pitch; m.roll = c.roll * .35 + jolt * .01; m.near = .08;
+      m.pitch = .02 + this.nod.at + look.pitch; m.roll = c.roll * .35 + jolt * .01; m.near = .08;
     } else {
       const K = KINDS[c.kind]!, tall = HANDLING[c.kind]!.tall, far = c.kind < LORRY ? 2.4 + K.long * .95 : 5 + K.long * .9;
       this.swing.to(yaw, dt, .38, .7);   // no faster than the car turns, and never past it
@@ -123,7 +124,7 @@ export class Drive {
       const a = this.swing.at + look.yaw, p = clamp((c.kind < LORRY ? .17 : .24) + this.pitch + look.pitch, -.12, 1.2), from: Vec3 = [x + s * c.lead, y + q * c.lead, z + tall * .82 + .2], dir: Vec3 = [-Math.sin(a) * Math.cos(p), -Math.cos(a) * Math.cos(p), Math.sin(p)]; let room = 1;
       const end: Side = [from[0], from[1], from[0] + dir[0] * far, from[1] + dir[1] * far], mx = (end[0] + end[2]) / 2, my = (end[1] + end[3]) / 2, lo = from[2] + Math.min(0, dir[2]) * far, hi = from[2] + .3;
       for (const g of [...this.walls.near(mx, my, far / 2, lo, hi), ...h.surfaces.sides(mx, my, z, far / 2, tall, tall + 1)] as unknown as Side[]) if (crosses(g, end)) { const ux = end[2] - end[0], uy = end[3] - end[1], gx = g[2] - g[0], gy = g[3] - g[1], u = ((g[0] - end[0]) * gy - (g[1] - end[1]) * gx) / (ux * gy - uy * gx); room = Math.min(room, Math.max(.12, u - .5 / far)); }
-      this.back += (room - this.back) * (dt ? ease(dt, room < this.back ? 10 : 2) : 1); const d = far * this.back, e: Vec3 = [from[0] + dir[0] * d, from[1] + dir[1] * d, from[2] + dir[2] * d + (1 - this.back) * 1.9];   // with a wall close behind it looks down over the roof instead
+      this.back += (room - this.back) * (dt ? ease(dt, room < this.back ? 10 : 2) : 1); this.back = Math.min(this.back, room + .4 / far); const d = far * this.back, e: Vec3 = [from[0] + dir[0] * d, from[1] + dir[1] * d, from[2] + dir[2] * d + (1 - this.back) * 1.9];   // with a wall close behind it looks down over the roof instead
       e[2] = Math.max(e[2], h.surfaces.at(e[0], e[1], from[2], .3).z + .5); const roof = h.surfaces.over(e[0], e[1], z, tall) - 2.1; if (roof > z + 1.2) e[2] = Math.min(e[2], roof); e[2] += jolt * .08;
       m.eye = e; m.yaw = a; m.pitch = p + .05 + (1 - this.back) ** 2 * .55; m.roll = 0; m.near = .2;
     }

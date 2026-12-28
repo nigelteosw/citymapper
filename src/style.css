@@ -84,8 +84,8 @@ dialog button { background: var(--accent); color: var(--on-accent); margin-top: 
 #fail { position: fixed; inset: 0; z-index: 3; display: grid; place-content: center; padding: 24px; text-align: center; background: #edf2ee; color: #14231d; } #fail p { max-width: 44ch; margin: 6px auto; }
 
 /* Narrower screens: the clock fits between the small map and the tools, then takes the small map's place. */
-@media (max-width: 1360px) and (min-width: 701px) and (min-height: 501px) { .tools label span { display: none; } .time { left: auto; right: 418px; transform: none; width: min(440px, calc(100vw - 680px)); } }
-@media (max-width: 1020px) { .over { display: none; } .time { left: var(--gap); right: auto; transform: none; width: min(440px, calc(100vw - 444px)); } }
+@media (max-width: 1480px) and (min-width: 701px) and (min-height: 501px) { .tools label span { display: none; } .time { left: auto; right: 480px; transform: none; width: min(440px, calc(100vw - 744px)); } }
+@media (max-width: 1020px) { .over { display: none; } .time { left: var(--gap); right: auto; transform: none; width: min(440px, calc(100vw - 496px)); } }
 /* Phones: the map comes first. Layer choices and the whole legend stay closed until asked for; the legend is otherwise one line. */
 #layers, #strip, #less { display: none; }
 @media (max-width: 700px), (max-height: 500px) {

@@ -37,6 +37,7 @@ writes the buildings, land use, schools, coastline and terrain to `data/release`
     URL=http://localhost:5173/ node test/bench.ts         # frame rates
     node test/traffic.ts                                  # traffic alone: speeds by road, clashes, time per step
     URL=http://localhost:5173/ node test/toggle.ts        # vehicles stop, start and leave nothing behind
+    swift test/safari.swift http://localhost:5173/        # vehicles show in Safari's engine, which iPhones use, at rest and moving
     URL=http://localhost:5173/ node test/cost.ts          # what lamps and vehicles add to a frame
     URL=http://localhost:5173/ node test/landmarks.ts dir # renders to compare with photos
 

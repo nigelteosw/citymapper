@@ -8,42 +8,22 @@ Our Tampines Hub: a seven-storey block of patchwork panels round an open footbal
 Bridges: The Helix, Henderson Waves, Alexandra Arch, Tanjong Rhu, Cavenagh and Anderson, built along their mapped centre lines.
 """
 import math
-import mapbox_earcut as earcut
 import numpy as np
 import shapely
 import shapely.affinity
+import faith
+import icons
+from faith import key
+from shapes import _along, _beam, _cap, _edges, _lathe, _post, _quad, _solid, _wall
 
 FLYER = 'w230082125'
 ARTSCI = 'w261191086'
 STADIUM = 'w530727666'
 TAMPINES = 'w231670457'
-OWNED = {FLYER, ARTSCI, STADIUM, TAMPINES}
+OWNED = {FLYER, ARTSCI, STADIUM, TAMPINES, *icons.MODELS}
 TREES = {}
 #: storeys and year opened, for the card. Structures without floors carry none.
-FACTS = {STADIUM: (0, 1989), TAMPINES: (7, 2017), FLYER: (0, 2008), ARTSCI: (0, 2011)}
-
-
-def _lathe(cx, cy, prof, z0, n=20):
-    a = np.arange(n + 1) * 2 * math.pi / n; out = []
-    for (r0, h0), (r1, h1) in zip(prof[:-1], prof[1:]):
-        for i in range(n):
-            p = lambda r, h, k: (cx + r * math.cos(a[k]), cy + r * math.sin(a[k]), z0 + h)
-            A, B, C, D = p(r0, h0, i), p(r0, h0, i + 1), p(r1, h1, i + 1), p(r1, h1, i)
-            if r0 > 0: out.append((A, B, C))
-            if r1 > 0: out.append((A, C, D))
-    return out
-
-
-def _beam(p, q, w):
-    """Square-section bar from p to q."""
-    p, q = np.array(p, float), np.array(q, float); d = q - p
-    if np.linalg.norm(d) < 1e-6: return []
-    d /= np.linalg.norm(d)
-    u = np.cross(d, [0, 0, 1.] if abs(d[2]) < .9 else [1., 0, 0]); u /= np.linalg.norm(u); v = np.cross(d, u)
-    c = [(u + v) * w / 2, (v - u) * w / 2, (-u - v) * w / 2, (u - v) * w / 2]; out = []
-    for i in range(4):
-        a, b = c[i], c[(i + 1) % 4]; out += [(p + a, p + b, q + b), (p + a, q + b, q + a)]
-    return out
+FACTS = {STADIUM: (0, 1989), TAMPINES: (7, 2017), FLYER: (0, 2008), ARTSCI: (0, 2011), **{k: m[2:] for k, m in icons.MODELS.items()}}
 
 
 def flyer(geom, z):
@@ -97,41 +77,6 @@ def supertree(cx, cy, R, H, z):
             else: rods += _beam(P(r0, h0, a), P(r1, h1, a), .2)
         for r, h in prof[2:]: rods += _beam(P(r, h, a), P(r, h, a + 2 * math.pi / N), .16)
     return [(0x5f7043, np.array(trunk)), (0x7a5566, np.array(bowl)), (0xa06f86, np.array(rods), 6.)]
-
-
-# --- helpers for the models below: everything is a list of triangles
-def _quad(a, b, c, d): return [(a, b, c), (a, c, d)]
-
-
-def _cap(poly, z):
-    """Flat lid. z is a height or a function of x, y."""
-    out = []
-    for p in shapely.get_parts(poly):
-        if p.geom_type != 'Polygon' or p.area < .01: continue
-        rings = [shapely.get_coordinates(r)[:-1] for r in (p.exterior, *p.interiors)]; v = np.concatenate(rings)
-        f = earcut.triangulate_float64(v, np.cumsum([len(r) for r in rings]).astype('u4')).reshape(-1, 3)
-        h = (lambda q: z(*q)) if callable(z) else lambda q: z
-        out += [tuple((*v[i], h(v[i])) for i in t) for t in f]
-    return out
-
-
-def _edges(poly):
-    """Boundary segments with solid ground on the left."""
-    for p in shapely.get_parts(poly):
-        if p.geom_type != 'Polygon': continue
-        p = shapely.geometry.polygon.orient(p)
-        for r in (p.exterior, *p.interiors):
-            c = shapely.get_coordinates(r)
-            for a, b in zip(c[:-1], c[1:]):
-                if np.hypot(*(b - a)) > .05: yield a, b
-
-
-def _wall(poly, z0, z1): return [t for a, b in _edges(poly) for t in _quad((*a, z0), (*b, z0), (*b, z1), (*a, z1))]
-def _solid(poly, z0, z1): return _wall(poly, z0, z1) + _cap(poly, z1)
-def _along(poly, step):
-    """Points every step metres round a boundary."""
-    for p in shapely.get_parts(poly): yield from shapely.get_coordinates(shapely.line_interpolate_point(p.exterior, np.arange(0, p.exterior.length, step)))
-def _post(p, r, z0, z1, n=8): return _lathe(p[0], p[1], [(r, 0), (r, z1 - z0)], z0, n)
 
 
 def stadium(geom, z):
@@ -358,7 +303,7 @@ def bridges(named, T):
         yield name, year, where, float(m[0]), float(m[1]), fn(p, wide, T)
 
 
-def claim(B, T, keep, base, h):
+def claim(B, T, keep, base, h, s):
     """Take over the pieces OSM uses to approximate these, and remember where they stand."""
     import json, os
     from common import WORK
@@ -377,6 +322,12 @@ def claim(B, T, keep, base, h):
     if len(f): h[f[0]] = 45.5; keep[f[0]] = True; base[f[0]] = 0
     f = np.nonzero(ids == TAMPINES)[0]
     if len(f): h[f[0]] = 37; keep[f[0]] = True; base[f[0]] = 0
+    for osm, (_, high, *_) in icons.MODELS.items():
+        for f in np.nonzero(ids == osm)[0]:
+            h[f] = high; keep[f] = True; base[f] = icons.RAISED.get(osm, 0)
+            if osm in icons.PIECES:                       # pieces OSM stacks up to suggest the same shape
+                for i in np.nonzero((B.src == 'part').values & (base >= icons.PIECES[osm]) & shapely.contains(G[f], shapely.centroid(G)))[0]: keep[i] = False
+    faith.find(B, T, keep, base, h, s)
     # grove pieces: tagged with grass walls; group concentric rings
     g = [i for i, t in enumerate(T) if t.get('building:material') == 'grass' and t.get('building:colour') == '#76c82e']
     c = shapely.get_coordinates(shapely.centroid(G[g])); left = set(range(len(g))); trees = {}
@@ -394,13 +345,24 @@ def claim(B, T, keep, base, h):
 def load():
     import json
     from common import WORK
-    TREES.update(json.load(open(f'{WORK}/supertrees.json'))); OWNED.update(TREES)
+    TREES.update(json.load(open(f'{WORK}/supertrees.json'))); OWNED.update(TREES); faith.load(); OWNED.update(faith.SITES)
+
+
+def source(osm, s):
+    """Where the card says the height comes from: 5 is judged from photos."""
+    return 5 if osm == TAMPINES or int(s) == 4 and faith.SITES.get(osm, ' ')[0] == 'photo' else int(s)
+
+
+def name(osm, t):
+    return t.get('name:en') or t.get('name') or ('Supertree' if osm in TREES else faith.SITES[osm][3] if osm in faith.SITES else '')
 
 
 def core(osm, geom):
     """The solid part of a landmark at street level, so that walkers go round it. None for open structures."""
     if osm == TAMPINES: return shapely.buffer(geom, -6.5)
     if osm == STADIUM: return shapely.affinity.scale(shapely.minimum_rotated_rectangle(geom), .84, .84)
+    if osm in icons.CORES: return icons.CORES[osm](geom)
+    if osm in faith.SITES: return faith.core(osm, geom)
 
 
 def build(osm, geom, h, z):
@@ -408,4 +370,6 @@ def build(osm, geom, h, z):
     if osm == ARTSCI: return lotus(geom, z)
     if osm == STADIUM: return stadium(geom, z)
     if osm == TAMPINES: return tampines(geom, z)
+    if osm in icons.MODELS: return icons.MODELS[osm][0](geom, z)
+    if osm in faith.SITES: return faith.build(osm, geom, z).out(icons.Walls)
     x, y, R, H = TREES[osm]; return supertree(x, y, R, H, z)

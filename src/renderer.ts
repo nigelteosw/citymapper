@@ -24,7 +24,7 @@ export interface Stats { gpuMs: number; clusters: number; tris: number; scale: n
 export class Renderer {
   readonly device: GPUDevice;
   readonly canvas: HTMLCanvasElement;
-  sun: Vec3 = [0, 0, 1]; mode = 0; selected = NONE; scale = 1;
+  sun: Vec3 = [0, 0, 1]; mode = 0; selected = NONE; selectedEnd = 0; scale = 1;
   /** Smooth edges with four samples a pixel. Costs up to half the frame, so it is dropped while the map moves. */
   smooth = true;
   stats: Stats = { gpuMs: 0, clusters: 0, tris: 0, scale: 1 };
@@ -233,7 +233,7 @@ export class Renderer {
     const t = Math.tan(FOV / 2), a = t * cam.w / cam.h;
     f.set([...cam.right.map((v) => v * a), 0, ...cam.up.map((v) => v * t), 0, ...cam.fwd, 0], 72);
     f.set([this.m.x0, this.m.y0, this.m.cell, 0, this.canvas.width, h], 84);
-    u[90] = this.mode; u[91] = this.selected; f[92] = night; f[93] = eye[2];
+    u[90] = this.mode; u[91] = this.selected; f[92] = night; f[93] = eye[2]; u[94] = this.selectedEnd;
     this.device.queue.writeBuffer(this.sceneBuf, 0, f);
   }
 

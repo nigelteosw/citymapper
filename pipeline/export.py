@@ -83,7 +83,9 @@ ids, own = B.osm.values, B.src.isin(['osm', 'part', 'ml']).values
 parent = np.where((B.parent.values >= 0) & own[B.parent.values], ids[B.parent.values], '')
 O = B[own & (B.keep.values | (B.src == 'osm').values)].copy(); O['parent_osm_id'] = parent[O.index]
 from landmarks import FLYER, ARTSCI, STADIUM, TAMPINES
+import faith, icons
 T = [json.loads(t) for t in O.t]; auto = O.osm.str.startswith('auto:')
+faith.load(); eye = np.array([faith.SITES.get(faith.key(o, g), ' ')[0] == 'photo' for o, g in zip(O.osm, O.geometry)]) & (O.s.values == 4)
 SOURCE = np.array(['tagged in OpenStreetMap', None, 'storeys in OpenStreetMap', 'measured by satellite, 2023', 'estimated from building type'], object)
 assert not (O.s == 1).any(), 'official HDB heights must not enter the OpenStreetMap file'
 pick = lambda *k: clean(pd.Series([next((t[q] for q in k if t.get(q)), None) for t in T], index=O.index, dtype=object))
@@ -91,7 +93,7 @@ kinds = dict(hdb='residential', landed='landed house', carpark='car park', roof=
 osm = gpd.GeoDataFrame(dict(
     osm_id=clean(O.osm.where(~auto, '')), name=pick('name:en', 'name'), kind=O.kind.replace(kinds),
     house_number=pick('addr:housenumber'), street=pick('addr:street'), postal_code=pick('addr:postcode'),
-    height_m=O.h.round(1), height_source=np.where(O.osm.isin([FLYER, ARTSCI, STADIUM, TAMPINES]), 'set by hand from published figures', SOURCE[O.s.values]), base_m=O.base.round(1),
+    height_m=O.h.round(1), height_source=np.select([O.osm.isin([FLYER, ARTSCI, STADIUM, TAMPINES, *icons.MODELS]), eye], ['set by hand from published figures', 'judged by eye from photos'], SOURCE[O.s.values]), base_m=O.base.round(1),
     storeys=O.nlev, storeys_source=['tagged' if re.fullmatch(r'\s*\d+(\.\d+)?\s*', t.get('building:levels', '')) else 'estimated' for t in T],
     year=pd.array(np.where(O.year > 0, O.year, np.nan), dtype='Int64'),
     shape=np.where(O.src == 'part', 'part', np.where(O.keep, 'outline', 'outline drawn as parts')), parent_osm_id=clean(O.parent_osm_id),

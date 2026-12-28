@@ -6,7 +6,7 @@ struct View {
 struct Scene {
   shadow: array<mat4x4f, 3>, radii: vec4f,
   sun: vec4f, sunCol: vec4f, skyTop: vec4f, skyLow: vec4f, ground: vec4f,
-  inv0: vec4f, inv1: vec4f, inv2: vec4f, grid: vec4f, viewport: vec2f, mode: u32, selected: u32, night: f32, eyeZ: f32,
+  inv0: vec4f, inv1: vec4f, inv2: vec4f, grid: vec4f, viewport: vec2f, mode: u32, selected: u32, night: f32, eyeZ: f32, selectedEnd: u32,
 }
 struct Cluster { first: u32, info: u32, lod: f32, bbase: u32, lo: vec3f, ox: f32, hi: vec3f, oy: f32 }
 struct Building { wall: u32, roof: u32, size: u32, extra: u32 }
@@ -473,7 +473,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   var s = facade(v, b, fw);
   if (scene.mode != 0u && v.id != 0u && ((b.wall >> 24u) & 15u) != 13u) { s.col = themed(b, s.col) * (0.7 + 0.3 * dot(s.col, vec3f(0.4))); s.gloss = 0.0; }
   if (scene.mode == 0u) { s.col = zoned(s.col, v.rel, -2.5 * v.normal.xy, 0.4, true); }
-  if (v.id == scene.selected) { s.col = mix(s.col, hex(0xff7a1au), 0.65); }
+  if (v.id >= scene.selected && v.id < scene.selectedEnd) { s.col = mix(s.col, hex(0xff7a1au), 0.65); }
   let sun = sunlight(v.rel, v.normal) * s.shade;
   var c = s.col * (ambient(v.normal) * (1.0 - s.bump) + scene.sunCol.rgb * sun);
   let dir = normalize(v.rel); let r = reflect(dir, v.normal);
@@ -498,9 +498,9 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
     c = select(tint, rgb(b.roof), (b.roof & 0x40000000u) != 0u);
     let far = 1.0 - smoothstep(150.0, 900.0, length(v.rel));
     if (n.z > 0.98) { if (far > 0.0) { c *= 1.0 - 0.13 * far * noise(v.uv * 0.35) - 0.06 * far * noise(v.uv * 2.1); } }
-    else if (kind != 13u) { let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let t = abs(fract(dot(v.uv, e2) / 0.35) - 0.5) * 2.0; c *= 1.0 - 0.16 * far * far * t; }   // tile courses
+    else if (kind != 13u && abs(n.z) > 0.2) { let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let t = abs(fract(dot(v.uv, e2) / 0.35) - 0.5) * 2.0; c *= 1.0 - 0.16 * far * far * t; }   // tile courses
     c = themed(b, c); if (scene.mode == 0u) { c = zoned(c, v.rel, vec2f(0.0), 0.6, false); }
-    if (v.id == scene.selected) { c = mix(c, hex(0xff7a1au), 0.65); }
+    if (v.id >= scene.selected && v.id < scene.selectedEnd) { c = mix(c, hex(0xff7a1au), 0.65); }
   } else {
     var s = surface(v.mat, v.uv, v.rel); if (v.mat >= 32u && v.mat <= 36u && v.id != 0u) { s = paint(s, v, fw); }
     c = s.col; glow = s.glow;

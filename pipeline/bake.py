@@ -9,6 +9,7 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 import geopandas as gpd
 import mapbox_earcut as earcut
+import icons
 import landmarks
 import lights
 from split import BAKED, pack
@@ -224,15 +225,21 @@ def bake(ij):
     bl.append((0x8f8d88 | KIND.index('infra') << 24, 0x8f8d88 | 4 << 24, 0, 0)); meta.append(0)
     for r in rows:
         b = B.iloc[r]; t = json.loads(b.t)
-        if b.osm in landmarks.OWNED:
+        own = landmarks.key(b.osm, b.geometry)
+        if own in landmarks.OWNED:
             gz = float(TERR(b.geometry.centroid.x, b.geometry.centroid.y))
-            core = landmarks.core(b.osm, b.geometry); floors, year = landmarks.FACTS.get(b.osm, (0, 0))
+            core = landmarks.core(own, b.geometry); floors, year = landmarks.FACTS.get(own, (0, 0))
             for p in shapely.get_parts(core) if core is not None else ():
                 for q in rings(p): n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]]); WZ0 += [gz - 1] * n; WZ1 += [gz + 4.6] * n; WB += [0] * n; WL += [1.] * n
-            for rgb, tr, *lod in landmarks.build(b.osm, b.geometry, b.h, gz):
+            for piece in landmarks.build(own, b.geometry, b.h, gz):
+                name = [landmarks.name(own, t), t.get('addr:street', ''), '', b.osm, *ll(b.geometry)]
+                if isinstance(piece, icons.Walls):          # the renderer draws windows on these
+                    n = len(piece.seg); W.append(piece.seg); WZ0 += list(piece.z0); WZ1 += list(piece.z1); WB += [len(bl)] * n; WL += list(piece.z1 - piece.z0)
+                    bl.append((piece.rgb | KIND.index(b.kind) << 24 | 1 << 30 | int(COOL[r]) << 28, landmarks.source(own, b.s) << 24, int(round(b.h * 10)) | piece.floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16)); meta.append(name); continue
+                rgb, tr, *lod = piece
                 RT.append(tr); RB += [len(bl)] * len(tr); RL += (lod or [30.]) * len(tr)
-                bl.append((rgb | KIND.index('other') << 24 | 3 << 30, rgb | (5 if b.osm == landmarks.TAMPINES else int(b.s)) << 24 | 1 << 30, int(round(b.h * 10)) | floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16))
-                meta.append([t.get('name:en') or t.get('name') or 'Supertree', t.get('addr:street', ''), '', b.osm, *ll(b.geometry)])
+                bl.append((rgb | KIND.index('other') << 24 | 3 << 30, rgb | landmarks.source(own, b.s) << 24 | 1 << 30, int(round(b.h * 10)) | floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16))
+                meta.append(name)
             continue
         geom = shapely.simplify(b.geometry, .12)
         parts = [p for p in shapely.get_parts(geom) if p.geom_type == 'Polygon' and p.area > 2]
@@ -344,3 +351,6 @@ if __name__ == '__main__':
     tot = np.array([r['n'] for r in res]).sum(0); gz = sum(r['gz'] for r in res)
     print(len(res), 'tiles; buildings, walls, roof tris, ground tris, trees, clusters =', tot.tolist(), f"| {sum(r['bytes'] for r in res)/1e6:.0f} MB raw, {gz/1e6:.0f} MB gz")
     if len(sys.argv) == 1: json.dump(dict(tile=TILE, x0=X0, y0=Y0, tiles=res), open(f'{WORK}/tiles.json', 'w'))
+    else:                               # a partial bake refreshes its own rows of the list
+        J = json.load(open(f'{WORK}/tiles.json')); new = {r['id']: r for r in res}
+        J['tiles'] = [new.pop(r['id'], r) for r in J['tiles']] + list(new.values()); json.dump(J, open(f'{WORK}/tiles.json', 'w'))

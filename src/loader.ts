@@ -108,11 +108,13 @@ export class Loader {
   }
 
   /** Everything known about a global building id. */
-  async lookup(id: number): Promise<{ meta: Meta; rec: Uint32Array } | null> {
+  async lookup(id: number): Promise<{ meta: Meta; rec: Uint32Array; from: number; to: number } | null> {
     const t = this.m.tiles.find((t) => id > this.base.get(t)! && id < this.base.get(t)! + t.n[0]), rec = t && this.records.get(t); if (!t || !rec) return null;
     let meta = this.metas.get(t); if (!meta) { this.metas.set(t, meta = fetchGzJson<Meta[]>(metaUrl(t))); meta.catch(() => this.metas.delete(t)); }
     const i = id - this.base.get(t)!;
-    return { meta: (await meta)[i]!, rec: rec.subarray(i * 4, i * 4 + 4) };
+    const all = await meta, m = all[i]!, same = (o?: Meta) => o?.[4] === m[4] && o?.[5] === m[5]; let a = i, b = i + 1;   // a landmark is several records in a row, one for each colour
+    while (same(all[a - 1])) a--; while (same(all[b])) b++;
+    return { meta: all[i]!, rec: rec.subarray(i * 4, i * 4 + 4), from: id - i + a, to: id - i + b };
   }
 }
 export const cityUrl = (f: string, v = '') => new URL(BASE + f + (v && `?v=${v}`), location.href).href;

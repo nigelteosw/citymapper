@@ -10,7 +10,9 @@
 ## Accuracy: best source wins, per building
 Footprint: HDB's own survey polygons for public housing; OpenStreetMap elsewhere, including `building:part` massing for landmarks. Overture's machine-detected outlines fill gaps only where the satellite raster also shows a building.
 
-Shapes were checked against photos (Wikimedia Commons). The Flyer, Supertrees, ArtScience Museum, Singapore Indoor Stadium and Our Tampines Hub are modelled by hand in `pipeline/landmarks.py`, as are The Helix, Henderson Waves, Alexandra Arch and the Tanjong Rhu, Cavenagh and Anderson bridges.
+Shapes were checked against photos (Wikimedia Commons). The Flyer, Supertrees, ArtScience Museum, Singapore Indoor Stadium and Our Tampines Hub are modelled by hand in `pipeline/landmarks.py` (Marina Bay Sands, Esplanade, Jewel, the National Stadium, the two conservatories and Lau Pa Sat in `icons.py`), as are The Helix, Henderson Waves, Alexandra Arch and the Tanjong Rhu, Cavenagh and Anderson bridges.
+
+Places of worship: 161 churches, mosques, temples and synagogues are modelled one by one in `pipeline/places.py`, from the parts in `worship.py` (spires, domes, minarets, swallowtail roofs, gopurams). Photos were looked at for shape and colour only; none are in the data. Sizes come from the mapped outline. Heights are the mapped ones where the photos agree, otherwise judged by eye, and the card then says so. About 350 more had no usable photo: `faith.py` gives them the usual features of their religion on their own outline and height, so they show what a place is, not exactly how it looks. `data/work/worship.json` lists which is which.
 
 Height, first available:
 1. OSM `height`

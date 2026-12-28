@@ -184,7 +184,7 @@ async function start() {
   };
   const closable = () => { card.hidden = false; card.querySelector('button')!.onclick = () => { asked++; card.hidden = true; select(NONE); }; };
   let asked = 0;
-  const select = (id: number) => { r.selected = id; invalidate(); };
+  const select = (from: number, to = from + 1) => { r.selected = from; r.selectedEnd = to; invalidate(); };
   async function choose(id: number, at: [number, number] | null = null) {
     const turn = ++asked, hit = id === NONE ? null : await loader.lookup(id).catch(() => null);
     if (turn !== asked) return;
@@ -192,7 +192,7 @@ async function start() {
       card.hidden = true; select(NONE); const z = at && await zoning(...at); if (!z || turn !== asked) return;
       card.innerHTML = `<button class="x" aria-label="Close">✕</button><h2>Land use</h2>${z}<p class="src">URA Master Plan 2025, updated ${esc(plan.info!.updated)}. Indicative only.</p>`; closable(); return;
     }
-    select(id);
+    select(hit.from, hit.to);
     const [b0, b1, size, extra] = hit.rec as unknown as [number, number, number, number], [name, addr, postal, osm, lat, lng] = hit.meta, kind = KINDS[b0 >>> 24 & 15]!;
     const year = extra & 0xffff, src = b1 >>> 24 & 15, about = src >= 3 ? '<small>about</small> ' : '', bridge = KINDS[b0 >>> 24 & 15] === 'Structure';
     const rows: [string, string][] = [['Height', `${about}${((size & 0xffff) / 10).toFixed(src === 0 ? 1 : 0)} m`]];

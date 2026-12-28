@@ -18,6 +18,12 @@ The baked city lives in `public/city` (about 112 MB, of which a visitor download
 
 To refresh only the Master Plan layer, delete `data/raw/masterplan.geojson`, then run `node pipeline/download.ts` and `(cd pipeline && ../.venv/bin/python masterplan.py)`.
 
+## Using the data elsewhere
+
+    npm run data:export -- v1.0.0
+
+writes the buildings, land use, schools, coastline and terrain to `data/release` as GeoPackage, GeoParquet, CSV and GeoTIFF, with a page describing every column. `sources.json` there lists each original source with its download address, licence and credit. Government data and OpenStreetMap data stay in separate files because their licences differ.
+
 ## Checks
 
     npm test                                              # tile integrity, maths, search

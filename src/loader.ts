@@ -1,5 +1,6 @@
 import { fetchGzJson, openStore, type Manifest, type TileData, type TileInfo } from './format.ts';
 import type { Renderer } from './renderer.ts';
+import type { Raised, Surfaces } from './surfaces.ts';
 import { away, CLOSE, corner, type View, type Want, wants } from './stream.ts';
 
 const BASE = `${import.meta.env.BASE_URL}city/`;
@@ -12,6 +13,8 @@ interface Walls { x: number; y: number; key: number; walls: Uint32Array }
 /** name, address, postal code, OSM id, latitude, longitude. Index 0 is a placeholder for tile infrastructure. */
 export type Meta = [string, string, string, string, number, number];
 interface Job { tile: TileInfo; level: number }
+/** What a worker sends back. */
+interface Done { id: string; tile?: TileData; raised?: Raised | null; error?: string }
 
 /** Streams what the view needs through a small worker pool into the renderer, most useful first. What fails is retried until it arrives. */
 export class Loader {
@@ -28,10 +31,10 @@ export class Loader {
   private busy = new Map<Worker, Map<string, Job>>();
   private base = new Map<TileInfo, number>(); private at = new Map<string, TileInfo>();
   private records = new Map<TileInfo, Uint32Array>(); private metas = new Map<TileInfo, Promise<Meta[]>>();
-  private m: Manifest; private r: Renderer; private view: () => View; private onTile: () => void;
+  private m: Manifest; private r: Renderer; private surfaces: Surfaces; private view: () => View; private onTile: () => void;
 
-  constructor(m: Manifest, r: Renderer, view: () => View, onTile: () => void) {
-    this.m = m; this.r = r; this.view = view; this.onTile = onTile;
+  constructor(m: Manifest, r: Renderer, surfaces: Surfaces, view: () => View, onTile: () => void) {
+    this.m = m; this.r = r; this.surfaces = surfaces; this.view = view; this.onTile = onTile;
     let n = 0; for (const t of m.tiles) { this.base.set(t, n); n += t.n[0]; this.at.set(t.id, t); }
     addEventListener('online', () => { this.resting.clear(); this.fill(); });
     void this.start();
@@ -49,7 +52,7 @@ export class Loader {
   private spawn() {
     const w = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
     this.busy.set(w, new Map());
-    w.onmessage = (e: MessageEvent<{ id: string; tile?: TileData; error?: string }>) => this.done(w, e.data);
+    w.onmessage = (e: MessageEvent<Done>) => this.done(w, e.data);
     w.onerror = (e) => {   // the worker itself died: hand its files back and replace it
       const lost = this.busy.get(w); if (!lost) return;
       this.busy.delete(w); w.terminate(); for (const k of lost.keys()) this.failed(k, e.message); setTimeout(() => this.spawn(), 2000);
@@ -88,12 +91,12 @@ export class Loader {
       out.add(k); free[1].set(k, { tile: q.tile, level: q.level }); flying += size(q); free[0].postMessage({ id: k, url: partUrl(q.tile, q.level), v: q.tile.v[q.level] });
     }
   }
-  private done(w: Worker, e: { id: string; tile?: TileData; error?: string }) {
+  private done(w: Worker, e: Done) {
     const jobs = this.busy.get(w), job = jobs?.get(e.id); if (!jobs || !job) return;
     jobs.delete(e.id);
     if (e.tile) {
       const { tile, level } = job, [x, y] = corner(this.m, tile), base = this.base.get(tile)!;
-      this.r.addTile(e.tile, base); this.have.add(e.id); this.tries.delete(e.id);
+      this.r.addTile(e.tile, base); if (e.raised) this.surfaces.add(x, y, e.raised); this.have.add(e.id); this.tries.delete(e.id);
       this.tiles.push({ x, y, key: base, walls: e.tile.prims[0] }); if (level === 0) this.records.set(tile, e.tile.buildings);
       const at = this.queue.findIndex((q) => q.tile === tile && q.level === level), was = at < 0 ? undefined : this.queue.splice(at, 1)[0];
       if (was?.seen && !this.cached.has(e.id)) this.got += size(job);

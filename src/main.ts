@@ -5,6 +5,7 @@ import { type Entry, Labels } from './labels.ts';
 import { cityUrl, Loader } from './loader.ts';
 import { sunDirection } from './math.ts';
 import { NONE, Renderer } from './renderer.ts';
+import { Surfaces } from './surfaces.ts';
 import { Terrain } from './terrain.ts';
 import { bindSearch, esc } from './search.ts';
 import { MasterPlan } from './masterplan.ts';
@@ -113,9 +114,11 @@ async function start() {
   /** When the loader last looked at the view; and whether every wall round a walker had arrived by the last frame. */
   let looked = 0, clear = false;
   const view = () => { const c = cam.ahead(); return { eye: c.eye, planes: c.planes, x: c.cur.x, y: c.cur.y, dist: c.cur.dist, px: c.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(FOV / 2)) }; };
-  const loader = new Loader(m, r, view, () => { idle = 0; invalidate(); showStats(); });
+  const surfaces = new Surfaces((x, y) => terrain.at(x, y)), loader = new Loader(m, r, surfaces, view, () => { idle = 0; invalidate(); showStats(); });
   const needle = document.querySelector<SVGElement>('#north svg')!, tilt = $('tilt'), where = $('where'), bar = $('bar'), walkBtn = $('walk'), hint = $('hint');
-  const walker = new Walker(cam, () => loader.tiles, (x, y) => terrain.at(x, y));
+  const walker = new Walker(cam, () => loader.tiles, (x, y) => terrain.at(x, y), surfaces); cam.floor = (x, y) => walker.floor(x, y);
+  /** The spot on a road, a bridge or the ground that a pixel shows. */
+  const spot = (x: number, y: number) => { const p = surfaces.hit(cam.eye, cam.ray(x, y), cam.walk ? 400 : cam.cur.dist * 12); return p && { x: p[0], y: p[1], z: p[2], deck: p[2] > terrain.at(p[0], p[1]) + .7 }; };
   let hintTimer = 0;
   const say = (text: string, ms = 5000) => { clearTimeout(hintTimer); hint.textContent = text; hint.hidden = !text; if (ms) hintTimer = window.setTimeout(() => { hint.hidden = true; }, ms); };
   const touch = matchMedia('(pointer: coarse)').matches;
@@ -132,10 +135,10 @@ async function start() {
   let placing = false, sheet: '' | 'layers' | 'key' = '';
   const arm = (on: boolean) => { placing = on; canvas.classList.toggle('place', on); walkBtn.setAttribute('aria-pressed', String(on || cam.walk)); };
   function street(on: boolean) {
-    cam.walk = on; walker.stop(); arm(false); document.body.classList.toggle('street', on); walkBtn.querySelector('span')!.textContent = on ? 'Exit' : 'Walk'; if (!on) say('', 0);
+    cam.walk = on; walker.stop(); arm(false); document.body.classList.toggle('street', on); walkBtn.querySelector('span')!.textContent = on ? 'Exit' : 'Walk'; if (!on) { say('', 0); cam.rise = 0; }
   }
-  function land(x: number, y: number) {
-    save(); const [a, b] = loader.ready(x, y) ? walker.open(x, y) : [x, y]; clear = false; arm(false);   // if walls are still to come, step clear of them once they have
+  function land({ x, y, z, deck }: NonNullable<ReturnType<typeof spot>>) {
+    save(); walker.land(x, y, deck ? z : NaN); const [a, b] = loader.ready(x, y) && !deck ? walker.open(x, y) : [x, y]; cam.rise = deck ? z - terrain.at(x, y) : 0; clear = false; arm(false);   // if walls are still to come, step clear of them once they have
     say('', 0);
     cam.travel({ x: a, y: b, dist: 40, pitch: .12 }, () => {
       street(true); Object.assign(cam.goal, { x: a, y: b, dist: 120, pitch: .02 }); Object.assign(cam.cur, cam.goal);
@@ -213,9 +216,9 @@ async function start() {
     closable(); const z = await zoning(...toSvy21(lat, lng)); if (z && turn === asked) $('zoning').innerHTML = z;
   }
   bindControls(canvas, cam, walker, invalidate, async (x, y) => {
+    if (placing) { const p = spot(x, y); if (p) land(p); else say('That is the sky. Pick a spot on the ground.', 0); return; }
+    if (cam.walk) { const p = spot(x, y); if (p) { walker.goTo(p.x, p.y); invalidate(); } return; }
     const at = cam.hit(x, y);
-    if (placing) { if (at) land(at[0], at[1]); else say('That is the sky. Pick a spot on the ground.', 0); return; }
-    if (cam.walk) { if (at) { walker.goTo(at[0], at[1]); invalidate(); } return; }
     const l = labels.hit(x, y); if (l) return visitEntry(l);
     await choose(await r.pick(cam, x, y), at);
   });
@@ -333,7 +336,7 @@ async function start() {
   void Promise.all(["600 13px 'Hanken Grotesk'", "650 13px 'Hanken Grotesk'", "700 13px 'Hanken Grotesk'", "700 18px 'Alegreya Sans'"].map((f) => document.fonts.load(f))).then(() => { labels.remeasure(); invalidate(); });
   const tour = new Map(TOUR.map(([n, d, p]): [Entry, Pose] => [[n, d, p.x, p.y, 'tour', 0, 0], p]));
   bindSearch($<HTMLInputElement>('q'), $('results'), entries, [...tour.keys()], (e) => { const p = tour.get(e); if (p) visit(p); else visitEntry(e); });
-  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, plan, get cars() { return cars; } } });
+  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, surfaces, spot, land, ground: (x: number, y: number) => terrain.at(x, y), plan, get cars() { return cars; } } });
 }
 
 start().catch((e: Error) => {

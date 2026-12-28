@@ -27,6 +27,10 @@ export class Camera {
   /** A finger is on the map. */
   held = false;
   private rate = EASE;
+  /** Height of the point looked at over the bare ground: 0 but for bridges and the like. Eases toward `rise`. */
+  lift = 0; rise = 0;
+  /** At street level, the height of the floor at a point near where you stand. */
+  floor: ((x: number, y: number) => number) | null = null;
   private z = 0; private trip: { at: (t: number) => Pose; seconds: number; t: number; done?: () => void } | null = null;
   private ground: (x: number, y: number) => number;
 
@@ -44,14 +48,15 @@ export class Camera {
     g.dist = clamp(g.dist, MIN, MAX); g.pitch = clamp(g.pitch, this.walk ? -1.3 : .06, this.walk ? 1.2 : Math.PI / 2 - .001);
     g.x = clamp(g.x, 1000, 59000); g.y = clamp(g.y, 15000, 55000);
     const far = Math.hypot(g.x - c.x, g.y - c.y) / c.dist + Math.abs(Math.log(g.dist / c.dist)) + Math.abs(g.yaw - c.yaw) + Math.abs(g.pitch - c.pitch);
-    const moving = far > 2e-4 || !!trip;
+    const g0 = this.ground(c.x, c.y); if (this.walk && this.floor) this.rise = this.floor(c.x, c.y) - g0;
+    const climb = this.rise - this.lift, moving = far > 2e-4 || !!trip || Math.abs(climb) > .01;
     if (moving) {
       c.x += (g.x - c.x) * k; c.y += (g.y - c.y) * k; c.yaw += (g.yaw - c.yaw) * k; c.pitch += (g.pitch - c.pitch) * k;
-      c.dist *= Math.exp(Math.log(g.dist / c.dist) * k);
-    } else Object.assign(c, g);
+      c.dist *= Math.exp(Math.log(g.dist / c.dist) * k); this.lift += climb * k;
+    } else { Object.assign(c, g); this.lift = this.rise; }
     const cp = Math.cos(c.pitch), sp = Math.sin(c.pitch), s = Math.sin(c.yaw), co = Math.cos(c.yaw);
     this.fwd = [s * cp, co * cp, -sp]; this.right = [co, -s, 0]; this.up = cross(this.right, this.fwd);
-    this.z = this.ground(c.x, c.y);
+    this.z = this.ground(c.x, c.y) + this.lift;
     const e: Vec3 = [c.x - this.fwd[0] * c.dist, c.y - this.fwd[1] * c.dist, this.z - this.fwd[2] * c.dist];
     if (this.walk) { e[0] = c.x; e[1] = c.y; e[2] = this.z + 1.7; } else e[2] = Math.max(e[2], this.ground(e[0], e[1]) + 3);
     this.eye = e;
@@ -121,7 +126,7 @@ export class Camera {
   ahead(): Camera {
     if (this.mount) { const m = this.mount, c = new Camera(this.goal, this.ground); c.walk = true; c.w = this.w; c.h = this.h; c.mount = { ...m, eye: [m.eye[0] + m.vx * 3, m.eye[1] + m.vy * 3, m.eye[2]] }; c.update(0); return c; }   // three seconds on
     const p = this.trip ? this.trip.at(1) : this.goal, c = new Camera(p, this.ground);
-    c.walk = this.walk; c.w = this.w; c.h = this.h; Object.assign(c.goal, p); Object.assign(c.cur, p); c.update(0); return c;
+    c.walk = this.walk; c.lift = c.rise = this.rise; c.w = this.w; c.h = this.h; Object.assign(c.goal, p); Object.assign(c.cur, p); c.update(0); return c;
   }
   /** Any direct input takes over from a trip. */
   interrupt() { if (this.trip || this.rate === COAST) { this.trip = null; this.rate = EASE; Object.assign(this.goal, this.cur); } }

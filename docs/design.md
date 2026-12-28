@@ -75,6 +75,10 @@ On a 390 by 844 screen over a 20 Mbit/s line, the opening view is complete after
 
 **Pacing.** At most two frames are queued on the GPU and one shadow map is redrawn per frame. Edges are smoothed (4x MSAA) only at rest: moving frames use a second set of pipelines at one sample a pixel, which takes about 40% off the frame, and the first still frame a moment later is smooth again. Resolution drops while moving only if frames actually arrive late. `test/smooth.ts` measures this, and `test/stability.ts` serves the build with faults.
 
+## Standing on things
+
+`src/surfaces.ts` answers "what is under me at this height?" for walkers and vehicles. It reads the same triangles that are drawn, so on a flyover it finds the flyover and beneath it the road beneath. The worker that unpacks a tile also picks out its road, track, footbridge and stair tops and its upright concrete, and sorts them into 16 m squares; a lookup then takes well under a microsecond, so any number of wheels can ask every step. Where no tile has arrived it gives the ground. `Walker` uses it to climb ramps and stairs up to 0.6 m a step, to stop at parapets, abutments and piers, and to turn along the edge of a bridge instead of stepping off. `test/bridges.ts` walks over bridges with real input.
+
 ## Vehicles and street lamps
 
 **Off costs nothing.** The code, the lane data (0.9 MB) and the worker are fetched when Vehicles is switched on, and all of it is dropped when switched off. When no vehicle is in sight the app goes back to sleep.

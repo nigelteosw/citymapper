@@ -10,6 +10,7 @@ import { bindSearch, esc } from './search.ts';
 import { MasterPlan } from './masterplan.ts';
 import { Minimap } from './minimap.ts';
 import { toSvy21 } from './svy21.ts';
+import type { Vehicles } from './vehicles.ts';
 import { Walker } from './walk.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -52,7 +53,9 @@ async function start() {
   let hour = saved?.[5] ?? 10, dirty = true, running = false, last = 0, motion = 1, late = 0, calm = 0, calmed = 0, patience = 90, idle = 0, frames = 0, fpsAt = 0, fps = 0;
   const day = Math.floor((Date.now() - Date.UTC(new Date().getUTCFullYear(), 0, 1)) / 864e5) + 1;
 
-  const invalidate = () => { dirty = true; if (!running) { running = true; last = performance.now(); fpsAt = last; frames = 0; requestAnimationFrame(frame); } };
+  /** Keep frames coming; and have the city itself drawn again. */
+  const wake = () => { if (!running) { running = true; last = performance.now(); fpsAt = last; frames = 0; requestAnimationFrame(frame); } };
+  const invalidate = () => { dirty = true; wake(); };
   const time = (h: number) => `${String(Math.floor(h) % 24).padStart(2, '0')}:${String(Math.floor(h % 1 * 60 + .01)).padStart(2, '0')}`;
   const setSun = () => { r.sun = sunDirection(day, hour); $('clock').textContent = time(hour); document.documentElement.classList.toggle('night', r.sun[2] < -.02); invalidate(); };
   const [sunrise, sunset] = [[5, 1], [21, -1]].map(([h, step]) => { let t = h!; while (sunDirection(day, t)[2] < -.0145) t += step! / 120; return t; }) as [number, number];
@@ -78,20 +81,26 @@ async function start() {
   function step(now: number) {
     if (r.inflight > 1) { requestAnimationFrame(frame); return; }   // the GPU is behind: queueing more would only add lag
     const gap = now - last, dt = Math.max(0, Math.min(.1, gap / 1000)); last = now;
-    const walking = walker.tick(dt), moving = cam.update(dt) || walking;
-    if (moving || dirty) {
+    const walking = walker.tick(dt), moving = cam.update(dt) || walking, must = moving || dirty;
+    const live = !!cars && cars.advance(now, eye());   // traffic is in sight, so frames go on while the view rests
+    if (must || live && !r.smooth) {
       dirty = false; frames++; let again = false;
       if (cam.walk) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
-      if (now - looked > 200) { looked = now; loader.look(); }
+      if (now - looked > 200) { looked = now; loader.look(); void lamps(); }
       if (moving) { idle = 0; steady(gap); r.scale = motion; r.smooth = false; }
       r.render(cam); dirty = r.pending || again; labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
-      if (now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
-    } else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
+      if (moving && now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
+    } else if (live && now - shown > pace) { shown = now; r.animate(cam); }
+    if (must) idle = Math.min(idle, 10); else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
     else if (++idle === 8 && !r.smooth) { r.scale = 1; r.smooth = true; dirty = true; }
-    if (moving || dirty || idle < 10) requestAnimationFrame(frame);
-    else { running = false; fps = 0; loader.look(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
+    const on = moving || dirty || idle < 10; if (on || live) requestAnimationFrame(frame); else running = false;
+    if (!on && idle < 99) { idle = 99;   // just come to rest
+      fps = 0; loader.look(); void lamps(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
   }
+  /** Moving traffic, while it is switched on. At rest it is drawn at most 60 times a second, or 30 on a phone, to spare the battery. */
+  let cars: Vehicles | undefined, shown = 0; const pace = matchMedia('(pointer: coarse)').matches ? 30 : 12;
+  const eye = () => { const [x, y, z] = cam.eye, l = Math.hypot(cam.fwd[0], cam.fwd[1]) || 1; return { x, y, z: z - terrain.at(x, y), dx: cam.fwd[0] / l, dy: cam.fwd[1] / l, wide: Math.atan(Math.tan(FOV / 2) * cam.w / cam.h), px: cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(FOV / 2)) }; };
   let barHtml = '';
   /** Name what is in view, and draw a scale bar for the middle of the screen. */
   function place() {
@@ -278,6 +287,24 @@ async function start() {
     } catch (e) { console.error(e); say('The Master Plan could not be loaded. Check your connection and try again.'); }
     planBtn.disabled = false; planBtn.setAttribute('aria-pressed', String(planOn)); showLegend(); invalidate();
   };
+  // --- streets. Lamps come once the first view is complete. Traffic, and the code for it, is fetched when switched on and all of it dropped when switched off.
+  const carsBtn = $<HTMLButtonElement>('cars'), streets = m.streets; carsBtn.hidden = !streets;
+  let lampsAsked = false;
+  const lamps = async () => {
+    if (lampsAsked || !streets || !loader.settled || cam.cur.dist > 9000) return; lampsAsked = true;
+    try { const [{ Lamps }, raw] = await Promise.all([import('./lamps.ts'), fetchGz(cityUrl('lamps.bin', streets.lamps), (b) => b)]); r.scenery.push(new Lamps(r, raw, invalidate)); } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
+  };
+  const park = () => { cars?.destroy(); cars = undefined; r.setMoving(); carsBtn.setAttribute('aria-pressed', 'false'); invalidate(); };
+  carsBtn.onclick = async () => {
+    open(''); if (cars) return park(); carsBtn.disabled = true;
+    const fail = (e: unknown) => { console.error(e); park(); say('The traffic could not be loaded. Check your connection and try again.'); };
+    try {
+      const { Vehicles } = await import('./vehicles.ts'), weak = touch || (navigator.hardwareConcurrency || 4) <= 4;
+      cars = new Vehicles(r, cityUrl('traffic.bin', streets!.traffic), weak ? 2200 : 5000, wake, fail); r.setMoving(cars); carsBtn.setAttribute('aria-pressed', 'true'); invalidate();
+      if (cam.goal.dist > 6000) say('Zoom in to see vehicles on the roads');
+    } catch (e) { fail(e); }
+    carsBtn.disabled = false;
+  };
   // compass: drag turns and tilts, a plain click faces north
   const north = $('north'); let turned = 0;
   north.onpointerdown = (e) => { turned = 0; north.setPointerCapture(e.pointerId); };
@@ -289,7 +316,7 @@ async function start() {
     <h3>Building heights</h3><table>${m.heightSources.map((n, i) => `<tr><td>${HEIGHT_SOURCES[i]}</td><td>${(n / tot * 100).toFixed(0)}%</td></tr>`).join('')}</table>
     <h3>Data, by date last updated</h3><table>${m.sources.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
     <p><small>The Master Plan layer is <a href="https://data.gov.sg/datasets/d_7a03324bed531cdff76a16239b0e84e1/view" target="_blank" rel="noreferrer">URA's Master Plan 2025 land use, with amendments</a>. It is indicative, drawn here on a 5 m grid. For decisions, check <a href="https://eservice.ura.gov.sg/maps/index.html?service=mp" target="_blank" rel="noreferrer">URA's own map</a>.</small></p>
-    <h3>What is illustrative</h3><p>Windows, most trees, lane markings and bridge heights are generated from the data, not surveyed. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
+    <h3>What is illustrative</h3><p>Vehicles are simulated, not live: they keep to mapped lanes, speed limits and traffic lights. Street lamps stand where LTA records them; their height and style are typical.</p><p>Windows, most trees, lane markings and bridge heights are generated from the data, not surveyed. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
     <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typefaces: Hanken Grotesk and, on the town signs, Alegreya Sans (SIL Open Font License).</small></p>`;
   $('about').onclick = () => info.showModal();
 
@@ -306,7 +333,7 @@ async function start() {
   void Promise.all(["600 13px 'Hanken Grotesk'", "650 13px 'Hanken Grotesk'", "700 13px 'Hanken Grotesk'", "700 18px 'Alegreya Sans'"].map((f) => document.fonts.load(f))).then(() => { labels.remeasure(); invalidate(); });
   const tour = new Map(TOUR.map(([n, d, p]): [Entry, Pose] => [[n, d, p.x, p.y, 'tour', 0, 0], p]));
   bindSearch($<HTMLInputElement>('q'), $('results'), entries, [...tour.keys()], (e) => { const p = tour.get(e); if (p) visit(p); else visitEntry(e); });
-  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, plan } });
+  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, plan, get cars() { return cars; } } });
 }
 
 start().catch((e: Error) => {

@@ -17,13 +17,13 @@ const settle = async () => { await wait(1500); await p.waitForFunction('window._
 
 let a: any = null;
 if (!part || part === 'queue') {
-console.log(await go(-1, 1.5, 12)); await settle(); let queue: any = null;
+console.log(await go(-1, 1.5, 40)); await settle(); let queue: any = null;
 for (let i = 0; i < 12; i++) { await wait(2500); const a = await about(); queue = a.o.filter((v: any) => Math.abs(v.l) < 1.6 && v.u < 0).sort((x: any, y: any) => y.u - x.u); if (queue.length > 1 && queue[0].v < .2 && queue[0].u > -25) break; }
 a = await about(); await p.evaluate(() => { const l = (window as any).__city.drive.mount; l.look(Math.PI * .8, .05); }); await wait(200); await shot('t-1-queue'); await p.evaluate(() => { const l = (window as any).__city.drive; l.look.yaw = .5; l.look.pitch = -.2; l.look.at = l.now; l.h.wake(); }); await wait(200); await shot('t-1-low');
 check('traffic stops behind you', queue?.length > 0 && queue[0].v < .3 && queue[0].u > -25, queue?.slice(0, 3)); check('nothing drives through you', !a.o.some((v: any) => Math.abs(v.l) < 1.5 && Math.abs(v.u - .1) < v.long + 1.7), a.o.filter((v: any) => Math.abs(v.u) < 9)); check('vehicles beside you are drawn in full', a.fine > 0, a.fine);
 }
 if (!part || part === 'ram') {
-await go(-1, 1.5, 12); await settle(); for (let i = 0; i < 12; i++) { await wait(2000); a = await about(); if (a.o.some((v: any) => Math.abs(v.l) < 1 && v.u < 0 && v.u > -9 && v.v < .2)) break; }
+await go(-1, 1.5, 40); await settle(); for (let i = 0; i < 12; i++) { await wait(2000); a = await about(); if (a.o.some((v: any) => Math.abs(v.l) < 1 && v.u < 0 && v.u > -9 && v.v < .2)) break; }
 await p.evaluate(() => { const w = window as any; w.gaps = []; let t = performance.now(); const f = () => { const n = performance.now(); w.gaps.push(n - t); t = n; if (w.gaps.length < 3000) requestAnimationFrame(f); }; requestAnimationFrame(f); });
 let least = 9, seen: any = null; await p.keyboard.down('s'); for (let i = 0; i < 16; i++) { await wait(120); a = await about(); for (const v of a.o) if (Math.abs(v.l) < 1.2 && v.u < 0) { const g = -v.u - v.long - 2.25; if (g < least) { least = g; seen = { ...v, mine: a.v }; } } } await shot('t-2-ram'); await p.keyboard.up('s');
 check('reversing into the car behind stops you against it', least < .6 && least > -.5, { least, seen }); const x = a; await p.keyboard.down('w'); await wait(6000); await shot('t-3-among'); await p.keyboard.up('w'); a = await about(); check('and you can drive off again', Math.hypot(a.x - x.x, a.y - x.y) > 40, a.v);

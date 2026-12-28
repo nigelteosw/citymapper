@@ -75,7 +75,7 @@ v = B[B.keep];
 m |= dict(cell=CELL, gw=GW, gh=GH, totals=np.array([t['n'] for t in m['tiles']]).sum(0).tolist(),
           heightSources=[int((v.s == i).sum()) for i in range(5)],
           sources=[['LTA bus stops', '4 Oct 2026'], ['HDB building outlines', d('hdb_buildings.geojson')], ['HDB storeys and years', d('hdb_property.csv')], ['HDB construction sites', d('hdb_construction.geojson')], ['SLA coastline, water, contours', d('sla_polygons.geojson')],
-                   ['LTA station exits', d('mrt_exits.geojson')], ['MOE school list', d('schools.csv')], ['OpenStreetMap', d('osm.pbf')], ['Overture Maps gap filling', pd.to_datetime(open(f'{RAW}/overture.txt').read()[:10]).strftime('%-d %b %Y')], ['Google Open Buildings heights', '30 Jun 2023']])
+                   ['LTA kerbs', d('lta_kerb.geojson')], ['LTA lane markings, flyovers and tunnels', d('lta_marking.geojson')], ['LTA station exits', d('mrt_exits.geojson')], ['MOE school list', d('schools.csv')], ['OpenStreetMap', d('osm.pbf')], ['Overture Maps gap filling', pd.to_datetime(open(f'{RAW}/overture.txt').read()[:10]).strftime('%-d %b %Y')], ['Google Open Buildings heights', '30 Jun 2023']])
 m['v'] = f"{zlib.crc32(b''.join(open(f'{OUT}/{f}.bin', 'rb').read() for f in ('search', 'terrain'))):08x}"
 json.dump(m, open(f'{OUT}/manifest.next', 'w'), separators=(',', ':')); os.replace(f'{OUT}/manifest.next', f'{OUT}/manifest.json')
 print(len(S), 'search entries', S[:3], m['totals'], m['sources'])

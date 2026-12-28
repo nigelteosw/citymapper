@@ -38,7 +38,7 @@ class Bores:
         s.lanes_beside(); near = s.under | {j for n in {n for i in s.under for n in (nodes[i][0], nodes[i][-1])} for j in s.start[n] + s.stop[n]}
         main = {i for i in near if i not in s.slips}; s.smooth(main, {}); s.part(); s.smooth(near - main, s.want)
         for turn in range(8): s.smooth(near, {}, s.apart()); print('apart', (lambda q: (np.percentile(q[q > .1], [50, 90, 100]).round(1), int((q > .5).sum() * STEP)))(np.concatenate([np.hypot(*m.T) for m in s.left_over.values()])))
-        s.ends()
+        s.part(); s.smooth(near - main, s.want); s.ends()                       # the main roads have moved, so their slip roads are laid beside them anew
 
     def ends(s):
         s.start, s.stop = defaultdict(list), defaultdict(list)
@@ -71,7 +71,7 @@ class Bores:
                 i, m = slip[0], main[0]; k = lanes(s.tags[t]) - lanes(s.tags[m])
                 if k <= 0:
                     k = 1; ln = size(t)
-                    if ln > EXTRA + 60: t = s.split(t, ln - EXTRA) if leaving else (s.split(t, EXTRA), t)[1]
+                    if ln > EXTRA + 60: t = s.cut(t, ln - EXTRA) if leaving else (s.cut(t, EXTRA), t)[1]
                     s.tags[t]['lanes'] = str(lanes(s.tags[m]) + 1)
                 if lanes(s.tags[i]) > k and size(i) > 160:                     # its further lanes open once it is on its own
                     if leaving: s.split(i, 90.)
@@ -139,7 +139,7 @@ class Bores:
             q, own = s.chain(m, 420, leaving); q = at(q, d := along(q), np.arange(0, d[-1], 2.)); d = along(q); nr = normals(q) * (1 if leaving else -1); line = shapely.LineString(q); p = s.xy[i] if leaving else s.xy[i][::-1]
             e = along(p); u = np.arange(0, e[-1] + STEP / 2, STEP); u[-1] = e[-1]; x = at(p, e, u); v = shapely.line_locate_point(line, shapely.points(x)); f = (np.c_[at(q, d, v)]); w = np.c_[np.interp(v, d, nr[:, 0]), np.interp(v, d, nr[:, 1])]; off = ((x - f) * w).sum(1)
             side = 1 if np.median(off[(u > 5) & (u < 90)]) >= 0 else -1; n = lanes(s.tags[m]); first = side * (n + k) * LANE / 2; clear = n * LANE / 2 + (SLOW if side > 0 else FAST) + k * LANE / 2 + (FAST if side > 0 else SLOW) + 1.
-            on = np.maximum.accumulate(np.arange(len(u)) * 0 + (np.abs(off) > np.abs(first) + 3) * 1) == 0; o = np.where(on, side * np.maximum(np.abs(off), abs(first)), off); v = np.where(on, np.maximum(v, u * .99), v); f = at(q, d, v); w = np.c_[np.interp(v, d, nr[:, 0]), np.interp(v, d, nr[:, 1])]
+            on = np.maximum.accumulate(np.arange(len(u)) * 0 + (np.abs(off) > np.abs(first) + 3) * 1) == 0; o = np.where(on, side * np.maximum(np.abs(off) - max(abs(off[0]) - abs(first), 0) * ease(1 - u / 60), abs(first)), off); v = np.where(on, np.maximum(v, u * .99), v); f = at(q, d, v); w = np.c_[np.interp(v, d, nr[:, 0]), np.interp(v, d, nr[:, 1])]
             g = np.where(on[:, None], f + w * o[:, None], x); b = np.flatnonzero(np.abs(o) > clear); ln = float(u[b[0]]) if len(b) else float(e[-1])
             s.want[i] = g if leaving else g[::-1]; s.beside[i] = (leaving, ln, own); z = 1 if leaving else 0
             s.shift[t][z] = side * k * LANE / 2                                 # the main road's own lanes run straight on

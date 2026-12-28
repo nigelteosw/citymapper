@@ -215,7 +215,7 @@ class Network:
         s.ways = {i: (s.d[i], s.P[s.idx[i]], Z[s.idx[i]], Z[s.idx[i]] - G[s.idx[i]]) for i in s.use}; s.deep = {i: s.drop[s.idx[i]] for i in s.use}
         for i in s.bores.beside:                                            # exactly level with it, not only at the nearest sample
             if i not in s.ways: continue
-            d, _, z, _ = s.ways[i]; z[:] = z
+            d, xy, z, _ = s.ways[i]; xy[:] = np.c_[np.interp(d, s.long[i], s.xy[i][:, 0]), np.interp(d, s.long[i], s.xy[i][:, 1])]      # but where it lies itself
             for q, (j, u) in s.level(i, d).items(): z[q] = np.interp(u, s.ways[j][0], s.ways[j][2])
 
     def sink(s, grade=.08):
@@ -283,6 +283,7 @@ class Network:
             # a tunnel under a road that is itself on its way down has to lie deeper
             more = 0
             for t, o in cross:
+                if (t, o) in s.equal and Z[t] >= Z[o]: continue
                 if D[o] > .5 and Z[t] > Z[o] - 6.6: v = min(float(s.G[t] - Z[o] + 6.7), most[t]); more += v > aim[t] + .3; aim[t] = max(aim[t], v)
             print('sunk, turn', turn, 'tunnel samples to deepen', more)
             if not more: break
@@ -294,13 +295,19 @@ class Network:
 
     def over_tunnels(s, apart=70.):
         """Pairs (sample of a tunnel, sample of an open road or a higher tunnel over it) for roads that are not joined to that tunnel nearby."""
-        tun = np.array(sorted(s.under)); tree = shapely.STRtree(s.geo[tun]); A, B = [], []
+        tun = np.array(sorted(s.under)); tree = shapely.STRtree(s.geo[tun]); A, B = [], []; s.equal = set()
         for i in s.use:
             if s.cls[i] == 'rail' or i in s.up: continue
             k = s.idx[i]; g = shapely.points(s.P[k]); a, b = tree.query(g, predicate='dwithin', distance=s.half[i] + 4)
             for t in np.unique(b):
-                if i in s.under and s.lay[i] <= s.lay[int(tun[t])]: continue
-                j = s.idx[tun[t]]; x = k[a[b == t]]; y = j[np.hypot(*(s.P[x][:, None] - s.P[j][None]).transpose(2, 0, 1)).argmin(1)]; ok = ~s.linked(x, y, np.ones(len(x), bool), apart); A += y[ok].tolist(); B += x[ok].tolist()
+                w = int(tun[t])
+                if i == w or i in s.under and s.lay[i] < s.lay[w]: continue
+                j = s.idx[w]; x = k[a[b == t]]
+                if i in s.under and s.lay[i] == s.lay[w]:                       # mapped as equally deep: only where they really cross, and the lower one gives way
+                    c = shapely.intersection(s.geo[i], s.geo[w]); x = x[shapely.distance(shapely.points(s.P[x]), c) < 25] if not c.is_empty else x[:0]
+                    if not len(x): continue
+                    s.equal |= {(int(p), int(q)) for p in j for q in x}
+                y = j[np.hypot(*(s.P[x][:, None] - s.P[j][None]).transpose(2, 0, 1)).argmin(1)]; ok = ~s.linked(x, y, np.ones(len(x), bool), apart); A += y[ok].tolist(); B += x[ok].tolist()
         return A, B
 
     def linked(s, a, b, some, reach=150.):

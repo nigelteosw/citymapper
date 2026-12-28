@@ -76,7 +76,52 @@ class Bores:
                 if lanes(s.tags[i]) > k and size(i) > 160:                     # its further lanes open once it is on its own
                     if leaving: s.split(i, 90.)
                     else: i = s.split(i, size(i) - 90.)
+                s.slips[i] = (leaving, t, m, k)
+        for i in s.under & s.fast: s.tags[i]['lanes'] = str(lanes(s.tags[i]))
+        s.agree(); s.lengthen(); s.agree(); s.one_by_one()
+
+    def agree(s):
+        for turn in range(4):                                                   # a stretch between two of them may have gained a lane since
+            for i, (leaving, t, m, k) in s.slips.items():
+                k = lanes(s.tags[t]) - lanes(s.tags[m])
+                if k < 1: k = 1; s.tags[t]['lanes'] = str(lanes(s.tags[m]) + 1)
                 s.tags[i]['lanes'] = str(k); s.slips[i] = (leaving, t, m, k)
+
+    def next(s, i, on):
+        """The tunnel that way i carries on as, or came from, if nothing joins or leaves there."""
+        n = s.nodes[i][-1 if on else 0]; a, b = s.start[n], s.stop[n]
+        if len(a) != 1 or len(b) != 1: return None
+        j = a[0] if on else b[0]; return j if j != i and j in s.under and j in s.fast and not s.tags[j]['highway'].endswith('_link') else None
+
+    def cut(s, i, u):
+        """As split(), and slip roads at the far end of way i go with the far part."""
+        j = s.split(i, u)
+        for q, (leaving, t, m, k) in s.slips.items():
+            if leaving and t == i: s.slips[q] = (leaving, j, m, k)
+            if not leaving and m == i: s.slips[q] = (leaving, t, j, k)
+        return j
+
+    def lengthen(s):
+        """The lane of an exit starts, and that of an entry lasts, for EXTRA metres, also where OSM breaks the road up or shows the lane for a few metres only."""
+        for q in list(s.slips):
+            leaving, t, m, _ = s.slips[q]; want = lanes(s.tags[t]); have = along(s.xy[t])[-1]; i = t
+            while have < EXTRA - 20 and (j := s.next(i, not leaving)) is not None:
+                ln = along(s.xy[j])[-1]; more = EXTRA - have
+                if lanes(s.tags[j]) < want:
+                    if ln > more + 60: far = s.cut(j, ln - more if leaving else more); j = far if leaving else j
+                    s.tags[j]['lanes'] = str(want)
+                have += along(s.xy[j])[-1]; i = j
+
+    def one_by_one(s, each=80.):
+        """Where several lanes come or go at once, they do so one after the other, on the side with fewer lanes."""
+        for i in sorted(s.under & s.fast):
+            for on in (True, False):
+                if s.tags[i]['highway'].endswith('_link'): break
+                a = i
+                while (j := s.next(a, on)) is not None and lanes(s.tags[j]) - lanes(s.tags[a]) > 1 and (ln := along(s.xy[a])[-1]) > each + 40:
+                    n = lanes(s.tags[j]) - 1; far = s.cut(a, ln - each if on else each)
+                    if on: s.tags[far]['lanes'] = str(n)
+                    else: s.tags[far]['lanes'] = s.tags[a]['lanes']; s.tags[a]['lanes'] = str(n); a = far
 
     def chain(s, i, far, on):
         """The main road from way i on, or back: its points, and which way each stretch belongs to."""
@@ -99,14 +144,22 @@ class Bores:
             s.want[i] = g if leaving else g[::-1]; s.beside[i] = (leaving, ln, own); z = 1 if leaving else 0
             s.shift[t][z] = side * k * LANE / 2                                 # the main road's own lanes run straight on
             before = [j for j in (s.stop if leaving else s.start)[s.nodes[t][0 if leaving else -1]] if j != t]
-            if len(before) == 1 and before[0] in s.under and lanes(s.tags[before[0]]) < lanes(s.tags[t]): g = (lanes(s.tags[t]) - lanes(s.tags[before[0]])) * LANE / 2; c = min(g, LANE / 2); s.shift[t][1 - z] = side * c; s.room[before[0]][z] = (g + side * c, g - side * c)
+            if len(before) == 1 and before[0] in s.fast and lanes(s.tags[before[0]]) < lanes(s.tags[t]): g = (lanes(s.tags[t]) - lanes(s.tags[before[0]])) * LANE / 2; c = min(g, LANE / 2); s.shift[t][1 - z] = side * c; s.room[before[0]][z] = (g + side * c, g - side * c)
         for n in list(s.start):                                                 # elsewhere lanes come and go on the left
             if len(s.start[n]) != 1 or len(s.stop[n]) != 1: continue
             a, b = s.stop[n][0], s.start[n][0]; k = lanes(s.tags[b]) - lanes(s.tags[a])
-            if not k or a not in s.under or b not in s.under or a == b: continue
+            if not k or not {a, b} & s.under or not {a, b} <= s.fast or a == b: continue
             c = min(abs(k), 1) * LANE / 2; g = (abs(k) * LANE / 2 + c, abs(k) * LANE / 2 - c)      # one lane on the left; where several come at once, the others on both sides
             if k > 0 and not s.shift[b][0]: s.shift[b][0] = c; s.room[a][1] = g
             if k < 0 and not s.shift[a][1]: s.shift[a][1] = c; s.room[b][0] = g
+        done = set()
+        for i in sorted(s.under & s.fast):                                      # OSM's breaks in a road are no reason to come back to the middle sooner
+            if i in done or s.tags[i]['highway'].endswith('_link'): continue
+            run = [i]; same = lambda j: j is not None and j not in run and lanes(s.tags[j]) == lanes(s.tags[i])
+            while same(j := s.next(run[-1], True)): run.append(j)
+            while same(j := s.next(run[0], False)): run.insert(0, j)
+            done |= set(run); size = np.r_[0, np.cumsum([along(s.xy[j])[-1] for j in run])]; long = size[-1]; a, b = s.shift[run[0]][0], s.shift[run[-1]][1]; r = min(SETTLE, long)
+            for p, q, u in zip(run[:-1], run[1:], size[1:-1]): s.shift[p][1] = s.shift[q][0] = float(a * ease(1 - u / r) + b * ease(1 - (long - u) / r))
 
     def apart(s):
         """How far each point of the expressway tunnels has to move for the walls of those side by side to fit between them. OSM often draws the two directions closer

@@ -79,7 +79,7 @@ def spikes(L, tags, nodes):
 class Network:
     """ways[i] = (d, xy, z, h) along OSM line i: distance, position, surface height, and height above the ground's own road surface."""
     def __init__(s, L, tags, nodes, T, B):
-        s.tags, s.T, s.nodes, s.B = tags, T, nodes, B; s.geo = L.geometry.values; s.xy = [shapely.get_coordinates(g) for g in s.geo]
+        s.tags, s.T, s.nodes, s.bores = tags, T, nodes, B; s.geo = L.geometry.values; s.xy = [shapely.get_coordinates(g) for g in s.geo]
         s.use = [i for i, t in enumerate(tags) if (k := kind(t)) and (k[0] != 'path' and not hidden(t) or tunnel(t)) and len(s.xy[i]) == len(nodes[i]) and s.geo[i].length > .5]
         s.use = [i for i in s.use if i in B.beside] + [i for i in s.use if i not in B.beside]      # a slip road shares samples with the main road, whose own data win
         s.under = {i for i in s.use if hidden(tags[i])}; s.cls = {i: kind(tags[i])[0] for i in s.use}; s.half = {i: kind(tags[i])[1] / 2 for i in s.use}
@@ -128,7 +128,7 @@ class Network:
         for i, u, j, v, r in s.cross: cut[i] += [u - r, u, u + r]; cut[j] += [v]
         ids, s.idx, s.d, P, own = {}, {}, {}, [], []
         A, B, D, Gr = [], [], [], []
-        for i in sorted(s.use, key=lambda i: i in s.B.beside):
+        for i in sorted(s.use, key=lambda i: i in s.bores.beside):
             p = s.xy[i]; d = length(p); n = s.nodes[i]; rail = s.cls[i] == 'rail'; e = np.r_[np.arange(STEP, d[-1], STEP), [min(max(c, 0), d[-1]) for c in cut[i]]]
             e = np.unique(np.round(e, 2)); e = e[np.abs(e[:, None] - d[None]).min(1) > 1.5] if len(e) else e
             if len(e): e = e[np.r_[True, np.diff(e) > 1.5]]
@@ -145,8 +145,8 @@ class Network:
 
     def level(s, i, v):
         """Where a slip road still lies beside the main one: {number of the distance in v: (main way, distance along it)}."""
-        if i not in s.B.beside: return {}
-        leaving, ln, own = s.B.beside[i]; end = s.long[i][-1]; u = v if leaving else end - v; out = {}; ways = [j for j, _ in own if j in s.long]
+        if i not in s.bores.beside: return {}
+        leaving, ln, own = s.bores.beside[i]; end = s.long[i][-1]; u = v if leaving else end - v; out = {}; ways = [j for j, _ in own if j in s.long]
         for q in np.flatnonzero(u <= ln):
             x = shapely.Point(np.interp(v[q], s.long[i], s.xy[i][:, 0]), np.interp(v[q], s.long[i], s.xy[i][:, 1])); j = min(ways, key=lambda j: shapely.distance(s.geo[j], x)); out[int(q)] = j, float(shapely.line_locate_point(s.geo[j], x))
         return out
@@ -213,7 +213,7 @@ class Network:
             Z = s.smooth(Z, free, np.maximum(G, need), side, 25)
         s.Z = Z; s.free = free; s.need = need
         s.ways = {i: (s.d[i], s.P[s.idx[i]], Z[s.idx[i]], Z[s.idx[i]] - G[s.idx[i]]) for i in s.use}; s.deep = {i: s.drop[s.idx[i]] for i in s.use}
-        for i in s.B.beside:                                            # exactly level with it, not only at the nearest sample
+        for i in s.bores.beside:                                            # exactly level with it, not only at the nearest sample
             if i not in s.ways: continue
             d, _, z, _ = s.ways[i]; z[:] = z
             for q, (j, u) in s.level(i, d).items(): z[q] = np.interp(u, s.ways[j][0], s.ways[j][2])

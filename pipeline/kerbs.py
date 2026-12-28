@@ -68,12 +68,12 @@ class Kerbs:
 
     def planned(s, i):
         """Whether way i is an expressway tunnel, whose lanes are laid out by bores.py."""
-        return i in s.N.B.under and i in s.N.B.fast
+        return i in s.N.bores.under and i in s.N.bores.fast
 
     def widen(s):
         """Tunnels as wide as their lanes and shoulders need. Kerbs surveyed underground are few, and often belong to the next road."""
         for i in s.N.under:
-            if i in s.sides and s.planned(i): u = s.sides[i][0]; c, a, b = s.N.B.profile(i, u); h = lanes(s.N.tags[i], 0) * bores.LANE / 2; s.sides[i] = u, h + SLOW + c + a, h + FAST - c + b
+            if i in s.sides and s.planned(i): u = s.sides[i][0]; c, a, b = s.N.bores.profile(i, u); h = lanes(s.N.tags[i], 0) * bores.LANE / 2; s.sides[i] = u, h + SLOW + c + a, h + FAST - c + b
             elif i in s.sides: u, l, r = s.sides[i]; a, b = s.bore(i); s.sides[i] = u, np.clip(l, a, a + 1.), np.clip(r, b, b + 1.)
         s.calm.clear()
 
@@ -92,8 +92,8 @@ class Kerbs:
             p, v = s.P[k0], s.V[k0] * sg; ray = shapely.linestrings(np.stack([p + v * .5, p + v * (far[:, side] + 13)[:, None]], 1)); a, b = tree.query(ray, predicate='intersects'); k = (own[a] != b) & (below[own[a]] | below[b]); a, b = a[k], b[k]
             x = shapely.intersection(ray[a], geo[b]); near = shapely.get_point(shapely.shortest_line(shapely.points(p[a]), x), -1); gap = shapely.distance(shapely.points(p[a]), x); u = shapely.line_locate_point(geo[b], near)
             q0, q1 = [shapely.get_coordinates(shapely.line_interpolate_point(geo[b], np.clip(u + o, 0, None))) for o in (-1, 1)]; t = q1 - q0; t /= np.maximum(np.hypot(*t.T), 1e-6)[:, None]; k = (gap > 1) & (np.abs((t * v[a]).sum(1)) < .4); a, b, u, gap, t = a[k], b[k], u[k], gap[k], t[k]
-            zb = np.array([np.interp(c, N.ways[ids[j]][0], N.ways[ids[j]][2]) for j, c in zip(b, u)]); same = shut[a] == np.array([roof(ids[j], c) for j, c in zip(b, u)], bool); dz = np.abs(zb - Z[a]); k = dz < 6.8; k[k] &= ~((dz[k] < OPEN) & same[k] & N.linked(sample(own[a[k]], U[a[k]]), sample(b[k], u[k]), np.ones(int(k.sum()), bool), JOIN)); a, b, u, gap, t = a[k], b[k], u[k], gap[k], t[k]
-            face = np.where((t[:, 0] * -v[a, 1] + t[:, 1] * v[a, 0]) * sg > 0, 1 - side, side)                        # which side of the other road looks this way
+            zb = np.array([np.interp(c, N.ways[ids[j]][0], N.ways[ids[j]][2]) for j, c in zip(b, u)]); same = shut[a] == np.array([roof(ids[j], c) for j, c in zip(b, u)], bool); dz = np.abs(zb - Z[a]); low = np.where(zb < Z[a], [roof(ids[j], c) for j, c in zip(b, u)], shut[a]); same |= gap < half[own[a]]; k = dz < np.where(low, 6., 6.8); k[k] &= ~((dz[k] < OPEN) & same[k] & N.linked(sample(own[a[k]], U[a[k]]), sample(b[k], u[k]), np.ones(int(k.sum()), bool), JOIN)); a, b, u, gap, t = a[k], b[k], u[k], gap[k], t[k]
+            face = np.where((t[:, 0] * -v[a, 1] + t[:, 1] * v[a, 0]) * sg > 0, side, 1 - side)                        # which side of the other road looks this way
             its = np.array([np.interp(c, *[s.sides[ids[j]][m] for m in (0, 1 + f)]) for j, c, f in zip(b, u, face)]); mine = far[a, side]; ha, hb = half[own[a]], half[b]
             big, small = np.maximum(gap * .5, np.minimum(mine, gap - 2.2)), gap - np.maximum(gap * .5, np.minimum(its, gap - 2.2)); lim = np.where(ha > hb + .6, big, np.where(hb > ha + .6, small, np.maximum(gap * mine / (mine + its), gap - its)))
             np.minimum.at(room, (a, np.full(len(a), side)), np.maximum(lim - .15, 1.8))
@@ -107,7 +107,7 @@ class Kerbs:
         off, half = s.lane(i, v)
         if i not in s.N.under: return off, half
         if s.planned(i):
-            l, r = off + half, half - off; c = s.N.B.profile(i, v)[0]; h = lanes(s.N.tags[i], 0) * bores.LANE / 2 + EDGE; a, b = np.minimum(h + c, l), np.minimum(h - c, r); return (a - b) / 2, (a + b) / 2
+            l, r = off + half, half - off; c = s.N.bores.profile(i, v)[0]; h = lanes(s.N.tags[i], 0) * bores.LANE / 2 + EDGE; a, b = np.minimum(h + c, l), np.minimum(h - c, r); return (a - b) / 2, (a + b) / 2
         a, b = shoulders(2 * half, s.N, i); return off + (b - a) / 2, half - (a + b) / 2
 
     def carriageway(s, i):

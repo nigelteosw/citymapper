@@ -88,7 +88,9 @@ def build(N, gaps, style, info, water, only=None):
             if only is not None and not only(N, i, a, b): continue
             d, xy, z, h = N.ways[i]; n, st = style(N.tags[i], N.cls[i], N.half[i] * 2); g = gaps(i)
             cuts = [v for u, k in g for v in (u - k, u + k) if a + .5 < v < b - .5]
-            u = np.unique(np.r_[a, b, d[(d > a) & (d < b)], np.arange(a, b, FINE)[1:], cuts]); u = u[np.r_[True, np.diff(u) > .4]]; u[-1] = b
+            u = np.unique(np.r_[a, b, d[(d > a) & (d < b)], np.arange(a, b, FINE)[1:], cuts]); u = u[np.r_[True, np.diff(u) > .4]]
+            if len(u) < 2: u = np.array([a, b])
+            u[-1] = b
             q = np.c_[np.interp(u, d, xy[:, 0]), np.interp(u, d, xy[:, 1])]; v = np.diff(q, axis=0); v /= np.maximum(np.hypot(*v.T), 1e-6)[:, None]; f, t = np.r_[v[:1], v], np.r_[v, v[-1:]]
             off, half = N.K.lane(i, u) if i in N.K.sides else (np.zeros(len(u)), np.full(len(u), N.half[i])); off, half = off.copy(), half.copy(); meet = [None, None]
             for e in (0, 1):

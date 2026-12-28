@@ -19,7 +19,7 @@ SETTLE = 250.                    # over which the lanes come back to the middle 
 
 def lanes(t):
     try: return max(int(float(t['lanes'])), 1)
-    except (KeyError, ValueError): return 3 if t.get('highway') in ('motorway', 'trunk') else 1
+    except (KeyError, ValueError): return 3 if t.get('highway') == 'motorway' else 1
 
 
 ease = lambda x: (lambda c: c * c * (3 - 2 * c))(np.clip(x, 0, 1))
@@ -29,14 +29,16 @@ def normals(p): v = np.gradient(p, axis=0); v /= np.maximum(np.hypot(*v.T), 1e-9
 
 
 class Bores:
-    """plan[i] = (lanes' middle left of the line at its start and end), extra[i] = room for a lane about to open or just closed at (start, end), left positive;
+    """plan[i] = (lanes' middle left of the line at its start and end), room[i] = room for lanes about to open or just closed, (left, right) at its start and at its end;
     beside[i] = (at its start?, length, way it lies beside) for a slip road level with the road it leaves or joins."""
     def __init__(s, L, tags, nodes, tunnel, kind):
-        s.tags, s.nodes = tags, nodes; s.xy = [shapely.get_coordinates(g) for g in L.geometry.values]; s.new = -1; s.source = {}; s.shift, s.room, s.beside = defaultdict(lambda: [0., 0.]), defaultdict(lambda: [0., 0.]), {}
+        s.tags, s.nodes = tags, nodes; s.xy = [shapely.get_coordinates(g) for g in L.geometry.values]; s.new = -1; s.source = {}; s.shift, s.room, s.beside = defaultdict(lambda: [0., 0.]), defaultdict(lambda: [(0., 0.), (0., 0.)]), {}
         good = lambda i: len(s.xy[i]) == len(nodes[i]) and (k := kind(tags[i])) and k[0] in ('express', 'major', 'minor')
         s.under = {i for i, t in enumerate(tags) if tunnel(t) and good(i)}; s.fast = {i for i in range(len(tags)) if good(i) and kind(tags[i])[0] == 'express' and tags[i].get('oneway') != '-1'}
         s.lanes_beside(); near = s.under | {j for n in {n for i in s.under for n in (nodes[i][0], nodes[i][-1])} for j in s.start[n] + s.stop[n]}
-        main = {i for i in near if i not in s.slips}; s.smooth(main, {}); s.part(); s.smooth(near - main, s.want); s.centre()
+        main = {i for i in near if i not in s.slips}; s.smooth(main, {}); s.part(); s.smooth(near - main, s.want)
+        for turn in range(8): s.smooth(near, {}, s.apart()); print('apart', (lambda q: (np.percentile(q[q > .1], [50, 90, 100]).round(1), int((q > .5).sum() * STEP)))(np.concatenate([np.hypot(*m.T) for m in s.left_over.values()])))
+        s.ends()
 
     def ends(s):
         s.start, s.stop = defaultdict(list), defaultdict(list)
@@ -97,15 +99,35 @@ class Bores:
             s.want[i] = g if leaving else g[::-1]; s.beside[i] = (leaving, ln, own); z = 1 if leaving else 0
             s.shift[t][z] = side * k * LANE / 2                                 # the main road's own lanes run straight on
             before = [j for j in (s.stop if leaving else s.start)[s.nodes[t][0 if leaving else -1]] if j != t]
-            if len(before) == 1 and before[0] in s.under and lanes(s.tags[before[0]]) < lanes(s.tags[t]): s.shift[t][1 - z] = side * (lanes(s.tags[t]) - lanes(s.tags[before[0]])) * LANE / 2; s.room[before[0]][z] = side * (lanes(s.tags[t]) - lanes(s.tags[before[0]])) * LANE
+            if len(before) == 1 and before[0] in s.under and lanes(s.tags[before[0]]) < lanes(s.tags[t]): g = (lanes(s.tags[t]) - lanes(s.tags[before[0]])) * LANE / 2; c = min(g, LANE / 2); s.shift[t][1 - z] = side * c; s.room[before[0]][z] = (g + side * c, g - side * c)
         for n in list(s.start):                                                 # elsewhere lanes come and go on the left
             if len(s.start[n]) != 1 or len(s.stop[n]) != 1: continue
             a, b = s.stop[n][0], s.start[n][0]; k = lanes(s.tags[b]) - lanes(s.tags[a])
             if not k or a not in s.under or b not in s.under or a == b: continue
-            if k > 0 and not s.shift[b][0]: s.shift[b][0] = k * LANE / 2; s.room[a][1] = k * LANE
-            if k < 0 and not s.shift[a][1]: s.shift[a][1] = -k * LANE / 2; s.room[b][0] = -k * LANE
+            c = min(abs(k), 1) * LANE / 2; g = (abs(k) * LANE / 2 + c, abs(k) * LANE / 2 - c)      # one lane on the left; where several come at once, the others on both sides
+            if k > 0 and not s.shift[b][0]: s.shift[b][0] = c; s.room[a][1] = g
+            if k < 0 and not s.shift[a][1]: s.shift[a][1] = c; s.room[b][0] = g
 
-    def smooth(s, use, want):
+    def apart(s):
+        """How far each point of the expressway tunnels has to move for the walls of those side by side to fit between them. OSM often draws the two directions closer
+        together than their lanes are wide. Where a slip road is the neighbour, it gives way."""
+        lay = lambda i: float(s.tags[i].get('layer', -1)); ids = [i for i in sorted(s.under & s.fast) if len(s.xy[i]) > 1 and s.tags[i]['highway'].startswith('motorway')]; geo = np.array([shapely.LineString(s.xy[i]) for i in ids]); tree = shapely.STRtree(geo); out = {}; link = [s.tags[i]['highway'].endswith('_link') for i in ids]; side = []
+        for i in ids: u = along(s.xy[i]); c, l, r = s.profile(i, u); h = lanes(s.tags[i]) * LANE / 2; side.append((u, h + SLOW + c + l, h + FAST - c + r))
+        for k, i in enumerate(ids):
+            p = s.xy[i]; nr = normals(p); u = side[k][0]; move = np.zeros((2, len(p))); a, b = tree.query(shapely.points(p), predicate='dwithin', distance=34.); mates = {i, *s.start[s.nodes[i][-1]], *s.stop[s.nodes[i][0]]}
+            if i in s.beside: mates |= {j for j, _ in s.beside[i][2]}
+            for j in np.unique(b):
+                o = ids[j]
+                if o in mates or lay(o) != lay(i) or o in s.beside and i in {q for q, _ in s.beside[o][2]}: continue
+                q = a[b == j]; v = shapely.line_locate_point(geo[j], shapely.points(p[q])); on = (v > .1) & (v < geo[j].length - .1); q, v = q[on], v[on]
+                if not len(q): continue
+                n = normals(s.xy[o]); m = np.c_[np.interp(v, side[j][0], n[:, 0]), np.interp(v, side[j][0], n[:, 1])]; d = ((at(s.xy[o], side[j][0], v) - p[q]) * nr[q]).sum(1); same = (m * nr[q]).sum(1); left = d > 0
+                need = np.where(left, side[k][1][q], side[k][2][q]) + np.where((same > 0) == left, np.interp(v, side[j][0], side[j][2]), np.interp(v, side[j][0], side[j][1])) + .5
+                part = 1. if link[k] and not link[j] else 0. if link[j] and not link[k] else .5; w = np.where(np.abs(same) > .94, np.maximum(need - np.abs(d), 0) * part, 0); np.maximum.at(move[0], q[left], w[left]); np.maximum.at(move[1], q[~left], w[~left])
+            out[i] = nr * (move[1] - move[0])[:, None]
+        s.left_over = out; return out
+
+    def smooth(s, use, want, move=None):
         """The smoothest curve through the mapped points: it may leave them by a little where that takes a corner out."""
         P, W, tri, own = [], [], [], {}; node = {}; users = Counter(n for i in range(len(s.nodes)) if i not in use and 'highway' in s.tags[i] for n in s.nodes[i])
         for i in sorted(use):
@@ -114,11 +136,12 @@ class Bores:
                 e = np.arange(STEP, d[-1] - STEP / 2, STEP); e = e[np.abs(e[:, None] - d[None]).min(1) > 1.2] if len(e) else e; u = np.r_[d, e]; o = np.argsort(u, kind='stable'); x = at(p, d, u)[o]; own_n = np.r_[np.arange(k), np.full(len(e), -1)][o]; w = np.where(own_n >= 0, 1., .02 if i in s.under else .5)
                 if i not in s.under: w = np.maximum(w, 100 * ease(np.minimum(*(lambda c: (c, c))(s.off(i, u[o]))) / 60))
             else: x = g; own_n = np.full(len(x), -1); own_n[0], own_n[-1] = 0, k - 1; w = np.full(len(x), .3)
+            if move is not None: x = x + move[i][o] if i in move and g is None and len(move[i]) == len(x) else x; w = np.where(w == 1., .15, w)
             row = []
             for q in range(len(x)):
-                n = s.nodes[i][own_n[q]] if own_n[q] >= 0 else None; tip = g is not None and q == (0 if s.beside[i][0] else len(x) - 1)
+                n = s.nodes[i][own_n[q]] if own_n[q] >= 0 else None; tip = (g is not None or move is not None and i in s.beside) and q == (0 if s.beside[i][0] else len(x) - 1)
                 if n is not None and not tip and n in node: row.append(node[n]); continue
-                row.append(len(P)); P.append(x[q]); held = tip or n is not None and users[n] > 0; W.append(1e4 if held else w[q])
+                row.append(len(P)); P.append(x[q]); held = tip or n is not None and users[n] > 0 or move is not None and i in s.beside and (q < 3 if s.beside[i][0] else q > len(x) - 4); W.append(1e4 if held else w[q])
                 if n is not None and not tip: node[n] = row[-1]
                 if g is not None and (q < 3 if s.beside[i][0] else q > len(x) - 4): W[-1] = 1e4
             own[i] = row, [s.nodes[i][c] if c >= 0 else None for c in own_n]
@@ -146,13 +169,10 @@ class Bores:
         """How far points of an open way are from the tunnel it leads to."""
         d = along(s.xy[i])[-1]; a, b = [any(j in s.under for j in s.start[s.nodes[i][e]] + s.stop[s.nodes[i][e]]) for e in (0, -1)]; return np.minimum(u if a else np.inf, d - u if b else np.inf)
 
-    def centre(s):
-        s.ends()
-
     def profile(s, i, u):
         """Of way i at distances u: how far left of its line the middle of its lanes runs, and what more room there is on the left and on the right."""
-        d = along(s.xy[i])[-1]; (a, b), (p, q) = s.shift[i], s.room[i]; r = min(SETTLE, d); c = a * ease(1 - u / r) + b * ease(1 - (d - u) / r); o = min(OPENS, d); g = p * np.clip(1 - u / o, 0, 1) + q * np.clip(1 - (d - u) / o, 0, 1)
-        return c, np.maximum(g, 0), np.maximum(-g, 0)
+        d = along(s.xy[i])[-1]; (a, b), (p, q) = s.shift[i], s.room[i]; r = min(SETTLE, d); c = a * ease(1 - u / r) + b * ease(1 - (d - u) / r); o = min(OPENS, d); l, r = [p[k] * np.clip(1 - u / o, 0, 1) + q[k] * np.clip(1 - (d - u) / o, 0, 1) for k in (0, 1)]
+        return c, l, r
 
 
 def load(work):

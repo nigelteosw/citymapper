@@ -10,7 +10,11 @@
 ## Accuracy: best source wins, per building
 Footprint: HDB's own survey polygons for public housing; OpenStreetMap elsewhere, including `building:part` massing for landmarks. Overture's machine-detected outlines fill gaps only where the satellite raster also shows a building.
 
-Shapes were checked against photos (Wikimedia Commons). The Flyer, Supertrees, ArtScience Museum, Singapore Indoor Stadium and Our Tampines Hub are modelled by hand in `pipeline/landmarks.py`, as are The Helix, Henderson Waves, Alexandra Arch and the Tanjong Rhu, Cavenagh and Anderson bridges.
+Shapes were checked against photos (Wikimedia Commons). The Flyer, Supertrees, ArtScience Museum, Singapore Indoor Stadium and Our Tampines Hub are modelled by hand in `pipeline/landmarks.py` (Marina Bay Sands, Esplanade, Jewel, the National Stadium, the two conservatories and Lau Pa Sat in `icons.py`), as are The Helix, Henderson Waves, Alexandra Arch and the Tanjong Rhu, Cavenagh and Anderson bridges.
+
+Places of worship: 161 churches, mosques, temples and synagogues are modelled one by one in `pipeline/places.py`, from the parts in `worship.py` (spires, domes, minarets, swallowtail roofs, gopurams). Photos were looked at for shape and colour only; none are in the data. Sizes come from the mapped outline. Heights are the mapped ones where the photos agree, otherwise judged by eye, and the card then says so. About 350 more had no usable photo: `faith.py` gives them the usual features of their religion on their own outline and height, so they show what a place is, not exactly how it looks. `data/work/worship.json` lists which is which.
+
+Malls are modelled the same way in `malls.py`, which keeps the outlines of the pieces OpenStreetMap maps and takes heights, colours and skins from photos. A tall shop or office building gets a glass front unless its mapped material is stone, concrete or the like, or its mapped colour is warm; then it keeps that colour, with small windows.
 
 Height, first available:
 1. OSM `height`
@@ -35,7 +39,9 @@ The source used is stored with every building and shown in the UI. Terrain is a 
 
 **Road paint** is drawn per pixel. Each stretch of carriageway is one quad whose last word holds dash phase, lane count, half width, style and stop lines, taken from OSM `lanes` and `oneway`. Lines break where roads meet. Zebra and signal crossings sit where they are mapped.
 
-**Viaducts** are box girders with parapets on hammerhead piers that stand clear of the roads below.
+**Bridges, viaducts and ramps** get their heights in `pipeline/network.py`, which solves the whole road and rail network as one graph, so ways that share a point share its height. OSM's `layer` only orders crossings; it is never used as a height. Anything crossing overhead is lifted at least 5 m clear, and the lift runs out along the ways joined to it at a drivable grade, so approaches that are not tagged as bridges become ramps. `pipeline/decks.py` builds the shapes: box girders on hammerhead piers where high, solid abutments where low, mitred at bends, with parapets left out where one deck joins another. `pipeline/street.py` keeps pavements beside a road bridge level with it. The heights are inferred, not surveyed.
+
+`data/work/network.pkl` holds the solved centre lines: class, half width, tags, node ids, distance, position and surface height for every way. Tunnels are left out, so roads and tracks end at the portal.
 
 **Water** has three kinds: open water, inland ponds and quarry lakes, and tidal creeks that dry out, which are drawn as mud and mangrove. Without the last, Pulau Ubin looks flooded.
 
@@ -68,6 +74,16 @@ On a 390 by 844 screen over a 20 Mbit/s line, the opening view is complete after
 **Downloads.** Each file's URL carries a hash of its contents and is kept in the browser's cache storage, so only new or changed files are fetched. A notice shows the size when a view needs a sizeable download. Failed files are retried until they arrive; those whose checksum does not match the manifest are rejected before they reach the GPU. Each file is swapped into place whole.
 
 **Pacing.** At most two frames are queued on the GPU and one shadow map is redrawn per frame. Edges are smoothed (4x MSAA) only at rest: moving frames use a second set of pipelines at one sample a pixel, which takes about 40% off the frame, and the first still frame a moment later is smooth again. Resolution drops while moving only if frames actually arrive late. `test/smooth.ts` measures this, and `test/stability.ts` serves the build with faults.
+
+## Vehicles and street lamps
+
+**Off costs nothing.** The code, the lane data (0.9 MB) and the worker are fetched when Vehicles is switched on, and all of it is dropped when switched off. When no vehicle is in sight the app goes back to sleep.
+
+**Simulation.** `src/traffic.ts` knows nothing about drawing. It runs in a worker, five steps a second, on the lanes `pipeline/streets.py` takes from the same solved road network as is drawn. Vehicles follow the one ahead (the intelligent driver model), keep left, slow for bends, stop at mapped traffic lights and give way to larger roads. Light timings are made up. Speed limits are OpenStreetMap's; vans are held to 70 km/h and heavy vehicles to 60. Only roads near the eye and in view have traffic, up to 5,000 vehicles, or 2,200 on touch screens and small processors. Tunnels are not drawn, so vehicles fade out at the portal. `test/traffic.ts` reports speeds.
+
+**Drawing.** Each step hands the GPU both axles of every vehicle now and one step on, and the vertex shader moves them in between, so frames cost the processor next to nothing. All kinds share two draw calls: 106 triangles close by, 62 farther off. While the view is still, the city is drawn once and kept, with its depth; each frame then copies it and paints the vehicles over it, farthest first. `test/cost.ts` measures this.
+
+**Lamps** stand at LTA's 126,000 recorded posts. Height, arm and style are typical for the size of the nearest road, not surveyed. They belong to the still city, so they add nothing at rest.
 
 ## Night lights
 

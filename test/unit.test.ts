@@ -9,6 +9,7 @@ import { mul, ortho, perspective, planes, sunDirection } from '../src/math.ts';
 import { fold, search } from '../src/search.ts';
 import { COARSE, HALVES, type PlanInfo } from '../src/masterplan.ts';
 import type { Entry } from '../src/labels.ts';
+import { decode, KINDS, Traffic } from '../src/traffic.ts';
 
 const dir = new URL('../public/city/', import.meta.url), m = JSON.parse(fs.readFileSync(new URL('manifest.json', dir), 'utf8')) as Manifest;
 
@@ -111,4 +112,21 @@ test('Master Plan grid is complete and puts known places in the right zone', () 
   assert.ok(z.every((v) => v <= p.zones.length) && q.every((v) => v < p.ratios.length) && p.zones.every(([, c]) => /^#[0-9a-f]{6}$/.test(c)));
   const at = (x: number, y: number) => p.zones[z[Math.floor((p.y - y) / p.cell) * p.w + Math.floor((x - p.x) / p.cell)]! - 1]?.[0];
   assert.equal(at(45700, 36500), 'Port / airport'); assert.equal(at(1.4e4, 33000), 'Business 2'); assert.equal(at(28300, 51000 - 600), undefined);
+});
+
+test('traffic keeps left, keeps to speed limits, and is fastest on expressways', () => {
+  const net = decode(new Uint8Array(gunzipSync(fs.readFileSync(new URL('traffic.bin', dir))))), t = new Traffic(net, 3000), eye = { x: 38000, y: 37000, z: 600, dx: 0, dy: 1, wide: .6, px: 2345 };
+  for (let k = 0; k < 300; k++) t.step(eye);
+  const all = t.list(), mean = (c: number) => { const v = all.filter((q) => net.cls[q.road] === c); return v.reduce((a, q) => a + q.kmh, 0) / v.length; }; assert.ok(all.length > 1500 && all.length <= 3000, String(all.length));
+  assert.ok(mean(2) > mean(1) + 10 && mean(2) > mean(0) + 10, `${mean(0)} ${mean(1)} ${mean(2)}`);
+  for (const v of all) assert.ok(v.kmh <= Math.min(net.kmh[v.road]! * 1.03, KINDS[v.kind]!.top) + 15, `${v.kmh} on a ${net.kmh[v.road]} road`);
+  let left = 0, right = 0;
+  for (const v of all) {
+    const e = v.road, sign = v.dir ? -1 : 1; if (net.oneway[e] || v.s < 15 || v.s > net.length[e]! - net.stop[2 * e + v.dir]!) continue; let best = Infinity, side = 0;
+    for (let k = net.first[e]!; k < net.first[e + 1]! - 1; k++) {      // beside the nearest stretch of the road's middle line
+      const dx = net.px[k + 1]! - net.px[k]!, dy = net.py[k + 1]! - net.py[k]!, x = v.x - net.px[k]!, y = v.y - net.py[k]!, u = Math.max(0, Math.min(1, (x * dx + y * dy) / (dx * dx + dy * dy))), d = Math.hypot(x - dx * u, y - dy * u); if (d < best) { best = d; side = (dx * y - dy * x) * sign; }
+    }
+    side > 0 ? left++ : right++;
+  }
+  assert.ok(left > 40 && right === 0, `${left} left, ${right} right`);
 });

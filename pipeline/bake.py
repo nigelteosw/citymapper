@@ -9,6 +9,7 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 import geopandas as gpd
 import mapbox_earcut as earcut
+import icons
 import landmarks
 import lights
 from split import BAKED, pack
@@ -169,6 +170,15 @@ def drape(tile, geoms, mat, coarse):
     m = np.full(len(t), mat); tile.tris(GROUND, t, m, np.zeros(len(t), 'u4'), np.full(len(t), LAYER_LOD.get(mat, 1000.)))
 
 
+def poke(q):
+    """How far the terrain's creases rise through each flat painted quad (n, 4, 3): lift the paint by that much, or the road shows through it."""
+    out = np.zeros(len(q))
+    for u in np.linspace(0, 1, 7):
+        for v in np.linspace(0, 1, 5):                  # u along, v across; the quad is drawn as corners 0 1 2 and 0 2 3
+            w = (1 - u, u - v, v, 0) if u >= v else (1 - v, 0, u, v - u); p = np.tensordot(q, w, (1, 0)); out = np.maximum(out, TERR(p[:, 0], p[:, 1]) - p[:, 2])
+    return out
+
+
 def ll(g):
     c = g.centroid; lon, lat = to_wgs.transform(c.x, c.y); return round(lat, 5), round(lon, 5)
 
@@ -189,6 +199,11 @@ def init():
     global SCHOOL, SCHOOLS; SCHOOLS = gpd.read_file(f'{WORK}/schools.gpkg'); SCHOOLS = SCHOOLS.iloc[np.argsort(SCHOOLS.area)].reset_index(drop=True); SCHOOL = shapely.STRtree(SCHOOLS.geometry.values)   # smallest grounds first
 
 
+def solid(material, c):
+    """Whether a tall building has small windows in a wall of its mapped colour, not a glass front. With no material mapped, only a warm colour is taken for stone. Pale metal is cladding."""
+    return material in ('stone', 'concrete', 'brick', 'granite', 'marble', 'plaster', 'tiles') or material in (None, 'metal') and (c >> 16) - (c & 255) >= 12 or material == 'metal' and min(c >> 16, c >> 8 & 255) > 185 and (c & 255) - (c >> 16) < 15
+
+
 def bake(ij):
     i, j = ij; s = Tile(i, j); box = shapely.box(s.x, s.y, s.x + TILE, s.y + TILE)
     sg = G['SG'].intersects(box); M = G['M']
@@ -197,7 +212,7 @@ def bake(ij):
         idx = PT[name].query(box, predicate='intersects')
         if not len(idx): continue
         if not sg and name != 'abroad': continue
-        clip = shapely.box(s.x, s.y, s.x + TILE, s.y + TILE)
+        clip = shapely.box(s.x - 8, s.y - 8, s.x + TILE + 8, s.y + TILE + 8)       # rounding and simplifying move the cut edge, so cut wide here; drape() then trims to the tile exactly
         u = shapely.union_all(shapely.intersection(shapely.make_valid(G['polys'][name][idx]), clip), grid_size=.03)
         if mat > 2 and name not in ('water', 'pave'): u = shapely.intersection(u, G['SG'])
         if mat > 2: u = shapely.simplify(u, .2)
@@ -205,7 +220,7 @@ def bake(ij):
     k = (MT[:, 0] == i) & (MT[:, 1] == j)
     if k.any():
         q, inf, mt = [a[k] for a in G['marks']]; o = np.argsort(mt * 4096 + morton((q[:, 0, 0] - s.x) / 32, (q[:, 0, 1] - s.y) / 32), kind='stable'); q, inf, mt = q[o], inf[o], mt[o]
-        q = np.dstack([q, TERR(q[:, :, 0], q[:, :, 1])]); t = np.stack([q[:, [0, 1, 2]], q[:, [0, 2, 3]]], 1).reshape(-1, 3, 3); mt = np.repeat(mt, 2)
+        q = np.dstack([q, TERR(q[:, :, 0], q[:, :, 1])]); q[:, :, 2] += poke(q)[:, None]; t = np.stack([q[:, [0, 1, 2]], q[:, [0, 2, 3]]], 1).reshape(-1, 3, 3); mt = np.repeat(mt, 2)
         for v in (25, 26): w = mt == v; s.tris(GROUND, t[w], mt[w], np.stack([inf, inf | 1 << 26], 1).ravel()[w], np.full(w.sum(), LAYER_LOD[v]))
     bl, meta = [], []
     rows = np.nonzero((BT[:, 0] == i) & (BT[:, 1] == j) & B.keep.values)[0]
@@ -215,15 +230,21 @@ def bake(ij):
     bl.append((0x8f8d88 | KIND.index('infra') << 24, 0x8f8d88 | 4 << 24, 0, 0)); meta.append(0)
     for r in rows:
         b = B.iloc[r]; t = json.loads(b.t)
-        if b.osm in landmarks.OWNED:
+        own = landmarks.key(b.osm, b.geometry)
+        if own in landmarks.OWNED:
             gz = float(TERR(b.geometry.centroid.x, b.geometry.centroid.y))
-            core = landmarks.core(b.osm, b.geometry); floors, year = landmarks.FACTS.get(b.osm, (0, 0))
+            core = landmarks.core(own, b.geometry); floors, year = landmarks.FACTS.get(own, (0, 0))
             for p in shapely.get_parts(core) if core is not None else ():
                 for q in rings(p): n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]]); WZ0 += [gz - 1] * n; WZ1 += [gz + 4.6] * n; WB += [0] * n; WL += [1.] * n
-            for rgb, tr, *lod in landmarks.build(b.osm, b.geometry, b.h, gz):
+            for piece in landmarks.build(own, b.geometry, b.h, gz):
+                name = [landmarks.name(own, t), t.get('addr:street', ''), '', b.osm, *ll(b.geometry)]
+                if isinstance(piece, icons.Walls):          # the renderer draws windows on these
+                    n = len(piece.seg); W.append(piece.seg); WZ0 += list(piece.z0); WZ1 += list(piece.z1); WB += [len(bl)] * n; WL += list(piece.z1 - piece.z0)
+                    bl.append((piece.rgb | KIND.index(b.kind) << 24 | 1 << 30 | int(COOL[r]) << 28, landmarks.source(own, b.s) << 24, int(round(b.h * 10)) | piece.floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16)); meta.append(name); continue
+                rgb, tr, *lod = piece
                 RT.append(tr); RB += [len(bl)] * len(tr); RL += (lod or [30.]) * len(tr)
-                bl.append((rgb | KIND.index('other') << 24 | 3 << 30, rgb | (5 if b.osm == landmarks.TAMPINES else int(b.s)) << 24 | 1 << 30, int(round(b.h * 10)) | floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16))
-                meta.append([t.get('name:en') or t.get('name') or 'Supertree', t.get('addr:street', ''), '', b.osm, *ll(b.geometry)])
+                bl.append((rgb | KIND.index('other') << 24 | 3 << 30, rgb | landmarks.source(own, b.s) << 24 | 1 << 30, int(round(b.h * 10)) | floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16))
+                meta.append(name)
             continue
         geom = shapely.simplify(b.geometry, .12)
         parts = [p for p in shapely.get_parts(geom) if p.geom_type == 'Polygon' and p.area > 2]
@@ -265,10 +286,12 @@ def bake(ij):
                 WZ0 += [bot] * n; WZ1 += [top if fl else top - rh] * n; WB += [bid] * n; WL += [b.h - b.base] * n
         wc, rc = colour(t.get('building:colour')), colour(t.get('roof:colour'))
         flag = (1 << 30 if wc is not None else 0) | int(COOL[r]) << 28
-        if t.get('building:material') in ('grass', 'metal', 'steel') and b.kind == 'other' or t.get('building') == 'stadium' or 'man_made' in t or 'artwork_type' in t or (b.h - b.base) < 2.2 or b.geometry.area < 9: flag |= 1 << 31   # no windows
+        high = b.kind == 'other' and t.get('building:material') in ('metal', 'steel') and b.h - b.base > 45 and b.geometry.area > 200 and 'man_made' not in t and t.get('building') != 'stadium'      # part of a metal tower, its use not mapped
+        if t.get('building:material') in ('grass', 'metal', 'steel') and b.kind == 'other' and not high or t.get('building') == 'stadium' or 'man_made' in t or 'artwork_type' in t or (b.h - b.base) < 2.2 or b.geometry.area < 9: flag |= 1 << 31   # no windows
+        if wc is not None and solid(t.get('building:material'), wc): flag |= 1 << 29
         pt = json.loads(B.t.iloc[b.parent]) if b.parent >= 0 else {}
         if pt.get('leisure') == 'stadium' or pt.get('building') == 'stadium': flag |= 1 << 31                      # stepped rings of a dome, not storeys
-        bl.append(((wc or 0) | KIND.index(b.kind) << 24 | flag, (rc or 0) | int(b.s) << 24 | (1 << 30 if rc is not None else 0),
+        bl.append(((wc or 0) | KIND.index('commercial' if high else b.kind) << 24 | flag, (rc or 0) | int(b.s) << 24 | (1 << 30 if rc is not None else 0),
                    int(round(b.h * 10)) | int(b.nlev) << 16, int(b.year) | int(np.clip(round((g0 + b.base) * 10 + 600), 0, 65535)) << 16))
         nm = t.get('name:en') or t.get('name') or pt.get('name:en') or pt.get('name') or ''
         no = b.blk or t.get('addr:housenumber') or pt.get('addr:housenumber') or ''
@@ -290,7 +313,7 @@ def bake(ij):
         s.tris(ROOF, np.concatenate(RT), np.zeros(len(RB), int), np.array(RB), np.array(RL))
     k = np.nonzero((DT[:, 0] == i) & (DT[:, 1] == j))[0]
     if len(k):
-        lod = np.array([{32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6}[m] for m in DM[k]], float)
+        lod = np.array([{16: 5, 32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6}[m] for m in DM[k]], float)
         s.tris(ROOF, G['D'][k], DM[k], DI[k], lod)
     pk = np.floor((PI[:, :2] - [X0, Y0]) / TILE).astype(int); k = PI[(pk[:, 0] == i) & (pk[:, 1] == j)]
     if len(k):
@@ -335,3 +358,6 @@ if __name__ == '__main__':
     tot = np.array([r['n'] for r in res]).sum(0); gz = sum(r['gz'] for r in res)
     print(len(res), 'tiles; buildings, walls, roof tris, ground tris, trees, clusters =', tot.tolist(), f"| {sum(r['bytes'] for r in res)/1e6:.0f} MB raw, {gz/1e6:.0f} MB gz")
     if len(sys.argv) == 1: json.dump(dict(tile=TILE, x0=X0, y0=Y0, tiles=res), open(f'{WORK}/tiles.json', 'w'))
+    else:                               # a partial bake refreshes its own rows of the list
+        J = json.load(open(f'{WORK}/tiles.json')); new = {r['id']: r for r in res}
+        J['tiles'] = [new.pop(r['id'], r) for r in J['tiles']] + list(new.values()); json.dump(J, open(f'{WORK}/tiles.json', 'w'))

@@ -81,6 +81,15 @@ flat = [i for i in road if not yes(lt[i], 'bridge')]
 crossed = [geo[i] for i in flat if lt[i]['highway'] != 'service'] + [g for g, t in zip(geo, lt) if t.get('railway') in ('rail', 'light_rail', 'subway') and not buried(t) and not yes(t, 'bridge')]
 XT = shapely.STRtree(crossed)
 KERB = shapely.STRtree(shapely.buffer(np.array([geo[i] for i in flat]), [max(HALF[lt[i]['highway']], num(lt[i], 'lanes', 0) * 1.7) + .4 for i in flat], cap_style='flat'))
+RAISED = [v for v in pickle.load(open(f'{WORK}/raised.pkl', 'rb')) if v[2] != 'rail']; RAT = shapely.STRtree([v[0] for v in RAISED])
+def road_top(p, reach):
+    """Height of the nearest raised road within `reach` of its edge, for each point, or nan."""
+    out = np.full(len(p), np.nan); g = shapely.points(p); a, b = RAT.query(g, predicate='dwithin', distance=30.)
+    if not len(a): return out
+    d = shapely.distance(g[a], RAT.geometries[b]) - np.array([RAISED[k][1] for k in b])
+    for k in np.argsort(-d):
+        if d[k] < reach: v = RAT.geometries[b[k]]; out[a[k]] = shapely.get_coordinates(shapely.line_interpolate_point(v, shapely.line_locate_point(v, g[a[k]])), include_z=True)[0, 2]
+    return out
 on_road = lambda x, y: len(KERB.query(shapely.Point(x, y), predicate='intersects')) > 0
 
 # --- footbridges. Height is shared out by distance: decks stay level and the stairs do the climbing.
@@ -89,12 +98,38 @@ at = defaultdict(list)
 for i, t in enumerate(lt):
     if 'highway' in t and not buried(t) and len(pts[i]) == len(nl[i]):
         for n in set(nl[i]): at[n].append(i)
+def title(i): return next((n for n in (lt[i].get('name'), lt[i].get('bridge:name')) if n in landmarks.BRIDGES), '')
+# A path mapped beside a road bridge is its pavement: it takes the road's height, and the paths and stairs joined to it run down from there.
+fixed, climb, joined = {}, {}, set()
+for i in deck:
+    q, u, _ = resample(pts[i], 6.); z = road_top(q, 4.)
+    if title(i) or np.isfinite(z).mean() < .6: continue
+    k = np.isfinite(z); fixed[i] = (q, u, np.interp(u, u[k], z[k]) + .12)
+for i, (q, u, z) in fixed.items():
+    for n, h in ((nl[i][0], z[0]), (nl[i][-1], z[-1])): climb[n] = max(climb.get(n, -99), h)
+todo = [(-h, str(n), n) for n, h in climb.items()]; heapq.heapify(todo)
+while todo:
+    h, _, n = heapq.heappop(todo); h = -h
+    if h < climb[n]: continue
+    for i in at[n]:
+        t = lt[i]
+        if i in fixed and i not in joined or t['highway'] not in FOOT or yes(t, 'bridge') or t.get('footway') == 'crossing' or t.get('indoor') == 'yes': continue
+        q, u, d = resample(pts[i], 6.); g = T(q[:, 0], q[:, 1]) + .22; s = np.abs(u - d[nl[i].index(n)])
+        z = np.maximum(h - s * (.6 if t['highway'] == 'steps' else .11), g)
+        if (z - g).max() < .4: continue                               # as good as level: the path on the ground will do
+        if i in joined: z = np.maximum(z, fixed[i][2])
+        fixed[i] = (q, u, z); joined.add(i)
+        for m, v in zip(nl[i], np.interp(d, u, z)):
+            if v > climb.get(m, float(T(*pts[i][nl[i].index(m)])) + .4): climb[m] = float(v); heapq.heappush(todo, (-float(v), str(m), m))
+for i in joined:                                                    # keep only the part that is off the ground
+    q, u, z = fixed[i]; k = np.nonzero(z - T(q[:, 0], q[:, 1]) > .25)[0]; k = slice(max(k[0] - 1, 0), k[-1] + 2); fixed[i] = (q[k], u[k], z[k])
+deck = [i for i in deck if i not in fixed]
 ds, stairs, todo = set(deck), set(), [n for i in deck for n in nl[i]]
 seen = set(todo)
 while todo:
     n = todo.pop()
     for i in at[n]:
-        if i in ds or i in stairs or yes(lt[i], 'bridge'): continue
+        if i in ds or i in stairs or i in fixed or yes(lt[i], 'bridge'): continue
         ends = [m for m in (nl[i][0], nl[i][-1]) if m != n]
         landing = lt[i]['highway'] in FOOT and geo[i].length < 9 and any(lt[j]['highway'] == 'steps' and j != i and j not in stairs for m in ends for j in at[m]) and any(j in stairs for j in at[n])
         if lt[i]['highway'] == 'steps' and n in (nl[i][0], nl[i][-1]) or landing:
@@ -112,6 +147,7 @@ for i in use:
         for k in XT.query(geo[i], predicate='intersects'):
             for x in shapely.get_coordinates(shapely.intersection(geo[i], crossed[k])):
                 u = shapely.line_locate_point(geo[i], shapely.Point(x)); extra += [max(u - 6, 0), min(u + 6, d[-1])]
+    over = np.array([[np.interp(u, d, p[:, k]) for k in (0, 1)] for u in extra]).reshape(-1, 2); top_ = np.nan_to_num(road_top(over, .5) - T(over[:, 0], over[:, 1])) if len(over) else np.zeros(0); H += max(top_.max(initial=0), 0)      # the road below may itself be on a ramp
     s = np.r_[d, extra]; ids = n + [(i, k) for k in range(len(extra))]; o = np.argsort(s, kind='stable'); s = s[o]; ids = [ids[k] for k in o]
     for k in ids:
         if isinstance(k, tuple): high[k] = H
@@ -152,38 +188,45 @@ def lift(n):
     if n in high: return high[n]
     return top[comp[n]] * (dg[n] / (dg[n] + dh[n]) if n in dg else 1)
 nd = nb = 0; named, tips = defaultdict(list), defaultdict(list)          # centre lines of the bridges that landmarks.py models, and where each lands
-def title(i): return next((n for n in (lt[i].get('name'), lt[i].get('bridge:name')) if i in ds and n in landmarks.BRIDGES), '')
 for i in ds:
     if title(i): tips[title(i)] += [pts[i][0], pts[i][-1]]
 for n, v in tips.items(): v = np.array(v); far = np.hypot(*(v[:, None] - v[None]).transpose(2, 0, 1)); tips[n] = v[list(np.unravel_index(far.argmax(), far.shape))]
-for i in use:
-    ids, s = pos[i]; p = pts[i]; z = np.array([lift(n) for n in ids]); t = lt[i]
-    q, u, _ = resample(p, 6.); e = T(p[[0, -1], 0], p[[0, -1], 1]); rise = np.interp(u, s, z)
-    name = title(i)
+for i in [*use, *fixed]:
+    p = pts[i]; t = lt[i]
+    if i in fixed: q, u, zz = fixed[i]; z = np.zeros(2); ids, s = nl[i][:2], u[[0, -1]]
+    else: ids, s = pos[i]; z = np.array([lift(n) for n in ids])
+    if i not in fixed: q, u, _ = resample(p, 6.)
+    e = T(p[[0, -1], 0], p[[0, -1], 1]); rise = np.interp(u, s, z)
+    name = title(i) if i in ds else ''
     if name and landmarks.BRIDGES[name][5]: rise = rise * 0
     base = np.interp(u, [0, u[-1]], e) if rise.max() > 1 or i in ds else T(q[:, 0], q[:, 1])
-    zz = base + rise + .1; half = np.clip(num(t, 'width', 2.8 if i in ds else 2.2), 1.2, 8) / 2
+    if i not in fixed: zz = base + rise + .1
+    half = np.clip(num(t, 'width', 2.8 if i in ds else 2.2), 1.2, 8) / 2
     if name:
         _, _, _, half, level, _ = landmarks.BRIDGES[name]; half /= 2
         if level: far = np.hypot(*(q[:, None] - tips[name][None]).transpose(2, 0, 1)); k = np.clip(far.min(1) / 50, 0, 1); k = k * k * (3 - 2 * k); zz = T(*tips[name][far.argmin(1)].T) * (1 - k) + level * k + .1
     covered = t.get('covered') == 'yes'
     if steps(i) and abs(zz[-1] - zz[0]) > .4:
-        k = max(2, int(abs(zz[-1] - zz[0]) / .2)); v = np.linspace(0, u[-1], k + 1); h = np.linspace(zz[0], zz[-1], k + 1)
+        k = max(2, int(abs(zz[-1] - zz[0]) / .2)); v = np.linspace(u[0], u[-1], k + 1); h = np.linspace(zz[0], zz[-1], k + 1)
         x = np.c_[np.interp(v, u, q[:, 0]), np.interp(v, u, q[:, 1])]; l, r, _ = sides(x, half)
         for a in range(k):
             hi = max(h[a], h[a + 1]); lo = min(h[a], h[a + 1]); e = a if h[a + 1] > h[a] else a + 1
             quad(TREAD, (*r[a], hi), (*r[a + 1], hi), (*l[a + 1], hi), (*l[a], hi)); quad(SIDE, (*r[e], lo), (*l[e], lo), (*l[e], hi), (*r[e], hi))
         for e in (l, r): strip(SIDE, e, h - .35, e, h + .12)
         strip(SIDE, l, h - .35, r, h - .35); nb += 1
-    else: slab(DECK, q, zz, half, .55 if rise.max() > 1 else .3, SIDE); nd += 1
+    else: slab(DECK, q, zz, half, np.maximum(zz - T(q[:, 0], q[:, 1]) + .4, .3) if i in fixed and not yes(t, 'bridge') else .55 if rise.max() > 1 or i in fixed else .3, SIDE); nd += 1
     if name: named[name].append(np.c_[q, zz]); continue
+    if i in joined:
+        k = np.nonzero(zz - T(q[:, 0], q[:, 1]) > .6)[0]
+        if len(k) and k[-1] > k[0]: railing(q[k[0]:k[-1] + 1], zz[k[0]:k[-1] + 1], half - .05)
+        continue
     railing(q, zz, half - .05)
     if covered: cover(q, zz, half - .05, foot=0)
     if rise.max() > 2.5:
         for v in np.unique(np.r_[np.arange(1., u[-1], 14.), max(u[-1] - 1, 1)]):
             x, y, h, g = [np.interp(v, u, w) for w in (q[:, 0], q[:, 1], zz, base)]
             if h - g > 2.4 and not on_road(x, y): posts.append((x, y, .3, float(T(x, y)) - .5, h - .4))
-print('footbridge decks', nd, 'stairs', nb, 'crossing something', len(tall))
+print('pavements on road bridges', len(fixed)); print('footbridge decks', nd, 'stairs', nb, 'crossing something', len(tall))
 
 # --- covered walkways, outside buildings only
 B = gpd.read_parquet(f'{WORK}/buildings.parquet').reset_index(drop=True); solid = B.keep.values & ~(B.kind.values == 'roof') & (B.base.values <= 0)
@@ -207,7 +250,8 @@ for c, k, roof, taken in zip(xy, near, S.BUS_ROOF_NUM.astype(str), S.geometry.va
     if abs(off) > 30 or np.hypot(*(b - a)) < .5: continue
     sg = 1 if off >= 0 else -1; n = n * sg                     # n points from the road to the stop
     edge = max(HALF[t['highway']], num(t, 'lanes', 0) * 1.7)
-    c = c + n * max(edge + 1.9 - abs(off), 0); z = float(T(*c)) + .05
+    c = c + n * max(edge + 1.9 - abs(off), 0); z = float(T(*c)) + .05; up = road_top(c[None], 3.)[0]
+    if up > z + .5: continue                                    # the stop would hang beside a ramp
     kerb = c - n * 1.35; pole = kerb + d * 5.6
     posts.append((*pole, .05, z - .3, z + 3.)); box(SIGN, pole + d * .3, d, .3, .03, z + 2.3, z + 3.)
     if roof in ('0', 'NIL', 'None', 'nan', '') or len(roofs.query(shapely.Point(c).buffer(2), predicate='intersects')): continue

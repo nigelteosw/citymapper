@@ -21,10 +21,15 @@ export const NONE = 0xffffffff;
 
 export interface Stats { gpuMs: number; clusters: number; tris: number; scale: number }
 
+/** How a layer is drawn: with the moving city, with the city at rest (smoothed), or over a kept picture of the city at rest. */
+export type Way = 'quick' | 'smooth' | 'over';
+/** Something drawn after the city, with its own pipelines. */
+export interface Layer { prepare(cam: Camera, night: number): void; draw(p: GPURenderPassEncoder, way: Way): void }
+
 export class Renderer {
   readonly device: GPUDevice;
   readonly canvas: HTMLCanvasElement;
-  sun: Vec3 = [0, 0, 1]; mode = 0; selected = NONE; scale = 1;
+  sun: Vec3 = [0, 0, 1]; mode = 0; selected = NONE; selectedEnd = 0; scale = 1;
   /** Smooth edges with four samples a pixel. Costs up to half the frame, so it is dropped while the map moves. */
   smooth = true;
   stats: Stats = { gpuMs: 0, clusters: 0, tris: 0, scale: 1 };
@@ -36,6 +41,9 @@ export class Renderer {
   /** Frames handed to the GPU and not finished. */
   inflight = 0; private frame = 0;
   onStats?: () => void;
+  /** Still things drawn with the city, and moving things. While the view rests, the city is drawn once and kept, and only moving things are drawn over it. */
+  readonly scenery: Layer[] = []; private moving?: Layer; private held?: GPUTexture; private heldBind?: GPUBindGroup; private fresh = false; private blit?: GPURenderPipeline;
+  private shadows: GPUTextureView; private shadowSampler: GPUSampler; private night = 0;
 
   private ctx: GPUCanvasContext;
   private fmt: GPUTextureFormat;
@@ -94,6 +102,7 @@ export class Renderer {
     const hm = device.createTexture({ size: [m.gw, m.gh], format: 'r16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
     device.queue.writeTexture({ texture: hm }, toHalf(heights), { bytesPerRow: m.gw * 2 }, [m.gw, m.gh]);
     const sm = device.createTexture({ size: [SHADOW_SIZE, SHADOW_SIZE, CASCADES], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+    this.shadows = sm.createView({ dimension: '2d-array' }); this.shadowSampler = device.createSampler({ compare: 'greater-equal', magFilter: 'linear', minFilter: 'linear' });
     this.shadowViews = Array.from({ length: CASCADES }, (_, i) => sm.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
 
     const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, F = GPUShaderStage.FRAGMENT, V = GPUShaderStage.VERTEX;
@@ -108,7 +117,7 @@ export class Renderer {
       { binding: 0, resource: { buffer: this.viewBuf, size: 224 } }, { binding: 1, resource: { buffer: this.sceneBuf } }, { binding: 2, resource: { buffer: this.clusters } },
       { binding: 3, resource: { buffer: this.visible } }, { binding: 4, resource: { buffer: this.buildings } }];
     this.depthBind = device.createBindGroup({ layout: depthL, entries: baseE });
-    const litE: GPUBindGroupEntry[] = [...baseE, { binding: 5, resource: sm.createView({ dimension: '2d-array' }) }, { binding: 6, resource: device.createSampler({ compare: 'greater-equal', magFilter: 'linear', minFilter: 'linear' }) },
+    const litE: GPUBindGroupEntry[] = [...baseE, { binding: 5, resource: this.shadows }, { binding: 6, resource: this.shadowSampler },
       { binding: 7, resource: hm.createView() }, { binding: 8, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' }) }];
     const nearest = device.createSampler();
     this.bindLit = (zones, far, plan) => device.createBindGroup({ layout: litL, entries: [...litE, { binding: 9, resource: zones.createView({ dimension: '2d-array' }) }, { binding: 10, resource: far.createView() }, { binding: 11, resource: { buffer: plan } }, { binding: 12, resource: nearest }] });
@@ -145,6 +154,25 @@ export class Renderer {
     this.cullBind = device.createBindGroup({ layout: this.cullPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.viewBuf, size: 224 } }, { binding: 1, resource: { buffer: this.clusters } }, { binding: 2, resource: { buffer: this.visible } }, { binding: 3, resource: { buffer: this.args } }] });
     if (timing) this.ts = { set: device.createQuerySet({ type: 'timestamp', count: 2 }), resolve: buf('tsR', 16, U.QUERY_RESOLVE | U.COPY_SRC), read: buf('tsM', 16, U.MAP_READ | U.COPY_DST), busy: false };
   }
+
+  // --- layers
+  /** Bindings 0 to 3 are the view, the scene, the shadow maps and their sampler; a layer's own buffers follow. */
+  layerLayout(own: GPUBufferBindingLayout[]): GPUBindGroupLayout {
+    const visibility = GPUShaderStage.VERTEX; return this.device.createBindGroupLayout({ entries: [{ binding: 0, visibility, buffer: { type: 'uniform', minBindingSize: 224 } }, { binding: 1, visibility, buffer: { type: 'uniform' } },
+      { binding: 2, visibility, texture: { sampleType: 'depth', viewDimension: '2d-array' } }, { binding: 3, visibility, sampler: { type: 'comparison' } }, ...own.map((buffer, i) => ({ binding: 4 + i, visibility, buffer }))] });
+  }
+  layerBind(layout: GPUBindGroupLayout, own: GPUBuffer[]): GPUBindGroup {
+    return this.device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: this.viewBuf, size: 224 } }, { binding: 1, resource: { buffer: this.sceneBuf } }, { binding: 2, resource: this.shadows }, { binding: 3, resource: this.shadowSampler }, ...own.map((buffer, i) => ({ binding: 4 + i, resource: { buffer } }))] });
+  }
+  /** One pipeline for each vertex function and way of drawing. Colours are premultiplied; those without cover add light. `light` is the entry that is only light, and so hides nothing. */
+  async layerPipes(module: GPUShaderModule, layout: GPUBindGroupLayout, entries: string[], cull: boolean, light = -1): Promise<Record<Way, GPURenderPipeline[]>> {
+    const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, pipes = (count: number, depthWriteEnabled: boolean) => Promise.all(entries.map((entryPoint, i) => this.device.createRenderPipelineAsync({
+      layout: this.device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module, entryPoint }, fragment: { module, entryPoint: 'fs', targets: [{ format: this.fmt, blend: { color: blend, alpha: blend } }] },
+      primitive: { cullMode: cull ? 'back' : 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: depthWriteEnabled && i !== light, depthCompare: 'greater-equal' } })));
+    const [quick, smooth, over] = await Promise.all([pipes(1, true), pipes(SAMPLES, true), pipes(SAMPLES, false)]); return { quick, smooth, over };
+  }
+  /** Draw this layer every frame, or stop and free what that needed. */
+  setMoving(layer?: Layer) { this.moving = layer; this.fresh = false; if (!layer) { this.held?.destroy(); this.held = undefined; } }
 
   /** Append one level of a tile to the arenas. b0 is the tile's first global building id, the same for all its levels. */
   addTile(t: TileData, b0: number) {
@@ -185,9 +213,20 @@ export class Renderer {
     // Each kind of frame keeps its own targets, so that stopping and starting does not allocate.
     const fits = (t?: GPUTexture) => t?.width === w && t.height === h, usage = GPUTextureUsage.RENDER_ATTACHMENT;
     if (this.rough) { if (!fits(this.depth1)) { this.depth1?.destroy(); this.depth1 = this.device.createTexture({ size: [w, h], format: DEPTH, usage }); } return; }
+    if (this.moving && !fits(this.held)) {
+      this.held?.destroy(); this.held = this.device.createTexture({ label: 'held', size: [w, h], format: this.fmt, usage: usage | GPUTextureUsage.TEXTURE_BINDING });
+      this.blit ??= this.makeBlit(); this.heldBind = this.device.createBindGroup({ layout: this.blit.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.held.createView() }] });
+    }
     if (fits(this.msaa)) return;
     this.msaa?.destroy(); this.depth?.destroy(); const o = { size: [w, h], sampleCount: SAMPLES, usage };
     this.msaa = this.device.createTexture({ ...o, format: this.fmt }); this.depth = this.device.createTexture({ ...o, format: DEPTH });
+  }
+
+  private makeBlit() {
+    const module = this.device.createShaderModule({ code: `@group(0) @binding(0) var held: texture_2d<f32>;
+      @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0); }
+      @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f { return textureLoad(held, vec2u(p.xy), 0); }` });
+    return this.device.createRenderPipeline({ layout: 'auto', vertex: { module }, fragment: { module, targets: [{ format: this.fmt }] }, multisample: { count: SAMPLES }, depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'always' } });
   }
 
   private writeView(i: number, vp: Mat4, eye: Vec3, pl: number[][], px: number, isOrtho: boolean) {
@@ -233,7 +272,7 @@ export class Renderer {
     const t = Math.tan(FOV / 2), a = t * cam.w / cam.h;
     f.set([...cam.right.map((v) => v * a), 0, ...cam.up.map((v) => v * t), 0, ...cam.fwd, 0], 72);
     f.set([this.m.x0, this.m.y0, this.m.cell, 0, this.canvas.width, h], 84);
-    u[90] = this.mode; u[91] = this.selected; f[92] = night; f[93] = eye[2];
+    this.night = night; u[90] = this.mode; u[91] = this.selected; f[92] = night; f[93] = eye[2]; u[94] = this.selectedEnd;
     this.device.queue.writeBuffer(this.sceneBuf, 0, f);
   }
 
@@ -257,17 +296,37 @@ export class Renderer {
       const view = this.shadowViews[i]!, p = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } });
       this.drawAll(p, this.shadow, this.depthBind, 1 + i); p.end();
     }
-    const rough = this.rough, out = this.ctx.getCurrentTexture().createView(), clear = { loadOp: 'clear' as const, clearValue: [0, 0, 0, 1] };
+    const rough = this.rough, keep = !rough && !!this.moving, out = keep ? this.held!.createView() : this.ctx.getCurrentTexture().createView(), clear = { loadOp: 'clear' as const, clearValue: [0, 0, 0, 1] };
     const p = enc.beginRenderPass({
       colorAttachments: [rough ? { ...clear, view: out, storeOp: 'store' } : { ...clear, view: this.msaa!.createView(), resolveTarget: out, storeOp: 'discard' }],
-      depthStencilAttachment: { view: (rough ? this.depth1 : this.depth)!.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' },
-      ...(time ? { timestampWrites: { querySet: ts!.set, endOfPassWriteIndex: 1 } } : {}),
+      depthStencilAttachment: { view: (rough ? this.depth1 : this.depth)!.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: keep ? 'store' : 'discard' },
+      ...(time && !keep ? { timestampWrites: { querySet: ts!.set, endOfPassWriteIndex: 1 } } : {}),
     });
     const lit = rough ? this.quick!.lit : this.lit, back = rough ? this.quick!.back : this.back;
     this.drawAll(p, lit, this.litBind, 0);
-    p.setPipeline(back[0]!); p.draw(6); p.setPipeline(back[1]!); p.draw(3); p.end();
+    p.setPipeline(back[0]!); p.draw(6); p.setPipeline(back[1]!); p.draw(3);
+    const way = rough ? 'quick' : 'smooth'; for (const l of this.scenery) { l.prepare(cam, this.night); l.draw(p, way); }
+    if (rough && this.moving) { this.moving.prepare(cam, this.night); this.moving.draw(p, way); } p.end();
+    this.fresh = keep; if (keep) this.over(enc, cam, time);
+    this.send(enc, time, true);
+  }
+  /** Only what moves has changed since the last frame, which was of the city at rest: draw that over the kept picture. */
+  animate(cam: Camera) {
+    if (!this.fresh) return this.render(cam);
+    const enc = this.device.createCommandEncoder(), time = !!this.ts && !this.ts.busy; this.over(enc, cam, time, true); this.send(enc, time, false);
+  }
+  private over(enc: GPUCommandEncoder, cam: Camera, time: boolean, alone = false) {
+    this.moving!.prepare(cam, this.night);
+    const p = enc.beginRenderPass({
+      colorAttachments: [{ view: this.msaa!.createView(), resolveTarget: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'discard' }], depthStencilAttachment: { view: this.depth!.createView(), depthReadOnly: true },
+      ...(time ? { timestampWrites: { querySet: this.ts!.set, ...(alone ? { beginningOfPassWriteIndex: 0 } : {}), endOfPassWriteIndex: 1 } } : {}) });
+    p.setPipeline(this.blit!); p.setBindGroup(0, this.heldBind!); p.draw(3); this.moving!.draw(p, 'over'); p.end();
+  }
+  /** Hand a frame to the GPU, and read back how long it took and what it drew. */
+  private send(enc: GPUCommandEncoder, time: boolean, whole: boolean) {
+    const ts = this.ts;
     if (time) { enc.resolveQuerySet(ts!.set, 0, 2, ts!.resolve, 0); enc.copyBufferToBuffer(ts!.resolve, 0, ts!.read, 0, 16); }
-    const stat = !this.statBusy; if (stat) enc.copyBufferToBuffer(this.args, 0, this.statRead, 0, DRAWS * ARGS * 4);
+    const stat = whole && !this.statBusy; if (stat) enc.copyBufferToBuffer(this.args, 0, this.statRead, 0, DRAWS * ARGS * 4);
     const t0 = performance.now(), alone = this.inflight === 0; this.device.queue.submit([enc.finish()]); this.inflight++;
     void this.device.queue.onSubmittedWorkDone().catch(() => {}).then(() => { this.inflight--; if (!ts && alone) { this.stats.gpuMs = performance.now() - t0; } });
     this.stats.scale = this.scale;

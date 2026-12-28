@@ -25,6 +25,8 @@ export interface Manifest {
   tile: number; x0: number; y0: number; cell: number; gw: number; gh: number;
   /** Metres: level k holds things that show no more than a wall of size cuts[k - 1] does. */
   cuts: number[]; tiles: TileInfo[]; totals: number[]; heightSources: number[]; sources: [string, string][]; v: string;
+  /** Checksums of traffic.bin and lamps.bin, if pipeline/streets.py has run. */
+  streets?: { traffic: string; lamps: string };
 }
 export interface TileData { buildings: Uint32Array; prims: [Uint32Array, Uint32Array, Uint32Array, Uint32Array]; clusters: Uint32Array }
 

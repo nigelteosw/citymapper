@@ -6,13 +6,16 @@ struct View {
 struct Scene {
   shadow: array<mat4x4f, 3>, radii: vec4f,
   sun: vec4f, sunCol: vec4f, skyTop: vec4f, skyLow: vec4f, ground: vec4f,
-  inv0: vec4f, inv1: vec4f, inv2: vec4f, grid: vec4f, viewport: vec2f, mode: u32, selected: u32, night: f32, eyeZ: f32,
+  inv0: vec4f, inv1: vec4f, inv2: vec4f, grid: vec4f, viewport: vec2f, mode: u32, selected: u32, night: f32, eyeZ: f32, selectedEnd: u32,
 }
 struct Cluster { first: u32, info: u32, lod: f32, bbase: u32, lo: vec3f, ox: f32, hi: vec3f, oy: f32 }
 struct Building { wall: u32, roof: u32, size: u32, extra: u32 }
 fn unXY(p: u32) -> vec2f { return vec2f(f32(p & 0xffffu), f32(p >> 16u)) / 32.0 - 512.0; }
 fn unZ(z: u32) -> f32 { return f32(z & 0xffffu) * 0.01 - 60.0; }
 `;
+
+/** The structs every shader shares, for layers drawn over the city. */
+export const DRAWN = COMMON;
 
 export const CULL = COMMON + /* wgsl */`
 @group(0) @binding(0) var<uniform> view: View;
@@ -244,19 +247,8 @@ export const PICK = DRAW + ENTRY + /* wgsl */`
 @fragment fn fsPickWall(v: WallV) -> @location(0) u32 { return v.id; }
 @fragment fn fsPick(v: FaceV) -> @location(0) u32 { return select(0xffffffffu, v.id, v.mat == 0u); }`;
 
-export const LIT = DRAW + ENTRY + /* wgsl */`
-@group(0) @binding(5) var shadowMap: texture_depth_2d_array;
-@group(0) @binding(6) var shadowSamp: sampler_comparison;
-@group(0) @binding(7) var heightMap: texture_2d<f32>;
-@group(0) @binding(8) var linSamp: sampler;
-// Master Plan overlay: zone numbers up close, averaged colours far away. Pipelines are built without it until it is switched on.
-override OVERLAY: bool = false;
-struct Plan { origin: vec2f, cell: f32, half: f32, size: vec2f, coarse: f32, mute: f32, colours: array<vec4f, 64> }
-@group(0) @binding(9) var planZones: texture_2d_array<u32>;
-@group(0) @binding(10) var planFar: texture_2d<f32>;
-@group(0) @binding(11) var<uniform> plan: Plan;
-@group(0) @binding(12) var planSamp: sampler;
-
+/** Sunlight, sky, haze and tone. Needs `view`, `scene`, `shadowMap` and `shadowSamp`. */
+export const LIGHT = /* wgsl */`
 fn rgb(c: u32) -> vec3f { let v = vec3f(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0; return v * v; }
 fn hex(c: u32) -> vec3f { return rgb(c); }
 
@@ -294,6 +286,22 @@ fn finish(c: vec3f, rel: vec3f) -> vec4f {
 }
 fn ambient(n: vec3f) -> vec3f { return mix(scene.ground.rgb, scene.skyTop.rgb * 0.55 + scene.skyLow.rgb * 0.45, n.z * 0.5 + 0.5) * 0.62; }
 
+`;
+
+export const LIT = DRAW + ENTRY + /* wgsl */`
+@group(0) @binding(5) var shadowMap: texture_depth_2d_array;
+@group(0) @binding(6) var shadowSamp: sampler_comparison;
+@group(0) @binding(7) var heightMap: texture_2d<f32>;
+@group(0) @binding(8) var linSamp: sampler;
+// Master Plan overlay: zone numbers up close, averaged colours far away. Pipelines are built without it until it is switched on.
+override OVERLAY: bool = false;
+struct Plan { origin: vec2f, cell: f32, half: f32, size: vec2f, coarse: f32, mute: f32, colours: array<vec4f, 64> }
+@group(0) @binding(9) var planZones: texture_2d_array<u32>;
+@group(0) @binding(10) var planFar: texture_2d<f32>;
+@group(0) @binding(11) var<uniform> plan: Plan;
+@group(0) @binding(12) var planSamp: sampler;
+
+` + LIGHT + /* wgsl */`
 /** Tint a surface by the zone under it. back is how far (m) to look behind a wall, so its own parcel is read, not the road's; walls and trees take the nearest cell as it is. */
 fn zoned(base: vec3f, rel: vec3f, back: vec2f, strength: f32, nearest: bool) -> vec3f {
   if (!OVERLAY) { return base; }
@@ -383,7 +391,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   let e = vec2f(-v.normal.y, v.normal.x);
   let dn = max(-dot(v.rel, v.normal), 1e-3); let ray = clamp(vec2f(dot(v.rel.xy, e), v.rel.z) / dn, vec2f(-6.0), vec2f(6.0));
   let sn = max(dot(scene.sun.xyz, v.normal), 0.02); let sun = clamp(vec2f(dot(scene.sun.xy, e), scene.sun.z) / sn, vec2f(-8.0), vec2f(8.0));
-  let tower = kind == 3u && H > 45.0; let flats = kind == 1u || (kind == 0u && H > 14.0);
+  let masonry = kind == 3u && ((b.wall >> 29u) & 1u) == 1u; let tower = kind == 3u && H > 45.0 && !masonry; let flats = kind == 1u || (kind == 0u && H > 14.0);
   let ground = floor_ < 1.0; let edge = select(1.0, 0.0, L < 1.2);
 
   var bay = 3.0; var lo = vec2f(0.7, 0.95); var hi = vec2f(2.3, fh - 0.45); var d = 0.18;
@@ -406,6 +414,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
     if (fract((k + floor(rnd * 3.0)) / 3.0) < 0.3) { lo = vec2f(0.15, 0.2); hi = vec2f(4.05, fh - 0.25); d = 1.3; solid = 1.05; frame = 0.07; split = 2.0; }
     else { lo.x = 0.7; hi.x = 3.5; lo.y = 0.7; split = 2.0; }
   } else if (tower) { bay = 1.5; lo = vec2f(0.05, 0.75); hi = vec2f(1.45, fh - 0.06); d = 0.07; frame = 0.0; gloss = 1.0; glass = mix(hex(0x54758cu), hex(0x64827eu), rnd); split = 0.0; }
+  else if (masonry && H > 20.0) { bay = 3.0; lo = vec2f(0.75, 1.0); hi = vec2f(2.25, fh - 0.75); split = 0.0; gloss = 0.6; }
   else if (kind == 3u) { bay = select(3.6, 7.5, rn2 > 0.5); lo = vec2f(0.25, 1.0); hi = vec2f(bay - 0.25, fh - 0.5); split = 2.0; gloss = 0.6; }
   else if (kind == 4u) { bay = 6.0; lo = vec2f(0.3, 1.5); hi = vec2f(5.7, fh - 0.6); split = 3.0; }
   else if (kind == 8u) { bay = 8.0; lo = vec2f(0.2, 1.1); hi = vec2f(7.8, fh - 0.35); d = 5.0; glass = hex(0x3a3c3fu); gloss = 0.0; frame = 0.0; split = 0.0; }
@@ -473,7 +482,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   var s = facade(v, b, fw);
   if (scene.mode != 0u && v.id != 0u && ((b.wall >> 24u) & 15u) != 13u) { s.col = themed(b, s.col) * (0.7 + 0.3 * dot(s.col, vec3f(0.4))); s.gloss = 0.0; }
   if (scene.mode == 0u) { s.col = zoned(s.col, v.rel, -2.5 * v.normal.xy, 0.4, true); }
-  if (v.id == scene.selected) { s.col = mix(s.col, hex(0xff7a1au), 0.65); }
+  if (v.id >= scene.selected && v.id < scene.selectedEnd) { s.col = mix(s.col, hex(0xff7a1au), 0.65); }
   let sun = sunlight(v.rel, v.normal) * s.shade;
   var c = s.col * (ambient(v.normal) * (1.0 - s.bump) + scene.sunCol.rgb * sun);
   let dir = normalize(v.rel); let r = reflect(dir, v.normal);
@@ -498,9 +507,9 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
     c = select(tint, rgb(b.roof), (b.roof & 0x40000000u) != 0u);
     let far = 1.0 - smoothstep(150.0, 900.0, length(v.rel));
     if (n.z > 0.98) { if (far > 0.0) { c *= 1.0 - 0.13 * far * noise(v.uv * 0.35) - 0.06 * far * noise(v.uv * 2.1); } }
-    else if (kind != 13u) { let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let t = abs(fract(dot(v.uv, e2) / 0.35) - 0.5) * 2.0; c *= 1.0 - 0.16 * far * far * t; }   // tile courses
+    else if (kind != 13u && abs(n.z) > 0.2) { let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let t = abs(fract(dot(v.uv, e2) / 0.35) - 0.5) * 2.0; c *= 1.0 - 0.16 * far * far * t; }   // tile courses
     c = themed(b, c); if (scene.mode == 0u) { c = zoned(c, v.rel, vec2f(0.0), 0.6, false); }
-    if (v.id == scene.selected) { c = mix(c, hex(0xff7a1au), 0.65); }
+    if (v.id >= scene.selected && v.id < scene.selectedEnd) { c = mix(c, hex(0xff7a1au), 0.65); }
   } else {
     var s = surface(v.mat, v.uv, v.rel); if (v.mat >= 32u && v.mat <= 36u && v.id != 0u) { s = paint(s, v, fw); }
     c = s.col; glow = s.glow;

@@ -1,14 +1,15 @@
 """Ground cover polygons, road markings, elevated decks, trees. Writes data/work/ground.pkl."""
-import heapq
 import json
-import math
 import pickle
 from collections import defaultdict
 import geopandas as gpd
 import numpy as np
 import shapely
+import shapely.ops
 import landmarks
+import decks as D
 from common import *
+from network import RANK, RC, Network, check, hidden, isbridge, kind, width
 
 T = Terrain()
 # material ids are shared with src/shaders.ts; higher draws on top
@@ -16,8 +17,6 @@ M = dict(land=1, abroad=2, grass=3, park=4, forest=5, sand=6, golf=7, wetland=8,
          runway=13, taxi=14, path=15, service=16, minor=17, major=18, express=19, rail=20,
          turf=21, pond=23, tidal=24)          # 21 and up are stacked by layer() in the shader
 MARK, CROSS = 25, 26            # road surface with lane lines, and pedestrian crossings
-DECK_TOP = {'express': 32, 'major': 33, 'minor': 34, 'service': 34, 'path': 35, 'rail': 36}
-DECK_SIDE = 37
 
 A = gpd.read_parquet(f'{WORK}/areas.parquet'); at = [json.loads(s) for s in A.tags]
 L = gpd.read_parquet(f'{WORK}/lines.parquet'); lt = [json.loads(s) for s in L.tags]
@@ -62,25 +61,21 @@ for g, f, name in zip(sla.geometry, sla.FOLDERPATH, sla.NAME.fillna('')):
     if f == 'Layers/Hydrographic': polys[wet(g, name)].append(g)
     elif f == 'Layers/Parks_NaturalReserve': polys['park'].append(g)
 
-RC = {'motorway': ('express', 14), 'trunk': ('express', 11), 'motorway_link': ('express', 7), 'trunk_link': ('express', 7),
-      'primary': ('major', 10.5), 'secondary': ('major', 9), 'primary_link': ('major', 6.5), 'secondary_link': ('major', 6), 'tertiary': ('minor', 8), 'tertiary_link': ('minor', 6),
-      'residential': ('minor', 6.5), 'unclassified': ('minor', 6.5), 'living_street': ('minor', 5.5), 'busway': ('minor', 7), 'raceway': ('major', 12), 'road': ('minor', 6),
-      'service': ('service', 4.2), 'track': ('path', 3), 'pedestrian': ('path', 5), 'footway': ('path', 2), 'path': ('path', 1.6), 'cycleway': ('path', 2.6), 'steps': ('path', 2.2), 'bridleway': ('path', 2)}
-ribbons, bridges = defaultdict(list), []
+nodes_ = [json.loads(n) for n in L.nodes]; NET = Network(L, lt, nodes_, T); print('network', check(NET))
+def level_parts(i):
+    """Stretches of way i that stay on the ground."""
+    if i not in NET.ways: return [(0., L.geometry.iloc[i].length)]
+    end = NET.ways[i][0][-1]; at_ = 0.; out = []
+    for a, b in NET.raised(i) + [(end, end)]:
+        if a - at_ > .5: out.append((at_, a))
+        at_ = b
+    return out
+ribbons = defaultdict(list)
 for i, (g, t) in enumerate(zip(L.geometry, lt)):
-    h, r = t.get('highway'), t.get('railway')
-    if t.get('tunnel', 'no') not in ('no',) or t.get('indoor') == 'yes' or t.get('location') == 'underground': continue
-    try: layer = float(t.get('layer', 0))
-    except ValueError: layer = 0
-    if layer < 0: continue
-    if h in RC:
-        c, w = RC[h]
-        try: w = max(w, float(t['lanes']) * 3.4 + .6) if c != 'path' else w
-        except (KeyError, ValueError): pass
-        try: w = float(t['width']) if 1 < float(t['width']) < 60 else w
-        except (KeyError, ValueError): pass
-        if h == 'footway' and t.get('footway') in ('crossing',): continue
-    elif r in ('rail', 'light_rail', 'subway', 'monorail', 'narrow_gauge'): c, w = 'rail', 5.0 if r != 'monorail' else 2
+    if hidden(t): continue
+    if k := kind(t):
+        c, w = k
+        if c == 'path' and (t.get('footway') == 'crossing' or isbridge(t)): continue      # painted below, or built by street.py
     elif t.get('aeroway') == 'runway': c, w = 'runway', 60
     elif t.get('aeroway') == 'taxiway': c, w = 'taxi', 23
     elif t.get('waterway') in ('river', 'canal') and 'width' in t:
@@ -88,9 +83,8 @@ for i, (g, t) in enumerate(zip(L.geometry, lt)):
         except ValueError: pass
         continue
     else: continue
-    if t.get('bridge', 'no') != 'no' and c == 'path': continue      # street.py builds these
-    if t.get('bridge', 'no') != 'no' and c not in ('runway', 'taxi'): bridges.append((i, c, w, max(layer, 1)))
-    else: ribbons[(c, round(w, 1))].append(g)
+    parts = level_parts(i); whole = len(parts) == 1 and parts[0][1] - parts[0][0] > g.length - .1
+    ribbons[(c, round(w, 1))] += [g] if whole else [shapely.ops.substring(g, a, b) for a, b in parts]
 for (c, w), gs in ribbons.items():
     polys[c] += list(shapely.buffer(np.array(gs), w / 2, quad_segs=2, cap_style='round'))
 
@@ -108,17 +102,8 @@ def style(t, c, w):
     if h in ('motorway', 'trunk'): return n, EXPRESS
     one = t.get('oneway') == 'yes' or h.endswith('_link')
     return n, ONEWAY if one else TWOWAY if n > 1 else PLAIN
-RANK = dict(path=0, service=1, minor=2, major=3, express=4)
-def width(t, c, w):
-    try: w = max(w, float(t['lanes']) * 3.4 + .6) if c != 'path' else w
-    except (KeyError, ValueError): pass
-    try: w = float(t['width']) if 1 < float(t['width']) < 60 else w
-    except (KeyError, ValueError): pass
-    return w
-hidden = lambda t: t.get('tunnel', 'no') != 'no' or t.get('indoor') == 'yes' or t.get('location') == 'underground' or str(t.get('layer', '0')).startswith('-')
-isbridge = lambda t: t.get('bridge', 'no') != 'no'
-nodes_ = [json.loads(n) for n in L.nodes]; coords = [shapely.get_coordinates(g) for g in L.geometry]
-drive = [i for i, t in enumerate(lt) if t.get('highway') in RC and RC[t['highway']][0] != 'path' and not hidden(t)]
+coords = NET.xy
+drive = [i for i, t in enumerate(lt) if i in NET.ways and NET.cls[i] != 'rail']
 at_node = defaultdict(list)
 for i in drive:
     c, w = RC[lt[i]['highway']]; w = width(lt[i], c, w)
@@ -137,9 +122,8 @@ def gaps(i, c):
     return out, d
 signal = [g for g, t in zip(L.geometry, lt) if t.get('footway') == 'crossing' and t.get('crossing') == 'traffic_signals']
 SIG = shapely.STRtree(signal)
-def level_step(p):
-    """Longest quad that still lies flat on the terrain here."""
-    m = (p[1:] + p[:-1]) / 2; z = T(p[:, 0], p[:, 1]); return np.abs(T(m[:, 0], m[:, 1]) - (z[1:] + z[:-1]) / 2).max() < .04
+def height(i, n):
+    d, _, _, h = NET.ways[i]; return float(np.interp(shapely.line_locate_point(L.geometry.iloc[i], shapely.Point(coords[i][nodes_[i].index(n)])), d, h))
 def along(p, d, a, b, step):
     s = np.unique(np.r_[a, d[(d > a + .3) & (d < b - .3)], np.arange(a, b, step)[1:], b]); s = s[np.r_[True, np.diff(s) > .2]]
     return s, np.c_[np.interp(s, d, p[:, 0]), np.interp(s, d, p[:, 1])]
@@ -149,33 +133,42 @@ def edges(q, half):
     m = a + b; m /= np.maximum(np.hypot(*m.T), 1e-6)[:, None]; k = 1 / np.clip((m * a).sum(1), .6, 1)
     n = np.c_[-m[:, 1], m[:, 0]] * (half * k)[:, None]; return q + n, q - n
 mq, mi, mm = [], [], []          # quads (right a, right b, left b, left a), info, material
+def level_step(q, half):
+    """Whether quads this long still lie flat on the terrain, down the middle and along both edges."""
+    for p in (q, *edges(q, half)):
+        m = (p[1:] + p[:-1]) / 2; z = T(p[:, 0], p[:, 1])
+        if np.abs(T(m[:, 0], m[:, 1]) - (z[1:] + z[:-1]) / 2).max() > .04: return False
+    return True
 def paint(p, d, a, b, n, half, st, mat, stop=(0, 0)):
     if b - a < 1.5: return
     s, q = along(p, d, a, b, 30.)
-    if not level_step(q): s, q = along(p, d, a, b, 8.)
+    if not level_step(q, half): s, q = along(p, d, a, b, 8.)
     l, r = edges(q, half); e = len(s) - 1
     mq.append(np.stack([r[:-1], r[1:], l[1:], l[:-1]], 1)); mm.extend([mat] * e)
     mi.extend(info(v % 12, n, half, st, (stop[0] if k == 0 else 0) | (stop[1] if k == e - 1 else 0) << 1) for k, v in enumerate(s[:-1]))
 for i, (p, t) in enumerate(zip(coords, lt)):
-    if hidden(t) or isbridge(t): continue
+    if hidden(t) or isbridge(t) and kind(t) and kind(t)[0] == 'path': continue
     if t.get('footway') == 'crossing':
         st = ZEBRA if t.get('crossing') in ('zebra', 'uncontrolled', 'marked') else SIGNAL if t.get('crossing') == 'traffic_signals' else None
         d = np.r_[0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))]
+        if any(height(j, n) > .3 for n in nodes_[i] for j, *_ in at_node[n]): continue      # the road climbs away here
         if st is not None and 3 < d[-1] < 60: paint(p, d, 0, d[-1], 1, 1.6, st, CROSS)
         continue
-    h, r = t.get('highway'), t.get('railway')
-    if h in RC: c, w = RC[h]; w = width(t, c, w)
-    elif r in ('rail', 'light_rail', 'subway', 'narrow_gauge'): c, w = 'rail', 5.
-    else: continue
+    if i not in NET.ways or t.get('railway') == 'monorail': continue
+    c, w = NET.cls[i], NET.half[i] * 2
     n, st = style(t, c, w)
     if st == PLAIN: continue
     if c == 'rail': g, d = [], np.r_[0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))]
     else: g, d = gaps(i, c)
-    at_ = 0.; first = 0
+    at_ = 0.; first = 0; flat_ = level_parts(i)
     for u, k in sorted(g) + [(d[-1] + 1e9, 0)]:
         end = min(u - k, d[-1])
         lit = u < 1e8 and end > at_ and len(SIG.query(shapely.Point(np.interp(u, d, p[:, 0]), np.interp(u, d, p[:, 1])).buffer(32), predicate='intersects')) > 0
-        paint(p, d, at_, end, n, w / 2, st, MARK, (first, int(lit))); at_ = max(u + k, at_); first = int(lit)
+        for a, b in flat_:
+            a, b = max(a, at_), min(b, end); paint(p, d, a, b, n, w / 2, st, MARK, (first if a == at_ else 0, int(lit) if b == end else 0))
+        if c == 'express' and u < 1e8:                                  # a link's bare stretch at a junction, in the same asphalt as the rest
+            for a, b in flat_: paint(p, d, max(a, end, 0), min(b, u + k, d[-1]), 0, w / 2, PLAIN, MARK)
+        at_ = max(u + k, at_); first = int(lit)
 print('marking quads', len(mi))
 
 # --- planted verges beside roads and lawns between flats, left out where the ground is paved over
@@ -183,84 +176,11 @@ paved = shapely.union_all([g for g, t in zip(A.geometry, at) if t.get('landuse')
 verge = [g.buffer(w / 2 + v, quad_segs=2, cap_style='flat') for (c, w), gs in ribbons.items() if c in ('express', 'major', 'minor') for v in [dict(express=8, major=5.5, minor=3)[c]] for g in gs]
 verge = np.array(verge, dtype=object); verge = verge[~shapely.intersects(paved, verge)]
 polys['turf'] = list(verge) + [g for g, t in zip(A.geometry, at) if t.get('landuse') == 'residential' or t.get('leisure') == 'golf_course']
-print({k: len(v) for k, v in polys.items()}, 'bridges', len(bridges))
+print({k: len(v) for k, v in polys.items()})
 
-# --- elevated decks: rise from the ends that touch ground, at a limited grade, to 6 m per layer
-adj, at_ground = defaultdict(list), set()
-bset = {b[0] for b in bridges}
-nl = nodes_
-deck_nodes = {n for i in bset for n in (nl[i][0], nl[i][-1])}
-for i in range(len(L)):
-    if i in bset: continue
-    if any(k in lt[i] for k in ('highway', 'railway')): at_ground.update(deck_nodes.intersection(nl[i]))
-xy = {}
-for i, c, w, layer in bridges:
-    p = shapely.get_coordinates(L.geometry.iloc[i]); n = nl[i]
-    if len(p) != len(n): n = nl[i] = [(i, k) for k in range(len(p))]
-    d = np.hypot(*np.diff(p, axis=0).T)
-    gr = .045 if c == 'rail' else .07 if c != 'path' else .5
-    for a, b, s, u, v in zip(n[:-1], n[1:], d, p[:-1], p[1:]):
-        adj[a].append((b, s * gr)); adj[b].append((a, s * gr)); xy[a], xy[b] = u, v
-lift, pq = {}, [(0., n) for n in at_ground if n in adj]
-pq = [(0., str(n), n) for _, n in pq]; heapq.heapify(pq)
-while pq:
-    d, _, n = heapq.heappop(pq)
-    if n in lift: continue
-    lift[n] = d
-    if d > 40: continue
-    for m, c in adj[n]:
-        if m not in lift: heapq.heappush(pq, (d + c, str(m), m))
-decks, piers = [], []      # (mat, 3 points, info) and (x, y, half, z0, z1)
-CONCRETE, PARAPET = DECK_SIDE, 45
-under = [g.buffer(width(t, *RC[t['highway']]) / 2 + 1.2, cap_style='flat') for g, t in zip(L.geometry, lt) if t.get('highway') in RC and RC[t['highway']][0] != 'path' and not isbridge(t) and not hidden(t)]
-UNDER = shapely.STRtree(under)
-SECOND = np.uint32(1 << 26)          # set on the second triangle of a painted quad, so the shader can tell its corners apart
-def face(mat, a, b, c, d, w=0): decks.extend(((mat, (a, b, c), w), (mat, (a, c, d), w and w | SECOND)))
-def pier(c, n, w, zg, zt):
-    """A hammerhead: octagonal column under a crosshead that tapers out to carry the girder."""
-    t = np.array([n[1], -n[0]]); r = .85 if w < 8 else 1.1; at = [0.] if w < 17 else [-w * .27, w * .27]; arm = w * .36 if len(at) == 1 else w * .2
-    for o in at:
-        q = c + n * o; ring = [q + r * (math.cos(k * math.pi / 4 + .39) * t + math.sin(k * math.pi / 4 + .39) * n) for k in range(8)]
-        for k in range(8): a, b = ring[k], ring[(k + 1) % 8]; face(CONCRETE, (*a, zg - 1), (*b, zg - 1), (*b, zt), (*a, zt))
-        piers.append((*q, r * .6, zg - 1, zt))                          # solid core, which walkers bump into
-        lo = min(2.4, (zt - zg) * .4); P = lambda e, f, z: (*(q + n * e + t * f), z)
-        for f in (-1, 1): face(CONCRETE, P(-r, f, zt - lo), P(r, f, zt - lo), P(arm, f, zt - .7), P(-arm, f, zt - .7)); face(CONCRETE, P(-arm, f, zt - .7), P(arm, f, zt - .7), P(arm, f, zt), P(-arm, f, zt))
-        for e in (-1, 1): face(CONCRETE, P(e * r, -1, zt - lo), P(e * r, 1, zt - lo), P(e * arm, 1, zt - .7), P(e * arm, -1, zt - .7)); face(CONCRETE, P(e * arm, -1, zt - .7), P(e * arm, 1, zt - .7), P(e * arm, 1, zt), P(e * arm, -1, zt))
-for i, c, w, layer in bridges:
-    p = shapely.get_coordinates(L.geometry.iloc[i])
-    d = np.r_[0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))]
-    if d[-1] < 1: continue
-    z = np.array([min(lift.get(n, 99.), 6. * layer) for n in nl[i]])
-    s = np.unique(np.r_[d, np.arange(0, d[-1], 15.)]); s = s[np.r_[True, np.diff(s) > .2]]
-    q = np.c_[np.interp(s, d, p[:, 0]), np.interp(s, d, p[:, 1])]
-    # node limits are lower bounds on distance, so re-apply the grade between nodes
-    gr = .045 if c == 'rail' else .07
-    zz = np.minimum(np.min(z[None] + np.abs(s[:, None] - d[None]) * gr, axis=1), 6. * layer)
-    gz = T(q[:, 0], q[:, 1]); k = min(5, len(gz))
-    top = np.convolve(np.pad(gz, k // 2, mode='edge'), np.ones(k) / k, 'same')[k // 2:k // 2 + len(gz)] + zz + .15
-    # box girder: thin wings either side of a deeper trough
-    h = w / 2; depth = 1.9 if w > 6 else 1.5; sec = [(h, 0), (h, -.4), (h * .55, -.9), (h * .42, -depth), (-h * .42, -depth), (-h * .55, -.9), (-h, -.4), (-h, 0)]
-    line = lambda o, dz: np.c_[edges(q, o)[0] if o >= 0 else edges(q, -o)[1], top + dz]
-    ring = [line(o, dz) for o, dz in sec]; lt_, rt = ring[0], ring[-1]; n, st = style(lt[i], c, w)
-    curb = 1.0 if c != 'rail' else .45; wall = []
-    for sg in (1, -1): wall.append([line(sg * h, 0), line(sg * (h + .02), curb), line(sg * (h - .28), curb), line(sg * (h - .28), 0)])
-    for a in range(len(s) - 1):
-        b = a + 1; face(DECK_TOP[c], rt[a], rt[b], lt_[b], lt_[a], info(s[a] % 12, n, h, st))
-        if zz[a] > .8 or zz[b] > .8:
-            for u, v in zip(ring[:-1], ring[1:]): face(CONCRETE, u[a], v[a], v[b], u[b])
-            for f in wall:
-                for u, v in zip(f[:-1], f[1:]): face(PARAPET, u[a], u[b], v[b], v[a])
-    for u in np.arange(17., d[-1] - 5, 32.):
-        for o in (0, 6, -6, 11, -11):                                      # stand clear of the road below
-            v = u + o
-            if not 2 < v < d[-1] - 2: continue
-            x = np.array([np.interp(v, s, q[:, 0]), np.interp(v, s, q[:, 1])])
-            if len(UNDER.query(shapely.Point(x), predicate='intersects')): continue
-            zt, zg = np.interp(v, s, top) - depth, float(T(*x))
-            if zt - zg > 2.5:
-                e = np.array([np.interp(v + .5, s, q[:, 0]), np.interp(v + .5, s, q[:, 1])]) - x; e /= max(np.hypot(*e), 1e-6); pier(x, np.array([-e[1], e[0]]), w, zg, zt)
-            break
-print('deck triangles', len(decks), 'piers', len(piers), 'max lift', max(b[3] for b in bridges) * 6)
+# --- everything that leaves the ground: bridges, viaducts and the ramps up to them
+decks, piers, prints = D.build(NET, lambda i: gaps(i, NET.cls[i])[0] if NET.cls[i] != 'rail' else [], style, info, polys['water'] + polys['pond'])
+print('deck triangles', len(decks), 'piers', len(piers), 'raised stretches', len(prints))
 
 # --- trees: mapped ones, mapped rows, canopy in mapped forest, and the street, park and estate planting that maps leave out.
 # Species follow where each grows in Singapore. Columns: x, y, crown radius, species, height variation.
@@ -270,7 +190,7 @@ nd_ = gpd.pd.read_parquet(f'{WORK}/nodes.parquet'); tag = [json.loads(s) for s i
 tr = nd_[is_tree][['x', 'y']].values; palm = np.array([('palm' in json.dumps(t).lower()) for t, k in zip(tag, is_tree) if k])
 rows = [shapely.get_coordinates(shapely.line_interpolate_point(g, np.arange(0, g.length, 9.))) for g, t in zip(L.geometry, lt) if t.get('natural') == 'tree_row']
 B = gpd.read_parquet(f'{WORK}/buildings.parquet'); BT = shapely.STRtree(B.geometry.values[B.keep.values])
-HARD = shapely.STRtree(np.concatenate([np.array(polys[k], dtype=object) for k in ('water', 'pond', 'express', 'major', 'minor', 'service', 'pave', 'rail', 'runway', 'taxi', 'pitch', 'pool')] + [np.array([L.geometry.iloc[i].buffer(w / 2 + 2) for i, _, w, _ in bridges], dtype=object)]
+HARD = shapely.STRtree(np.concatenate([np.array(polys[k], dtype=object) for k in ('water', 'pond', 'express', 'major', 'minor', 'service', 'pave', 'rail', 'runway', 'taxi', 'pitch', 'pool')] + [shapely.buffer(np.array([g for g, *_ in prints], dtype=object), np.array([w for _, w, _ in prints]) + 2)]
                                      + [np.array([g.buffer(16 if t.get('name') in landmarks.BRIDGES else 3) for g, t in zip(L.geometry, lt) if isbridge(t) and RC.get(t.get('highway'), '')[:1] == ('path',)], dtype=object)]))
 def clear(p, keep_off=1.2):
     """Points on open ground: not in the road, in water, under a viaduct or in a building."""
@@ -317,3 +237,7 @@ trees = np.concatenate([made(known, room(known, np.where(kp, u(2.4, 3.2, known),
 trees = trees[trees[:, 2] > 1.6]
 print('trees mapped', len(known), 'forest', len(fc), 'mangrove', len(mg), 'parks', len(pk), 'estates', len(es), 'streets', len(street))
 pickle.dump(dict(polys={k: np.array(v, dtype=object) for k, v in polys.items()}, M=M, decks=decks, piers=piers, trees=trees, SG=SG, marks=(np.concatenate(mq), np.array(mi, 'u4'), np.array(mm))), open(f'{WORK}/ground.pkl', 'wb'))
+pickle.dump(prints, open(f'{WORK}/raised.pkl', 'wb'))          # (centre line with heights, half width, class) for street.py
+# Solved centre lines for anything that follows the network: OSM line index -> class, half width, tags, node ids, distance along, x y, and surface height z.
+# z is absolute and is the road's own surface, on the ground as well as on bridges. Ways that share a node share its z.
+pickle.dump({i: dict(cls=NET.cls[i], half=NET.half[i], tags=lt[i], nodes=nodes_[i], raised=NET.raised(i), d=d, xy=xy, z=z) for i, (d, xy, z, _) in NET.ways.items()}, open(f'{WORK}/network.pkl', 'wb'))

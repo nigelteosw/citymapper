@@ -39,8 +39,9 @@ await drag((t) => [[130, 400 - 120 * t], [260, 405 - 120 * t]]); await wait(300)
 
 // Slow frames make the app lower its resolution, as a phone would.
 await reset(); await p.evaluate(() => { const r = (window as any).__city.r, f = r.render; r.render = function (k: unknown) { const t = performance.now(); while (performance.now() - t < 30); f.call(r, k); }; });
+const smooth = () => p.evaluate(() => (window as any).__city.r.smooth as boolean);
 const scale = () => p.evaluate(() => (window as any).__city.r.scale as number);
-await drag((t) => [[200, 400 + 60 * t]], 40); const low = await scale(); await wait(700); const rest = await scale(); check(low < 1 && rest < 1, `resolution holds while a finger rests (${low}, then ${rest})`);
+await drag((t) => [[200, 400 + 60 * t]], 40); const low = await scale(); check(!await smooth(), 'edges are not smoothed while moving'); await wait(700); const rest = await scale(); check(low < 1 && rest < 1, `resolution holds while a finger rests (${low}, then ${rest})`);
 await send('touchEnd', []); await wait(600);
-check(await scale() === 1, 'full resolution after lifting');
+check(await scale() === 1 && await smooth(), 'full resolution and smooth edges after lifting');
 await b.close(); assert.deepEqual(errors, []); assert.deepEqual(failed, []);

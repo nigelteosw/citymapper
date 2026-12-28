@@ -7,6 +7,7 @@ import { sunDirection } from './math.ts';
 import { NONE, Renderer } from './renderer.ts';
 import { Terrain } from './terrain.ts';
 import { bindSearch, esc } from './search.ts';
+import { MasterPlan } from './masterplan.ts';
 import { Minimap } from './minimap.ts';
 import { toSvy21 } from './svy21.ts';
 import { Walker } from './walk.ts';
@@ -55,7 +56,7 @@ async function start() {
   const [sunrise, sunset] = [[5, 1], [21, -1]].map(([h, step]) => { let t = h!; while (sunDirection(day, t)[2] < -.0145) t += step! / 120; return t; }) as [number, number];
   const resize = () => { cam.w = innerWidth; cam.h = innerHeight; invalidate(); };
 
-  // Frames are drawn only while something changes. While moving, resolution drops a step when frames keep arriving late, and returns when they stop; at rest it is always full.
+  // Frames are drawn only while something changes. While moving, edges are not smoothed, and resolution drops a step when frames keep arriving late; at rest both are always full.
   // GPU timings are no guide here: the GPU lowers its clock when lightly loaded, so easy frames look slow.
   const STEPS = [.5, .6, .7, .8, .9, 1];
   function steady(gap: number) {
@@ -72,12 +73,12 @@ async function start() {
     const walking = walker.tick(dt), moving = cam.update(dt) || walking;
     if (moving || dirty) {
       dirty = false; frames++;
-      if (moving) { idle = 0; steady(gap); r.scale = motion; }
+      if (moving) { idle = 0; steady(gap); r.scale = motion; r.smooth = false; }
       r.render(cam); dirty = r.pending; labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
       if (now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
     } else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
-    else if (++idle === 8 && r.scale < 1) { r.scale = 1; dirty = true; }
+    else if (++idle === 8 && !r.smooth) { r.scale = 1; r.smooth = true; dirty = true; }
     if (moving || dirty || idle < 10) requestAnimationFrame(frame);
     else { running = false; fps = 0; showStats(); save(); }
   }
@@ -161,11 +162,22 @@ async function start() {
   r.onStats = showStats;
 
   // --- selection
-  const card = $('card');
+  const card = $('card'), plan = new MasterPlan(cityUrl('')); let planOn = false;
+  /** Zone and plot ratio at a point, as a line for the card. */
+  const zoning = async (x: number, y: number) => {
+    const p = planOn ? await plan.at(x, y).catch(() => null) : null;
+    return p && `<div class="zone"><i style="background:${p.colour}"></i><span><b>${esc(p.zone)}</b>${p.ratio ? `<br>Plot ratio ${esc(p.ratio)}` : ''}</span></div>`;
+  };
+  const closable = () => { card.hidden = false; card.querySelector('button')!.onclick = () => { asked++; card.hidden = true; select(NONE); }; };
+  let asked = 0;
   const select = (id: number) => { r.selected = id; invalidate(); };
-  async function choose(id: number) {
-    const hit = id === NONE ? null : await loader.lookup(id).catch(() => null);
-    if (!hit) { card.hidden = true; select(NONE); return; }
+  async function choose(id: number, at: [number, number] | null = null) {
+    const turn = ++asked, hit = id === NONE ? null : await loader.lookup(id).catch(() => null);
+    if (turn !== asked) return;
+    if (!hit) {
+      card.hidden = true; select(NONE); const z = at && await zoning(...at); if (!z || turn !== asked) return;
+      card.innerHTML = `<button class="x" aria-label="Close">✕</button><h2>Land use</h2>${z}<p class="src">URA Master Plan 2025, updated ${esc(plan.info!.updated)}. Indicative only.</p>`; closable(); return;
+    }
     select(id);
     const [b0, b1, size, extra] = hit.rec as unknown as [number, number, number, number], [name, addr, postal, osm, lat, lng] = hit.meta, kind = KINDS[b0 >>> 24 & 15]!;
     const year = extra & 0xffff, src = b1 >>> 24 & 15, about = src >= 3 ? '<small>about</small> ' : '', bridge = KINDS[b0 >>> 24 & 15] === 'Structure';
@@ -174,15 +186,15 @@ async function start() {
     if (year) rows.push([bridge ? 'Opened' : 'Completed', String(year)]);
     const from = bridge ? 'Modelled from photos on its mapped line.' : `${HEIGHT_SOURCES[src] ?? 'Modelled from photos'}. Outline from ${osm.startsWith('auto:') ? `${osm.slice(5)}, machine-detected` : osm ? 'OpenStreetMap' : 'HDB'}.`;
     const title = name || addr || kind, sub = [name && addr, postal, title !== kind && kind].filter(Boolean).join(', ');
-    card.innerHTML = `<button class="x" aria-label="Close">✕</button><h2>${esc(title)}</h2><p>${esc(sub)}</p><dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl><p class="src">${esc(from)}</p><a href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lng}" target="_blank" rel="noreferrer">Compare with street photos</a>`;
-    card.hidden = false; card.querySelector('button')!.onclick = () => { card.hidden = true; select(NONE); };
+    card.innerHTML = `<button class="x" aria-label="Close">✕</button><h2>${esc(title)}</h2><p>${esc(sub)}</p><dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl><div id="zoning"></div><p class="src">${esc(from)}</p><a href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lng}" target="_blank" rel="noreferrer">Compare with street photos</a>`;
+    closable(); const z = await zoning(...toSvy21(lat, lng)); if (z && turn === asked) $('zoning').innerHTML = z;
   }
   bindControls(canvas, cam, walker, invalidate, async (x, y) => {
     const at = cam.hit(x, y);
     if (placing) { if (at) land(at[0], at[1]); else say('That is the sky. Pick a spot on the ground.', 0); return; }
     if (cam.walk) { if (at) { walker.goTo(at[0], at[1]); invalidate(); } return; }
     const l = labels.hit(x, y); if (l) return visitEntry(l);
-    await choose(await r.pick(cam, x, y));
+    await choose(await r.pick(cam, x, y), at);
   });
   canvas.addEventListener('pointermove', (e) => { if (!e.buttons) canvas.classList.toggle('label', !placing && !cam.walk && !!labels.hit(e.clientX, e.clientY)); });
 
@@ -193,12 +205,25 @@ async function start() {
   for (const [id, h] of [['rise', sunrise], ['set', sunset]] as const) { $(id).textContent = time(h); $(id).style.left = along(h); $(id).title = id === 'rise' ? 'Sunrise' : 'Sunset'; }
   hourEl.oninput = () => { hour = +hourEl.value; setSun(); };
   const RAMP = 'linear-gradient(90deg,#2b3a67,#2f6f8f,#3fa38a,#a9c25a,#f0b44c,#e4572e)', legend = $('legend'), modeEl = $<HTMLSelectElement>('mode');
-  modeEl.onchange = () => {
-    r.mode = +modeEl.value; invalidate(); legend.hidden = r.mode === 0;
+  const showLegend = () => {
+    legend.hidden = r.mode === 0 && !planOn; legend.innerHTML = '';
     const bar = (a: string, b: string, note = '') => `<div class="bar" style="background:${RAMP}"></div><div class="ends"><span>${a}</span><span>${b}</span></div>${note}`;
     if (r.mode === 1) legend.innerHTML = bar('Low', '280 m');
     if (r.mode === 2) legend.innerHTML = bar('1960', '2026', '<div class="key" style="margin-top:6px"><i style="background:#aaa"></i>Not known (most private buildings)</div>');
     if (r.mode === 3) legend.innerHTML = HEIGHT_SOURCES.map((s, i) => `<div class="key"><i style="background:${['#2f7f79', '#3b6fb6', '#7fb069', '#e0a83a', '#b8b2a9'][i]}"></i>${s}</div>`).join('');
+    if (planOn) legend.innerHTML += `<div class="zones"><b>Master Plan land use</b>${groups(plan.info!.zones).map(([names, c]) => `<div class="key"><i style="background:${c}"></i>${esc(names)}</div>`).join('')}</div>`;
+  };
+  /** URA gives some zones the same colour: list those together. */
+  const groups = (z: [string, string][]) => { const by = new Map<string, string[]>(); for (const [n, c] of z) by.set(c, [...by.get(c) ?? [], n]); return [...by].map(([c, n]) => [n.map((s, i) => i ? s[0]!.toLowerCase() + s.slice(1) : s).join(', '), c] as const); };
+  modeEl.onchange = () => { r.mode = +modeEl.value; invalidate(); showLegend(); };
+  const planBtn = $<HTMLButtonElement>('plan');
+  planBtn.onclick = async () => {
+    planBtn.disabled = true;
+    try {
+      if (planOn) { planOn = false; await r.setPlan(null); }
+      else { say('Loading the Master Plan…', 0); const grids = await plan.load(); await r.setPlan({ info: plan.info!, grids }); planOn = true; say('', 0); }
+    } catch (e) { console.error(e); say('The Master Plan could not be loaded. Check your connection and try again.'); }
+    planBtn.disabled = false; planBtn.setAttribute('aria-pressed', String(planOn)); showLegend(); invalidate();
   };
   // compass: drag turns and tilts, a plain click faces north
   const north = $('north'); let turned = 0;
@@ -210,6 +235,7 @@ async function start() {
   info.firstElementChild!.innerHTML = `<h2>Where this map comes from</h2><p>${tot.toLocaleString()} building shapes in Singapore's own survey grid (SVY21). Click any building to see which source its height uses.</p>
     <h3>Building heights</h3><table>${m.heightSources.map((n, i) => `<tr><td>${HEIGHT_SOURCES[i]}</td><td>${(n / tot * 100).toFixed(0)}%</td></tr>`).join('')}</table>
     <h3>Data, by date last updated</h3><table>${m.sources.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
+    <p><small>The Master Plan layer is <a href="https://data.gov.sg/datasets/d_7a03324bed531cdff76a16239b0e84e1/view" target="_blank" rel="noreferrer">URA's Master Plan 2025 land use, with amendments</a>. It is indicative, drawn here on a 5 m grid. For decisions, check <a href="https://eservice.ura.gov.sg/maps/index.html?service=mp" target="_blank" rel="noreferrer">URA's own map</a>.</small></p>
     <h3>What is illustrative</h3><p>Windows, most trees, lane markings and bridge heights are generated from the data, not surveyed. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
     <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typeface: Hanken Grotesk (SIL Open Font License).</small></p>`;
   $('about').onclick = () => info.showModal();
@@ -227,7 +253,7 @@ async function start() {
   void Promise.all(['600', '650', '700'].map((w) => document.fonts.load(`${w} 13px 'Hanken Grotesk'`))).then(() => { labels.remeasure(); invalidate(); });
   const tour = new Map(TOUR.map(([n, d, p]): [Entry, Pose] => [[n, d, p.x, p.y, 'tour', 0, 0], p]));
   bindSearch($<HTMLInputElement>('q'), $('results'), entries, [...tour.keys()], (e) => { const p = tour.get(e); if (p) visit(p); else visitEntry(e); });
-  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker } });
+  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, plan } });
 }
 
 start().catch((e: Error) => {

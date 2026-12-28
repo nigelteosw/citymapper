@@ -27,7 +27,7 @@ export class Loader {
     const store = await openStore(), old = new Set((await store?.keys().catch(() => []) ?? []).map((q) => q.url));
     for (const t of this.m.tiles) if (!old.has(tileUrl(t))) { this.fresh.add(t); this.need += t.gz / 1e6; }
     const keep = new Set([...this.m.tiles.flatMap((t) => [tileUrl(t), tileUrl(t, 'meta')]), ...['search.bin', 'terrain.bin'].map((f) => cityUrl(f, this.m.v))]);
-    for (const u of old) if (!keep.has(u)) void store!.delete(u);
+    for (const u of old) if (!keep.has(u) && !u.includes('/masterplan')) void store!.delete(u);
     const n = Math.min(6, Math.max(2, (navigator.hardwareConcurrency || 4) - 2));
     for (let i = 0; i < n; i++) this.spawn();
     this.onTile();

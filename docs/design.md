@@ -24,6 +24,7 @@ The source used is stored with every building and shown in the UI. Terrain is a 
 ## Rendering
 - **Wall** = 16 bytes; the vertex shader expands it to a quad.
 - **Triangle** = 24 bytes; roofs, ground, bridges.
+- Each kind sends only the numbers its pixels use, shadow maps get positions alone, and wall corners are shared through an index buffer. Most frame time is anti-aliasing the edges of small triangles, so vertex and per-pixel cost both matter; a depth pre-pass was tried and is slower.
 - Primitives are grouped in clusters of 64. A compute pass culls clusters (frustum, projected size) for the camera and each shadow cascade, and writes indirect draws. The CPU issues a constant handful of draw calls whatever the view.
 - Reversed-Z float depth, MSAA, cascaded sun shadows, procedural facades driven by real storey counts.
 - The app renders only when something changes.
@@ -42,11 +43,17 @@ The source used is stored with every building and shown in the UI. Terrain is a 
 
 White panels turn dark after sunset. Labels follow the street: green plates for towns, brown for attractions, line-coloured codes for stations. The typeface is Hanken Grotesk, served from `src/fonts`.
 
+## Master Plan overlay
+
+`pipeline/masterplan.py` turns URA's land use parcels (data.gov.sg, Singapore Open Data Licence, indicative only) into a 5 m grid of zone numbers and a second of plot ratios, about 1.2 MB each. It needs only the download, not the city tiles, and also writes `data/work/masterplan.gpkg`, one row per parcel in SVY21, for use elsewhere. Zone colours are those of URA's own legend.
+
+`src/masterplan.ts` and its worker fetch and unpack the grid when the layer is switched on; `Renderer.setPlan` drapes it. The shaders have a compile-time `OVERLAY` switch, so while the layer is off nothing is fetched, held in memory or tested per pixel. Trees take the colour of the zone they stand in, one zone per tree, so that woods do not hide it. Close up, the zone with most say among the four nearest cells wins, which rounds off the grid; far away, averaged colours are used. Surfaces are greyed before tinting so that every colour shown is one in the legend.
+
 ## Loading and frame rate
 
 **Downloads.** Each tile's URL carries a hash of its contents and is kept in the browser's cache storage, so only new or changed tiles are fetched. A notice shows the size whenever something must be downloaded. Failed tiles are retried until they arrive; tiles that do not match the manifest are rejected before they reach the GPU. The bake writes to a staging folder and swaps files in at the end.
 
-**Pacing.** At most two frames are queued on the GPU and one shadow map is redrawn per frame. Resolution drops while moving only if frames actually arrive late. `test/smooth.ts` measures this, and `test/stability.ts` serves the build with faults.
+**Pacing.** At most two frames are queued on the GPU and one shadow map is redrawn per frame. Edges are smoothed (4x MSAA) only at rest: moving frames use a second set of pipelines at one sample a pixel, which takes about 40% off the frame, and the first still frame a moment later is smooth again. Resolution drops while moving only if frames actually arrive late. `test/smooth.ts` measures this, and `test/stability.ts` serves the build with faults.
 
 ## Night lights
 

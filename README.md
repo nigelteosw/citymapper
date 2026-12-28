@@ -5,7 +5,7 @@ All of Singapore in 3D in the browser: 142,000 building shapes, terrain, roads, 
     npm install
     npm run dev        # then open the printed address in a WebGPU browser
 
-Drag to move, right-drag to turn, scroll to zoom, click a building for details. WASD, QE and RF also work. Buttons on the right zoom, turn, find you, show the whole island, or drop you at street level to walk. Click the overview map or a label to go there; the browser's Back button returns.
+Drag to move, right-drag to turn, scroll to zoom, click a building for details. WASD, QE and RF also work. Buttons on the right zoom, turn, find you, show the whole island, or drop you at street level to walk. **Master Plan** colours the map by URA land use; click a building or any ground to see its zone and plot ratio. Click the overview map or a label to go there; the browser's Back button returns.
 
 ## Refreshing the data
 
@@ -15,6 +15,8 @@ The baked city lives in `public/city` (about 112 MB of tiles) and is not in git.
     npm run data:download -- --force
     npm run data:build
     (cd pipeline && ../.venv/bin/python validate.py)
+
+To refresh only the Master Plan layer, delete `data/raw/masterplan.geojson`, then run `node pipeline/download.ts` and `(cd pipeline && ../.venv/bin/python masterplan.py)`.
 
 ## Checks
 

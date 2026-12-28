@@ -18,7 +18,7 @@ export const CULL = COMMON + /* wgsl */`
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> clusters: array<Cluster>;
 @group(0) @binding(2) var<storage, read_write> visible: array<u32>;
-struct Args { vertices: u32, instances: atomic<u32>, a: u32, b: u32 }
+struct Args { vertices: u32, instances: atomic<u32>, a: u32, b: u32, c: u32 }
 @group(0) @binding(3) var<storage, read_write> args: array<Args>;
 
 @compute @workgroup_size(64)
@@ -37,7 +37,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let d = select(max(length(near), 1.0), 1.0, view.ortho > 0.0);
   let size = c.lod * view.px / d;
   // smallest useful size in pixels: walls, roofs, ground, trees
-  var limits = array<f32, 4>(1.0, 1.0, 0.6, 3.0);
+  var limits = array<f32, 4>(1.5, 1.5, 0.6, 3.0);
   if (view.ortho > 0.0) { limits = array<f32, 4>(1.5, 1.5, 9.0, 4.0); }
   if (size < limits[kind]) { return; }
   if (view.ortho > 0.0 && kind == 2u) { return; }
@@ -57,23 +57,28 @@ const DRAW = COMMON + /* wgsl */`
 @group(1) @binding(0) var<storage, read> prims: array<u32>;
 
 struct V {
-  @builtin(position) pos: vec4f,
-  @location(0) rel: vec3f,
-  @location(1) uv: vec2f,
-  @location(2) @interpolate(flat) normal: vec3f,
-  @location(3) @interpolate(flat) id: u32,
-  @location(4) @interpolate(flat) mat: u32,
-  @location(5) @interpolate(flat) len: f32,
-  @location(6) soft: vec3f,      // trees: smooth normal. painted quads: metres across, metres along
-  @location(7) at: vec3f,        // trees: position that leaf noise is pinned to
+  pos: vec4f, rel: vec3f, uv: vec2f, normal: vec3f, id: u32, mat: u32, len: f32,
+  soft: vec3f,      // trees: smooth normal. painted quads: metres across, metres along
+  at: vec3f,        // trees: position that leaf noise is pinned to
 }
+// What travels from vertex to pixel, per kind: every unused number here costs time on each of millions of vertices.
+struct WallV { @builtin(position) pos: vec4f, @location(0) rel: vec3f, @location(1) uv: vec2f, @location(2) @interpolate(flat) normal: vec3f, @location(3) @interpolate(flat) id: u32, @location(4) @interpolate(flat) len: f32 }
+struct FaceV { @builtin(position) pos: vec4f, @location(0) rel: vec3f, @location(1) uv: vec2f, @location(2) @interpolate(flat) normal: vec3f, @location(3) @interpolate(flat) id: u32, @location(4) @interpolate(flat) mat: u32, @location(5) @interpolate(flat) len: f32, @location(6) soft: vec2f }
+struct TreeV { @builtin(position) pos: vec4f, @location(0) rel: vec3f, @location(1) uv: vec2f, @location(2) soft: vec3f, @location(3) at: vec3f, @location(4) @interpolate(flat) kind: u32, @location(5) @interpolate(flat) foot: vec2f }
+fn wallOut(v: V) -> WallV { return WallV(v.pos, v.rel, v.uv, v.normal, v.id, v.len); }
+fn faceOut(v: V) -> FaceV { return FaceV(v.pos, v.rel, v.uv, v.normal, v.id, v.mat, v.len, v.soft.xy); }
+fn treeOut(v: V) -> TreeV { return TreeV(v.pos, v.rel, v.uv, v.soft, v.at, v.id | (v.mat << 8u), v.normal.xy); }
+fn wallIn(w: WallV) -> V { var v: V; v.rel = w.rel; v.uv = w.uv; v.normal = w.normal; v.id = w.id; v.mat = M_WALL; v.len = w.len; return v; }
+fn faceIn(f: FaceV) -> V { var v: V; v.rel = f.rel; v.uv = f.uv; v.normal = f.normal; v.id = f.id; v.mat = f.mat; v.len = f.len; v.soft = vec3f(f.soft, 0.0); return v; }
+fn treeIn(t: TreeV) -> V { var v: V; v.rel = t.rel; v.uv = t.uv; v.soft = t.soft; v.at = t.at; v.id = t.kind & 255u; v.mat = t.kind >> 8u; v.normal = vec3f(t.foot, 0.0); return v; }
 fn dead() -> V { var o: V; o.pos = vec4f(0.0, 0.0, -1.0, 1.0); return o; }
 fn origin(c: Cluster) -> vec3f { return vec3f(vec2f(c.ox, c.oy) - view.camFloor.xy, 0.0) - view.camFrac.xyz; }
 const M_WALL = 100u; const M_TREE = 101u;
 
-@vertex fn vsWall(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V {
+/** Four corners a wall, joined into two triangles by the index buffer. */
+fn wall(vi: u32, ii: u32) -> V {
   let c = clusters[visible[view.base[0] + ii]];
-  let q = vi / 6u;
+  let q = vi / 4u;
   if (q >= (c.info & 0xffffu)) { return dead(); }
   let w = (c.first + q) * 4u;
   let a = unXY(prims[w]); let b = unXY(prims[w + 1u]); let z = prims[w + 2u];
@@ -82,8 +87,8 @@ const M_WALL = 100u; const M_TREE = 101u;
   let n = vec3f(e.y, -e.x, 0.0) / len;
   if (view.ortho == 0.0 && dot(n.xy, a + o.xy) >= 0.0) { return dead(); }
   if (view.ortho > 0.0 && dot(n, scene.sun.xyz) <= 0.0) { return dead(); }
-  var corners = array<vec2f, 6>(vec2f(0, 0), vec2f(1, 0), vec2f(1, 1), vec2f(0, 0), vec2f(1, 1), vec2f(0, 1));
-  let k = corners[vi % 6u];
+  var corners = array<vec2f, 4>(vec2f(0, 0), vec2f(1, 0), vec2f(1, 1), vec2f(0, 1));
+  let k = corners[vi % 4u];
   let z0 = unZ(z); let z1 = unZ(z >> 16u);
   var v: V;
   v.rel = vec3f(mix(a, b, k.x), mix(z0, z1, k.y)) + o;
@@ -126,8 +131,6 @@ fn triangle(vi: u32, slot: u32, ground: bool) -> V {
   v.uv = vec2f(c.ox, c.oy) - 30000.0 + local.xy;
   return v;
 }
-@vertex fn vsRoof(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return triangle(vi, view.base[1] + ii, false); }
-@vertex fn vsGround(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return triangle(vi, view.base[2] + ii, true); }
 
 fn hash(p: vec2f) -> f32 { let q = fract(vec3f(p.xyx) * 0.1031); let r = q + dot(q, q.yzx + 33.33); return fract((r.x + r.y) * r.z); }
 
@@ -214,27 +217,45 @@ fn tree(vi: u32, slot: u32, per: u32, detail: u32) -> V {
   v.rel = local + origin(c);
   v.pos = view.vp * vec4f(v.rel, 1.0);
   v.uv = vec2f(h, l.tone); v.soft = l.n; v.at = l.p + vec3f(xy, 0.0);
-  v.normal = vec3f(0.0); v.mat = select(M_TREE, M_BARK, l.bark); v.id = sp; v.len = 0.0;
+  v.normal = vec3f(v.rel.xy - l.p.xy, 0.0);                                      // where it stands: a crown takes one zone, the one it grows in
+  v.mat = select(M_TREE, M_BARK, l.bark); v.id = sp; v.len = 0.0;
   return v;
 }
-@vertex fn vsTree(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return tree(vi, view.base[3] + ii, 144u, 1u); }
-@vertex fn vsTreeFar(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return tree(vi, view.base4 + ii, 39u, 0u); }
-@vertex fn vsTreeFine(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return tree(vi, view.base5 + ii, 666u, 2u); }
 `;
 
-export const SHADOW = DRAW;
+const ENTRY = /* wgsl */`
+@vertex fn vsWall(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> WallV { return wallOut(wall(vi, ii)); }
+@vertex fn vsRoof(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FaceV { return faceOut(triangle(vi, view.base[1] + ii, false)); }
+@vertex fn vsGround(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FaceV { return faceOut(triangle(vi, view.base[2] + ii, true)); }
+@vertex fn vsTree(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> TreeV { return treeOut(tree(vi, view.base[3] + ii, 144u, 1u)); }
+@vertex fn vsTreeFar(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> TreeV { return treeOut(tree(vi, view.base4 + ii, 39u, 0u)); }
+@vertex fn vsTreeFine(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> TreeV { return treeOut(tree(vi, view.base5 + ii, 666u, 2u)); }
+`;
 
-export const PICK = DRAW + /* wgsl */`
-@fragment fn fsPick(v: V) -> @location(0) u32 {
-  if (v.mat != M_WALL && v.mat != 0u) { return 0xffffffffu; }
-  return v.id;
-}`;
+/** Shadow maps need positions only. */
+export const SHADOW = DRAW + /* wgsl */`
+@vertex fn vsWall(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> @builtin(position) vec4f { return wall(vi, ii).pos; }
+@vertex fn vsRoof(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> @builtin(position) vec4f { return triangle(vi, view.base[1] + ii, false).pos; }
+@vertex fn vsTree(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> @builtin(position) vec4f { return tree(vi, view.base[3] + ii, 144u, 1u).pos; }
+@vertex fn vsTreeFar(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> @builtin(position) vec4f { return tree(vi, view.base4 + ii, 39u, 0u).pos; }
+`;
 
-export const LIT = DRAW + /* wgsl */`
+export const PICK = DRAW + ENTRY + /* wgsl */`
+@fragment fn fsPickWall(v: WallV) -> @location(0) u32 { return v.id; }
+@fragment fn fsPick(v: FaceV) -> @location(0) u32 { return select(0xffffffffu, v.id, v.mat == 0u); }`;
+
+export const LIT = DRAW + ENTRY + /* wgsl */`
 @group(0) @binding(5) var shadowMap: texture_depth_2d_array;
 @group(0) @binding(6) var shadowSamp: sampler_comparison;
 @group(0) @binding(7) var heightMap: texture_2d<f32>;
 @group(0) @binding(8) var linSamp: sampler;
+// Master Plan overlay: zone numbers up close, averaged colours far away. Pipelines are built without it until it is switched on.
+override OVERLAY: bool = false;
+struct Plan { origin: vec2f, cell: f32, half: f32, size: vec2f, coarse: f32, colours: array<vec4f, 64> }
+@group(0) @binding(9) var planZones: texture_2d_array<u32>;
+@group(0) @binding(10) var planFar: texture_2d<f32>;
+@group(0) @binding(11) var<uniform> plan: Plan;
+@group(0) @binding(12) var planSamp: sampler;
 
 fn rgb(c: u32) -> vec3f { let v = vec3f(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0; return v * v; }
 fn hex(c: u32) -> vec3f { return rgb(c); }
@@ -273,6 +294,35 @@ fn finish(c: vec3f, rel: vec3f) -> vec4f {
 }
 fn ambient(n: vec3f) -> vec3f { return mix(scene.ground.rgb, scene.skyTop.rgb * 0.55 + scene.skyLow.rgb * 0.45, n.z * 0.5 + 0.5) * 0.62; }
 
+/** Tint a surface by the zone under it. back is how far (m) to look behind a wall, so its own parcel is read, not the road's; walls and trees take the nearest cell as it is. */
+fn zoned(base: vec3f, rel: vec3f, back: vec2f, strength: f32, nearest: bool) -> vec3f {
+  if (!OVERLAY) { return base; }
+  let q = (rel.xy + view.camFrac.xy + (view.camFloor.xy - plan.origin) + back) * vec2f(1.0, -1.0) / plan.cell;      // cells from the north-west corner
+  let px = length(rel) / view.px / plan.cell;                                                                        // cells a pixel spans
+  let far = smoothstep(0.8, 2.0, px); var c = vec4f(0.0);
+  if (far > 0.0) { let t = textureSampleLevel(planFar, linSamp, q / plan.size, max(0.0, log2(px / plan.coarse) + 0.5)); c = vec4f(t.rgb * t.rgb, t.a) * far; }
+  if (far < 1.0) {
+    // One fetch gives the four nearest cells. Mostly they agree; at an edge the zone with most say wins, which rounds off the grid's steps.
+    let side = step(plan.half, q.x); let at = vec2f(q.x - side * plan.half, q.y); let f = fract(at - 0.5);
+    var near: vec4f;
+    if (nearest) { near = plan.colours[textureLoad(planZones, clamp(vec2i(at), vec2i(0), vec2i(vec2f(plan.half, plan.size.y)) - 1), i32(side), 0).r]; }
+    else {
+    let z = textureGather(0, planZones, planSamp, at / vec2f(plan.half, plan.size.y), i32(side));   // south-west, south-east, north-east, north-west
+    near = plan.colours[z.x];
+    if (any(z != z.xxxx)) {
+      let w = vec4f((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+      let votes = vec4f(dot(w, vec4f(z == z.xxxx)), dot(w, vec4f(z == z.yyyy)), dot(w, vec4f(z == z.zzzz)), dot(w, vec4f(z == z.wwww)));
+      let all = mat4x4f(near, plan.colours[z.y], plan.colours[z.z], plan.colours[z.w]); let mean = all * w;
+      let top = max(max(votes.x, votes.y), max(votes.z, votes.w)); near = all[select(select(select(3, 2, votes.z == top), 1, votes.y == top), 0, votes.x == top)];
+      near = mix((mean - near * top) / max(1.0 - top, 1e-3), near, clamp(0.5 + (2.0 * top - 1.0) / max(px * 2.0, 0.02), 0.0, 1.0));
+    }
+    }
+    c += near * (1.0 - far);
+  }
+  // over grey, so that a red roof in a blue zone does not come out purple
+  let grey = vec3f(dot(base, vec3f(0.3, 0.55, 0.15)));
+  return mix(mix(base, grey, c.a * 0.85), c.rgb / max(c.a, 1e-4), c.a * strength);
+}
 fn ramp(t: f32) -> vec3f {
   var s = array<u32, 6>(0x2b3a67u, 0x2f6f8fu, 0x3fa38au, 0xa9c25au, 0xf0b44cu, 0xe4572eu);
   let x = clamp(t, 0.0, 1.0) * 4.999; let i = u32(x);
@@ -416,10 +466,12 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   return s;
 }
 
-@fragment fn fsWall(v: V) -> @location(0) vec4f {
+@fragment fn fsWall(w: WallV) -> @location(0) vec4f {
+  let v = wallIn(w);
   let b = buildings[v.id]; let fw = fwidth(v.uv);
   var s = facade(v, b, fw);
   if (scene.mode != 0u && v.id != 0u && ((b.wall >> 24u) & 15u) != 13u) { s.col = themed(b, s.col) * (0.7 + 0.3 * dot(s.col, vec3f(0.4))); s.gloss = 0.0; }
+  if (scene.mode == 0u) { s.col = zoned(s.col, v.rel, -2.5 * v.normal.xy, 0.4, true); }
   if (v.id == scene.selected) { s.col = mix(s.col, hex(0xff7a1au), 0.65); }
   let sun = sunlight(v.rel, v.normal) * s.shade;
   var c = s.col * (ambient(v.normal) * (1.0 - s.bump) + scene.sunCol.rgb * sun);
@@ -429,7 +481,8 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   return finish(c + s.glow, v.rel);
 }
 
-@fragment fn fsRoof(v: V) -> @location(0) vec4f {
+@fragment fn fsRoof(f: FaceV) -> @location(0) vec4f {
+  let v = faceIn(f);
   let fw = fwidth(v.soft.xy); var n = v.normal; if (dot(n, v.rel) > 0.0) { n = -n; }
   var c = vec3f(0.0); var glow = vec3f(0.0);
   if (v.mat == 0u) {
@@ -445,7 +498,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
     let far = 1.0 - smoothstep(150.0, 900.0, length(v.rel));
     if (n.z > 0.98) { if (far > 0.0) { c *= 1.0 - 0.13 * far * noise(v.uv * 0.35) - 0.06 * far * noise(v.uv * 2.1); } }
     else if (kind != 13u) { let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let t = abs(fract(dot(v.uv, e2) / 0.35) - 0.5) * 2.0; c *= 1.0 - 0.16 * far * far * t; }   // tile courses
-    c = themed(b, c);
+    c = themed(b, c); if (scene.mode == 0u) { c = zoned(c, v.rel, vec2f(0.0), 0.6, false); }
     if (v.id == scene.selected) { c = mix(c, hex(0xff7a1au), 0.65); }
   } else {
     var s = surface(v.mat, v.uv, v.rel); if (v.mat >= 32u && v.mat <= 36u && v.id != 0u) { s = paint(s, v, fw); }
@@ -516,7 +569,8 @@ fn water(rel: vec3f, p: vec2f, tint: vec3f) -> vec3f {
   let deep = tint * (ambient(vec3f(0, 0, 1)) + scene.sunCol.rgb * max(scene.sun.z, 0.0) * 0.8);
   return mix(deep, sky(vec3f(r.xy, abs(r.z))), min(f, 0.75)) + scene.sunCol.rgb * pow(max(dot(r, scene.sun.xyz), 0.0), 350.0) * 0.5;
 }
-@fragment fn fsGround(v: V) -> @location(0) vec4f {
+@fragment fn fsGround(f: FaceV) -> @location(0) vec4f {
+  let v = faceIn(f);
   let fw = fwidth(v.soft.xy);
   if (v.mat == 11u) { return finish(water(v.rel, v.uv, SEA), v.rel); }
   if (v.mat == 23u) { return finish(water(v.rel, v.uv, POND), v.rel); }
@@ -529,6 +583,7 @@ fn water(rel: vec3f, p: vec2f, tint: vec3f) -> vec3f {
   if ((v.mat >= 3u && v.mat <= 6u) || v.mat == 21u) {                              // bare granite where it is too steep for soil: quarry walls
     let steep = length(vec2f(dx, dy)) / (2.0 * scene.grid.z); s.col = mix(s.col, hex(0xa39b90u) * (0.75 + 0.4 * noise(vec2f(v.uv.x + v.uv.y, (v.rel.z + scene.eyeZ) * 2.0) * 0.25)), smoothstep(0.34, 0.55, steep));
   }
+  s.col = zoned(s.col, v.rel, vec2f(0.0), 0.78, false);
   if (v.mat == 2u) {   // neighbouring coast is context only: dissolve it before the data ends
     let q = v.uv + 30000.0; let edge = min(min(q.x - 1000.0, 59000.0 - q.x), 55500.0 - q.y) / 7000.0;
     let land = finish(s.col * (ambient(n) + scene.sunCol.rgb * max(dot(n, scene.sun.xyz), 0.0)), v.rel);
@@ -551,11 +606,12 @@ fn leaves(v: V, fine: bool) -> vec4f {
   }
   var rough = vec3f(0.0); if (near > 0.0) { rough = (vec3f(g, noise3(v.at * 1.15 + 9.0), g2) - 0.5) * 0.9 * near; }
   n = normalize(n + rough + vec3f(0, 0, 0.35));
-  let c = mix(hex(lo[sp]), hex(hi[sp]), clamp(v.uv.x * 0.55 + clump * 0.65 - 0.1, 0.0, 1.0)) * mix(0.5, 1.12, v.uv.y) * mix(1.0, 0.62 + 0.76 * clump, near);
+  let leaf = zoned(mix(hex(lo[sp]), hex(hi[sp]), clamp(v.uv.x * 0.55 + clump * 0.65 - 0.1, 0.0, 1.0)), vec3f(v.normal.xy, v.rel.z), vec2f(0.0), 0.72, true);
+  let c = leaf * mix(0.5, 1.12, v.uv.y) * mix(1.0, 0.62 + 0.76 * clump, near);
   return finish(c * (ambient(n) + scene.sunCol.rgb * sunlight(v.rel, n)), v.rel);
 }
-@fragment fn fsTree(v: V) -> @location(0) vec4f { return leaves(v, false); }
-@fragment fn fsTreeFine(v: V) -> @location(0) vec4f { return leaves(v, true); }
+@fragment fn fsTree(t: TreeV) -> @location(0) vec4f { return leaves(treeIn(t), false); }
+@fragment fn fsTreeFine(t: TreeV) -> @location(0) vec4f { return leaves(treeIn(t), true); }
 
 struct Bg { @builtin(position) pos: vec4f, @location(0) p: vec3f }
 @vertex fn vsSea(@builtin(vertex_index) vi: u32) -> Bg {

@@ -9,7 +9,7 @@ const root = new URL('../dist/', import.meta.url).pathname, TYPES: Record<string
 let faults = true, down = false, slow = 0, served = 0; const seen = new Map<string, number>();
 const server = http.createServer(async (q, s) => {
   const p = new URL(q.url!, 'http://x').pathname.replace('/citymapper/', '') || 'index.html', f = path.join(root, p), n = (seen.get(p) ?? 0) + 1; seen.set(p, n);
-  const tile = /^city\/\d+_(\d+)\.bin$/.exec(p);
+  const tile = /^city\/\d+_(\d+)\.\d\.bin$/.exec(p);
   if (down || !fs.existsSync(f)) { s.writeHead(down ? 503 : 404).end(); return; }
   if (faults && tile && +tile[1]! % 3 === 0 && n <= 4) { if (n % 2) s.writeHead(404).end(); else s.writeHead(200).end('<html>not a tile</html>'); return; }
   if (tile) { served++; if (slow) await new Promise((r) => setTimeout(r, slow)); }
@@ -18,8 +18,8 @@ const server = http.createServer(async (q, s) => {
 await new Promise<void>((r) => server.listen(0, r)); const url = `http://localhost:${(server.address() as AddressInfo).port}/citymapper/`;
 const b = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, args: ['--enable-unsafe-webgpu', '--use-angle=metal'], defaultViewport: { width: 1280, height: 800 } });
 const p = await b.newPage(); p.on('pageerror', (e) => console.log('[error]', String(e)));
-const whole = () => p.waitForFunction('window.__city?.loader.remaining === 0', { timeout: 90000 });
-const complete = async () => assert.ok(await p.evaluate(() => { const c = (window as any).__city, u = c.r.used, t = c.r.m.totals; return [u.buildings, ...u.prims, u.clusters].every((n: number, i: number) => n === t[i]); }), 'every tile is on the GPU exactly once');
+const whole = () => p.waitForFunction('window.__city?.loader.settled && window.__city.loader.remaining === 0', { timeout: 90000 });
+const complete = async () => assert.ok(await p.evaluate(() => { const c = (window as any).__city, l = c.loader; return l.remaining === 0 && l.have.size === l.tiles.length && l.have.size === c.r.loaded; }), 'everything in view is on the GPU, and no file twice');
 slow = 25; await p.goto(url); await p.waitForSelector('#data:not([hidden])', { timeout: 20000 }); await new Promise((r) => setTimeout(r, 1200));
 console.log('notice:', await p.$eval('#data', (e) => (e as HTMLElement).innerText.replace('\n', ' | '))); if (process.argv[2]) await p.screenshot({ path: process.argv[2] as `${string}.png` });
 await whole(); await complete(); assert.ok(await p.$eval('#data', (e) => (e as HTMLElement).hidden)); console.log('ok: recovers from missing and corrupt tiles');

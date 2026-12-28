@@ -1,5 +1,6 @@
 /**
- * Tile file (gzip): 8 u32 header, then sections packed by `pack()` in pipeline/bake.py.
+ * Tile file (gzip): 8 u32 header (magic, six counts, checksum), then sections packed by `pack()` in pipeline/split.py.
+ * A tile comes as up to five such files, one for each level of detail. Level 0 holds all its building records; clusters and primitives are shared out.
  *   building 4 u32  wall rgb | kind<<24 | coolLights<<28 | hasColour<<30,  roof rgb | source<<24 | hasColour<<30,
  *                   height dm | levels<<16,  year | (base elevation dm + 600)<<16
  *   wall     4 u32  x0|y0<<16, x1|y1<<16, z0|z1<<16, building
@@ -18,10 +19,12 @@ export const CLUSTER_SIZE = 64;
 export const KINDS = ['Residential', 'HDB block', 'Landed house', 'Commercial', 'Industrial', 'Civic', 'Religious', 'Transport', 'Car park', 'Shelter', 'Storage tank', 'Under construction', 'Building', 'Structure'] as const;
 export const HEIGHT_SOURCES = ['Height tagged in OpenStreetMap', 'Official HDB storey count', 'Storey count in OpenStreetMap', 'Measured from satellite (2023)', 'Estimated from building type'] as const;
 
-export interface TileInfo { id: string; n: [number, number, number, number, number, number]; sg: boolean; top: number; bytes: number; gz: number; v: string }
+/** `n` counts buildings, walls, roofs, ground, trees and clusters over all levels. `gz` (bytes, 0 if there is no such file) and `v` (checksum) are per level; `meta` is the checksum of the building details. */
+export interface TileInfo { id: string; n: [number, number, number, number, number, number]; sg: boolean; top: number; gz: number[]; v: string[]; meta: string }
 export interface Manifest {
   tile: number; x0: number; y0: number; cell: number; gw: number; gh: number;
-  tiles: TileInfo[]; totals: number[]; heightSources: number[]; sources: [string, string][]; v: string;
+  /** Metres: level k holds things that show no more than a wall of size cuts[k - 1] does. */
+  cuts: number[]; tiles: TileInfo[]; totals: number[]; heightSources: number[]; sources: [string, string][]; v: string;
 }
 export interface TileData { buildings: Uint32Array; prims: [Uint32Array, Uint32Array, Uint32Array, Uint32Array]; clusters: Uint32Array }
 

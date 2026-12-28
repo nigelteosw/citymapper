@@ -72,15 +72,17 @@ async function start() {
     const gap = now - last, dt = Math.max(0, Math.min(.1, gap / 1000)); last = now;
     const walking = walker.tick(dt), moving = cam.update(dt) || walking;
     if (moving || dirty) {
-      dirty = false; frames++;
+      dirty = false; frames++; let again = false;
+      if (cam.walk) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
+      if (now - looked > 200) { looked = now; loader.look(); }
       if (moving) { idle = 0; steady(gap); r.scale = motion; r.smooth = false; }
-      r.render(cam); dirty = r.pending; labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
+      r.render(cam); dirty = r.pending || again; labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
       if (now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
     } else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
     else if (++idle === 8 && !r.smooth) { r.scale = 1; r.smooth = true; dirty = true; }
     if (moving || dirty || idle < 10) requestAnimationFrame(frame);
-    else { running = false; fps = 0; showStats(); save(); }
+    else { running = false; fps = 0; loader.look(); showStats(); save(); }
   }
   let barHtml = '';
   /** Name what is in view, and draw a scale bar for the middle of the screen. */
@@ -91,7 +93,10 @@ async function start() {
   }
   const link = () => { const g = cam.goal; return '#' + [Math.round(g.x), Math.round(g.y), Math.round(g.dist), g.yaw.toFixed(3), g.pitch.toFixed(3), hour].join(','); };
   const save = () => { if (!cam.walk) history.replaceState(null, '', link()); };
-  const loader = new Loader(m, r, () => [cam.goal.x, cam.goal.y], () => { idle = 0; invalidate(); showStats(); });
+  /** When the loader last looked at the view; and whether every wall round a walker had arrived by the last frame. */
+  let looked = 0, clear = false;
+  const view = () => { const c = cam.ahead(); return { eye: c.eye, planes: c.planes, x: c.cur.x, y: c.cur.y, dist: c.cur.dist, px: c.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(FOV / 2)) }; };
+  const loader = new Loader(m, r, view, () => { idle = 0; invalidate(); showStats(); });
   const needle = document.querySelector<SVGElement>('#north svg')!, tilt = $('tilt'), where = $('where'), bar = $('bar'), walkBtn = $('walk'), hint = $('hint');
   const walker = new Walker(cam, () => loader.tiles, (x, y) => terrain.at(x, y));
   let hintTimer = 0;
@@ -113,7 +118,8 @@ async function start() {
     cam.walk = on; walker.stop(); arm(false); document.body.classList.toggle('street', on); walkBtn.querySelector('span')!.textContent = on ? 'Exit' : 'Walk'; if (!on) say('', 0);
   }
   function land(x: number, y: number) {
-    save(); const [a, b] = walker.open(x, y); arm(false); say('', 0);
+    save(); const [a, b] = loader.ready(x, y) ? walker.open(x, y) : [x, y]; clear = false; arm(false);   // if walls are still to come, step clear of them once they have
+    say('', 0);
     cam.travel({ x: a, y: b, dist: 40, pitch: .12 }, () => {
       street(true); Object.assign(cam.goal, { x: a, y: b, dist: 120, pitch: .02 }); Object.assign(cam.cur, cam.goal);
       say(touch ? 'Tap a spot to walk there. Drag to look around.' : 'Click a spot to walk there, or use W A S D. Drag to look, hold Shift to run, Esc to leave.', 8000);
@@ -143,16 +149,16 @@ async function start() {
 
   /** Say what is being downloaded, but only when something has to be. */
   function showDownload(left: number) {
-    const box = $('data'), need = Math.ceil(loader.need), stuck = loader.stuck > 0; box.hidden = !left || !(need > 1 || stuck); if (box.hidden) return;
-    const title = stuck ? 'Some of the map is not loading' : `Downloading the map: ${Math.min(need, Math.floor(loader.got))} of ${need} MB`;
-    const text = stuck ? 'Still trying. If this stays, check your connection or reload the page.' : 'Buildings appear as they arrive. The map is saved in this browser, so your next visit is quicker.';
+    const box = $('data'), need = Math.ceil(loader.got + loader.left), stuck = loader.stuck > 0; box.hidden = !left || !(need > (loader.settled ? 5 : 1) || stuck); if (box.hidden) return;
+    const title = stuck ? 'Some of the map is not loading' : `Downloading this area: ${Math.min(need, Math.floor(loader.got))} of ${need} MB`;
+    const text = stuck ? 'Still trying. If this stays, check your connection or reload the page.' : 'Other areas load as you go to them. Each is saved in this browser, so it opens quicker next time.';
     const [b, s] = box.children as unknown as [HTMLElement, HTMLElement]; if (b.textContent !== title) b.textContent = title; if (s.textContent !== text) s.textContent = text;
   }
   function showStats() {
     const left = loader.remaining, s = r.stats, parts: string[] = [];
-    const done = Math.round((1 - left / m.tiles.length) * 100), load = $('load'); load.hidden = !left; load.setAttribute('aria-valuenow', String(done)); (load.firstElementChild as HTMLElement).style.width = done + '%';
+    const done = Math.round((1 - left / loader.inView) * 100), load = $('load'); load.hidden = !left; load.setAttribute('aria-valuenow', String(done)); (load.firstElementChild as HTMLElement).style.width = done + '%';
     if (left) parts.push(`Loading ${done}%`);
-    if (loader.stuck) parts.push(`${loader.stuck} tiles are being retried`);
+    if (loader.stuck) parts.push(`${loader.stuck} map files are being retried`);
     showDownload(left);
     if (fps > 1) parts.push(`${Math.round(fps)} fps`);
     if (s.gpuMs) parts.push(`${s.gpuMs.toFixed(1)} ms GPU`);

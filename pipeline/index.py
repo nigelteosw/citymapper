@@ -68,7 +68,7 @@ for r in nd.itertuples():
 S.sort(key=lambda r: -r[5])
 open(f'{OUT}/search.bin', 'wb').write(gzip.compress(json.dumps(S, separators=(',', ':'), ensure_ascii=False).encode(), 9, mtime=0))
 open(f'{OUT}/terrain.bin', 'wb').write(gzip.compress(np.round((T.h + 60) * 100).clip(0, 65535).astype('<u2').tobytes(), 9, mtime=0))
-m = json.load(open(f'{WORK}/tiles.json')); raw = json.load(open(f'{RAW}/manifest.json'))
+m = json.load(open(f'{WORK}/levels.json')); raw = json.load(open(f'{RAW}/manifest.json'))
 raw['osm.pbf']['updated'] = osmium.io.Reader(f'{RAW}/osm.pbf').header().get('osmosis_replication_timestamp')
 d = lambda k: pd.to_datetime(raw[k]['updated']).strftime('%-d %b %Y')
 v = B[B.keep]; 

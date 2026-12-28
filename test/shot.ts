@@ -8,11 +8,11 @@ const t0 = Date.now();
 await p.goto(process.env['URL'] ?? 'http://localhost:5199/');
 await p.waitForFunction('window.__city', { timeout: 20000 }).catch(() => console.log('app did not start'));
 await p.waitForFunction('window.__city.loader.remaining === 0', { timeout: 90000 }).catch(() => console.log('tiles did not finish'));
-console.log('all tiles loaded after', Date.now() - t0, 'ms');
+console.log('first view loaded after', Date.now() - t0, 'ms');
 for (const v of views) {
   const [name, s] = v.split('=') as [string, string], a = s.split(',').map(Number);
-  await p.evaluate((a) => {
-    const c = (window as any).__city; const pose = { x: a[0], y: a[1], dist: a[2], yaw: a[3], pitch: a[4] }; Object.assign(c.cam.goal, pose); Object.assign(c.cam.cur, pose);
+  await p.evaluate(async (a) => {
+    const c = (window as any).__city; const pose = { x: a[0], y: a[1], dist: a[2], yaw: a[3], pitch: a[4] }; Object.assign(c.cam.goal, pose); Object.assign(c.cam.cur, pose); c.loader.look(); while (c.loader.remaining) await new Promise((r) => setTimeout(r, 50));
     const h = document.getElementById('hour') as HTMLInputElement; h.value = String(a[5] ?? 10); h.oninput!(new Event('input') as InputEvent);
     const m = document.getElementById('mode') as HTMLSelectElement; m.value = String(a[6] ?? 0); m.onchange!(new Event('change'));
   }, a);

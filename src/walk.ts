@@ -1,6 +1,7 @@
 import type { Camera } from './camera.ts';
 
-export interface TileWalls { x: number; y: number; walls: Uint32Array }
+/** `key` tells tiles apart; the walls of one tile may come in several of these. */
+export interface TileWalls { x: number; y: number; key: number; walls: Uint32Array }
 /** x0, y0, x1, y1, building key */
 type Seg = [number, number, number, number, number];
 const BODY = .6, NEAR = 140;
@@ -17,7 +18,7 @@ export class Walker {
     if (all.length === this.at[2] && Math.hypot(x - this.at[0], y - this.at[1]) < NEAR / 3) return;
     this.at = [x, y, all.length]; this.segs = [];
     const g = this.ground(x, y);
-    all.forEach((t, n) => {
+    all.forEach((t) => {
       if (Math.abs(t.x + 500 - x) > 1100 || Math.abs(t.y + 500 - y) > 1100) return;
       const w = t.walls, ox = t.x - 512, oy = t.y - 512;
       for (let i = 0; i < w.length; i += 4) {
@@ -25,7 +26,7 @@ export class Walker {
         if (Math.min(x0, x1) > x + NEAR || Math.max(x0, x1) < x - NEAR || Math.min(y0, y1) > y + NEAR || Math.max(y0, y1) < y - NEAR) continue;
         const z = w[i + 2]!, lo = (z & 0xffff) / 100 - 60, hi = (z >>> 16) / 100 - 60, here = Math.max(g - 15, this.ground((x0 + x1) / 2, (y0 + y1) / 2));
         if (lo > here + 2.2 || hi < here + .9) continue;   // overhead, or low enough to step over
-        this.segs.push([x0, y0, x1, y1, n * 1e6 + w[i + 3]!]);
+        this.segs.push([x0, y0, x1, y1, t.key * 1e6 + w[i + 3]!]);
       }
     });
   }
@@ -44,6 +45,8 @@ export class Walker {
     }
     return [x, y];
   }
+  /** Step out of a building that arrived after you did. Only for use when every wall nearby is here. */
+  settle() { const g = this.cam.goal; this.gather(g.x, g.y); if (this.inside(g.x, g.y)) [g.x, g.y] = this.open(g.x, g.y); }
   /** Push a body of radius r out of any wall it touches. Third value counts contacts. */
   private push(x: number, y: number, r: number): [number, number, number] {
     let hits = 0;

@@ -9,7 +9,7 @@ Drag to move, right-drag to turn, scroll to zoom, click a building for details. 
 
 ## Refreshing the data
 
-The baked city lives in `public/city` (about 112 MB of tiles) and is not in git. To rebuild it from current sources (about 9 GB of downloads):
+The baked city lives in `public/city` (about 112 MB, of which a visitor downloads only what they look at) and is not in git. To rebuild it from current sources (about 9 GB of downloads):
 
     uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r pipeline/requirements.txt
     npm run data:download -- --force
@@ -23,6 +23,7 @@ To refresh only the Master Plan layer, delete `data/raw/masterplan.geojson`, the
     npm test                                              # tile integrity, maths, search
     URL=http://localhost:5173/ node test/e2e.ts out.png   # real input in Chrome
     URL=http://localhost:5173/ node test/nav.ts dir       # every navigation control
+    node test/streaming.ts dir                            # what loads first on a slow line, in dist/ built with --base=/citymapper/
     URL=http://localhost:5173/ node test/bench.ts         # frame rates
     URL=http://localhost:5173/ node test/landmarks.ts dir # renders to compare with photos
 

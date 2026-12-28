@@ -55,7 +55,13 @@ OpenStreetMap puts a school's name on its grounds, not its buildings, so `pipeli
 
 ## Loading and frame rate
 
-**Downloads.** Each tile's URL carries a hash of its contents and is kept in the browser's cache storage, so only new or changed tiles are fetched. A notice shows the size whenever something must be downloaded. Failed tiles are retried until they arrive; tiles that do not match the manifest are rejected before they reach the GPU. The bake writes to a staging folder and swaps files in at the end.
+**What to load.** `pipeline/split.py` cuts each baked tile (`data/work/city`) into up to five files by size of detail. Level 0 has the land and anything 60 m or larger; level 4 has things under 4 m. Sizes are weighted as in the renderer's culling: ground still shows when 2.5 times smaller than a wall does, trees only when twice as large. `src/stream.ts` lists the files a view needs: a level is wanted only from where its largest things pass the renderer's own size limit, so the same detail is drawn as with the whole city loaded. The place looked at comes first, then the rest of the view, then the land and large buildings round about in case you turn. That last part is skipped if the browser asks to save data. Everything within 300 m is loaded in full, since walking needs the walls; a walker who arrives before them is moved clear of any building once they are in.
+
+During a flight the destination is loaded, not the ground passed over. A tile's building ids follow from the manifest, so its files can arrive in any order. Over HTTP/1 only six files are requested at once: browsers queue the rest in no fair order, and the most important could wait longest.
+
+On a 390 by 844 screen over a 20 Mbit/s line, the opening view is complete after about 5 s and 10 MB; loading the whole city took 54 s and 113 MB (`test/streaming.ts`). Nothing is dropped from memory again, and the GPU buffers are still sized for the whole city.
+
+**Downloads.** Each file's URL carries a hash of its contents and is kept in the browser's cache storage, so only new or changed files are fetched. A notice shows the size when a view needs a sizeable download. Failed files are retried until they arrive; those whose checksum does not match the manifest are rejected before they reach the GPU. Each file is swapped into place whole.
 
 **Pacing.** At most two frames are queued on the GPU and one shadow map is redrawn per frame. Edges are smoothed (4x MSAA) only at rest: moving frames use a second set of pipelines at one sample a pixel, which takes about 40% off the frame, and the first still frame a moment later is smooth again. Resolution drops while moving only if frames actually arrive late. `test/smooth.ts` measures this, and `test/stability.ts` serves the build with faults.
 

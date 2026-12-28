@@ -146,15 +146,14 @@ export class Renderer {
     if (timing) this.ts = { set: device.createQuerySet({ type: 'timestamp', count: 2 }), resolve: buf('tsR', 16, U.QUERY_RESOLVE | U.COPY_SRC), read: buf('tsM', 16, U.MAP_READ | U.COPY_DST), busy: false };
   }
 
-  /** Append a decoded tile to the arenas. Returns the tile's first global building id. */
-  addTile(t: TileData): number {
-    const q = this.device.queue, u = this.used, b0 = u.buildings, c = t.clusters;
+  /** Append one level of a tile to the arenas. b0 is the tile's first global building id, the same for all its levels. */
+  addTile(t: TileData, b0: number) {
+    const q = this.device.queue, u = this.used, c = t.clusters;
     for (let i = 0; i < c.length; i += CLUSTER_WORDS) { c[i]! += u.prims[c[i + 1]! >>> 16]!; c[i + 3] = b0; }
     t.prims.forEach((p, k) => { if (p.length) q.writeBuffer(this.prims[k]!, u.prims[k]! * PRIM_WORDS[k]! * 4, p as Uint32Array<ArrayBuffer>); u.prims[k]! += p.length / PRIM_WORDS[k]!; });
     q.writeBuffer(this.buildings, b0 * 16, t.buildings as Uint32Array<ArrayBuffer>); u.buildings += t.buildings.length / 4;
     q.writeBuffer(this.clusters, u.clusters * CLUSTER_WORDS * 4, c as Uint32Array<ArrayBuffer>); u.clusters += c.length / CLUSTER_WORDS;
     this.loaded++;
-    return b0;
   }
 
   /** Drape land use zones over the map, or take them off again and free their memory. */

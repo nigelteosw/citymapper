@@ -9,6 +9,7 @@ const run = (a: number[], move: string, off: string, frames: number) => p.evalua
   const { cam, r } = (window as any).__city, set = (o: object) => { Object.assign(cam.goal, o); Object.assign(cam.cur, cam.goal); cam.update(0); };
   const lit = [...r.lit], shadow = [...r.shadow], kinds: Record<string, number[]> = { walls: [0], roofs: [1], ground: [2], trees: [3, 4, 5] };
   if (kinds[off]) for (const k of kinds[off]!) r.lit[k] = null; if (off === 'shadows') r.shadow.fill(null); if (off === 'everything') r.lit.fill(null);
+  const { loader } = (window as any).__city; set({ x: a[0], y: a[1], dist: a[2], yaw: a[3], pitch: a[4] }); loader.look(); while (loader.remaining) await new Promise((r) => setTimeout(r, 50));
   const t: number[] = []; r.scale = 1;
   for (let i = -8; i < frames; i++) {
     const k = i / 60;   // same path whatever the speed: a second of brisk movement at 60 fps
@@ -20,7 +21,7 @@ const run = (a: number[], move: string, off: string, frames: number) => p.evalua
 }, a, move, off, frames);
 if (process.argv[2] === 'live') {
   for (const [n, a] of Object.entries(views)) console.log(n.padEnd(10), JSON.stringify(await p.evaluate(async (a) => {
-    const c = (window as any).__city, g = c.cam.goal; Object.assign(g, { x: a[0], y: a[1], dist: a[2], yaw: a[3], pitch: a[4] }); Object.assign(c.cam.cur, g);
+    const c = (window as any).__city, g = c.cam.goal; Object.assign(g, { x: a[0], y: a[1], dist: a[2], yaw: a[3], pitch: a[4] }); Object.assign(c.cam.cur, g); c.loader.look(); while (c.loader.remaining) await new Promise((r) => setTimeout(r, 50));
     const drawn: number[] = [], render = c.r.render; c.r.render = function (k: unknown) { drawn.push(performance.now()); render.call(c.r, k); };
     const t0 = performance.now(); let scale = 0, n = 0;
     while (performance.now() - t0 < 5000) { const k = (performance.now() - t0) / 1000; g.yaw = a[3]! + k * .5; g.x = a[0]! + a[2]! * .4 * Math.sin(k); g.dist = a[2]! * 2 ** Math.sin(k * 1.3); c.invalidate(); await new Promise(requestAnimationFrame); scale += c.r.scale; n++; }

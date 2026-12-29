@@ -2,11 +2,8 @@
  * Marina Bay after dark: landmarks lit in their own colours and tower tops (reflections.ts puts the skyline in the water). Colours follow night photos; the real ones change
  * from night to night. Which tower has which colour is made up. Landmarks are known by the colours buildings/landmarks gives their parts, so change both together.
  */
-const palette = [[1.0, .82, .55], [.62, .78, 1.0], [.95, .95, 1.0], [.55, .35, 1.0], [.3, .85, .8], [1.0, .62, .25], [.95, .35, .7]] as const;
-const n = (v: number) => v.toFixed(4);
 /** Needs `view`, `scene`, hash() and noise(). */
 export const BAY = /* wgsl */`
-const GLOWS = array<vec3f, ${palette.length}>(${palette.map((c) => `vec3f(${c.map(n).join(', ')})`).join(', ')});
 /** Metres from (30000, 30000), as v.uv has it for roofs and ground. */
 fn placed(rel: vec3f) -> vec2f { return rel.xy + view.camFrac.xy + (view.camFloor.xy - 30000.0); }
 fn byBay(p: vec2f) -> bool { return scene.night > 0.0 && p.x > -900.0 && p.x < 2100.0 && p.y > -1500.0 && p.y < 1000.0; }
@@ -45,18 +42,19 @@ fn landmark(part: u32, p: vec2f, up: f32, n: vec3f) -> vec3f {
     default: { return vec3f(0.0); }
   }
 }
+/** 1 within r metres of a building floodlit in gold, else 0. */
+fn gilt(p: vec2f, x: f32, y: f32, r: f32) -> f32 { let q = p - vec2f(x, y); return step(dot(q, q), r * r); }
 /** Light on the outside of an ordinary building by the bay: gilded stone low down, lit crowns and washes on towers. y: metres up, H: its height. */
 fn washed(p: vec2f, y: f32, H: f32, rnd: f32, sheer: f32) -> vec3f {
-  var c = vec3f(0.0);
-  // floodlit in gold: the Fullerton Hotel, One Fullerton, Victoria Theatre, the Arts House, the Asian Civilisations Museum, old Parliament
-  var gold = array<vec3f, 5>(vec3f(197.0, -150.0, 62.0), vec3f(299.0, -198.0, 60.0), vec3f(33.0, 84.0, 48.0), vec3f(-23.0, 118.0, 32.0), vec3f(13.0, -19.0, 55.0));
-  for (var i = 0; i < 5; i++) { if (distance(p, gold[i].xy) < gold[i].z) { return vec3f(0.62, 0.38, 0.13) * mix(1.0, 0.45, clamp(y / 28.0, 0.0, 1.0)); } }
   if (H > 85.0) {
     // crowns mostly white, warm white or cool blue; one tower in six takes violet, teal or pink
-    var crown = array<vec3f, 6>(vec3f(0.80, 0.82, 0.90), vec3f(1.0, 0.86, 0.62), vec3f(0.55, 0.72, 1.0), GLOWS[3], GLOWS[4], GLOWS[6]);
-    let pick = fract(rnd * 37.3); let hue = crown[select(u32(rnd * 2.99), 3u + u32(rnd * 2.99), pick < 1.0 / 6.0)]; let down = H - y;
-    c = hue * (0.7 * (1.0 - smoothstep(4.0, 6.5, down)) + step(0.45, fract(rnd * 91.7)) * 0.2 * exp(-max(down, 0.0) / 32.0) * (1.0 - 0.5 * sheer));
+    let odd = fract(rnd * 37.3) < 1.0 / 6.0; let third = rnd * 2.99; let down = H - y;
+    let hue = select(select(select(vec3f(0.55, 0.72, 1.0), vec3f(1.0, 0.86, 0.62), third < 2.0), vec3f(0.80, 0.82, 0.90), third < 1.0),
+      select(select(vec3f(0.95, 0.35, 0.7), vec3f(0.3, 0.85, 0.8), third < 2.0), vec3f(0.55, 0.35, 1.0), third < 1.0), odd);
+    return hue * (0.7 * (1.0 - smoothstep(4.0, 6.5, down)) + step(0.45, fract(rnd * 91.7)) * 0.2 * exp(-max(down, 0.0) / 32.0) * (1.0 - 0.5 * sheer));
   }
-  return c;
+  // the Fullerton Hotel, One Fullerton, Victoria Theatre, the Arts House, the Asian Civilisations Museum, old Parliament
+  let gold = gilt(p, 197.0, -150.0, 62.0) + gilt(p, 299.0, -198.0, 60.0) + gilt(p, 33.0, 84.0, 48.0) + gilt(p, -23.0, 118.0, 32.0) + gilt(p, 13.0, -19.0, 55.0);
+  return vec3f(0.62, 0.38, 0.13) * (min(gold, 1.0) * mix(1.0, 0.45, clamp(y / 28.0, 0.0, 1.0)));
 }
 `;

@@ -414,6 +414,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   var s: Surf; s.shade = 1.0;
   let tagged = (b.wall & 0x40000000u) != 0u;
   s.col = select(kindColour(kind, rnd), rgb(b.wall), tagged);
+  if (NIGHT && scene.mode == 0u && v.id != 0u) { let at = placed(v.rel); if (byBay(at)) { s.glow = washed(at, y, H, fract(rnd * 17.77), select(0.3, 1.0, kind == 3u && H > 45.0)) * scene.night; } }
   let plain = v.id == 0u || kind == 13u || (b.wall >> 31u) == 1u || kind == 10u || kind == 9u || y > H - 0.35;
   if (plain && kind == 1u && v.id != 0u && !tagged && y < H + 0.1) {
     var pal = array<u32, 6>(0xb8694au, 0x3f78b0u, 0xd0a24eu, 0x6f9a86u, 0x4f9aa3u, 0x8d8a86u); s.col = mix(s.col, hex(pal[u32(rnd * 5.99)]), 0.8);
@@ -511,7 +512,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
       if (bayside) { one = rooms(id.x, floor_, c, rnd, fw, vec3f(0.45, 1.35, 0.55)) * tone; many = one; }
       if (open > 0.6) { many = rooms(id.x, floor_, c, rnd, fw, vec3f(0.29, 2.67, 0.3)) / 0.924 * tone; }   // 0.924: what rooms() averages beyond its runs
     }
-    s.glow = mix(hex(0xffd29au), hex(0xe8f0ffu), f32((b.wall >> 28u) & 1u)) * m * h.back * mix(mix(0.38, 0.15, smoothstep(0.6, 0.9, open)) * many, select(lit, 1.0, d > 1.0 || shop) * one, near) * scene.night * 0.75 * on;
+    s.glow += mix(hex(0xffd29au), hex(0xe8f0ffu), f32((b.wall >> 28u) & 1u)) * m * h.back * mix(mix(0.38, 0.15, smoothstep(0.6, 0.9, open)) * many, select(lit, 1.0, d > 1.0 || shop) * one, near) * scene.night * 0.75 * on;
   }
   s.col *= mix(0.78, 1.0, smoothstep(0.0, 7.0, y));
   return s;
@@ -529,28 +530,38 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   let dir = normalize(v.rel); let r = reflect(dir, v.normal);
   let fres = 0.12 + 0.88 * pow(1.0 - abs(dot(dir, v.normal)), 4.0);
   c = mix(c, sky(vec3f(r.xy, abs(r.z))), s.gloss * fres * 0.8);
-  if (NIGHT && scene.night > 0.0 && scene.mode == 0u && v.id != 0u) { let p = placed(v.rel); if (byBay(p)) { let H = f32(b.size & 0xffffu) * 0.1; let y = v.uv.y - (f32(b.extra >> 16u) - 600.0) * 0.1; c += washed(p, y, H, hash(vec2f(f32(v.id % 4096u) + 7.0, f32(v.id / 4096u))), s.gloss) * scene.night; } }
   return finish(c + s.glow, v.rel);
 }
 
-/** The Supertrees at Gardens by the Bay, known by the colours buildings/landmarks/supertrees.py gives their parts: planted trunk, lit bowl, purple branches set with small lamps. */
-fn supertree(b: Building, v: V, base: vec3f) -> Surf {
-  var s: Surf; s.col = base; let part = b.roof & 0xffffffu;
-  if (part != 0x5f7043u && part != 0x7a5566u && part != 0xa06f86u) { return s; }
-  let up = clamp((v.rel.z + scene.eyeZ - f32(b.extra >> 16u) * 0.1 + 60.0) / (f32(b.size & 0xffffu) * 0.1), 0.0, 1.0);
-  let hue = smoothstep(0.25, 0.75, noise(v.uv * 0.045 + 3.0)); let near = 1.0 - smoothstep(250.0, 900.0, length(v.rel)); let p = vec3f(v.uv, v.rel.z + scene.eyeZ);
-  if (part == 0x5f7043u) {                                                       // ferns, bromeliads and vines, in patches
-    let a = noise3(p * 0.9); let c = noise3(p * 0.45 + 20.0);
-    s.col = mix(mix(hex(0x4c6b35u), hex(0x86a04eu), a), mix(hex(0xb0476au), hex(0xc9793fu), hue), smoothstep(0.58, 0.72, c) * 0.55);
-    s.glow = mix(mix(vec3f(0.07, 0.24, 0.06), vec3f(0.04, 0.17, 0.20), hue), vec3f(0.24, 0.10, 0.40), smoothstep(0.5, 0.75, up)) * (0.2 + 1.2 * a * mix(1.0, c, near)) * scene.night;
-  } else if (part == 0x7a5566u) {
-    s.col = hex(0x8a5a86u); s.glow = mix(vec3f(0.75, 0.95, 1.15), vec3f(0.95, 0.70, 1.25), hue) * mix(1.4, 0.6, smoothstep(0.74, 0.9, up)) * scene.night;
-  } else {
-    s.col = mix(hex(0xa8477fu), hex(0x8a4aa0u), hue);
-    let lamp = step(0.86, hash(floor(p.xy * 1.1) + floor(p.z * 1.1) * 7.0)) * near; let tint = mix(vec3f(1.0, 0.75, 0.3), vec3f(1.0, 0.45, 0.9), step(0.5, hue));
-    s.glow = (mix(vec3f(0.62, 0.07, 0.50), vec3f(0.24, 0.12, 0.85), hue) * mix(0.9, 0.55, smoothstep(0.8, 1.0, up)) + tint * lamp * 1.6) * scene.night;
+/** Soft patches from 0 to 1: far cheaper than noise(). */
+fn dapple(p: vec3f) -> f32 { return 0.5 + 0.25 * sin(p.x * 2.1 + 1.7 * sin(p.y * 1.3 + p.z)) + 0.25 * sin(p.y * 2.3 + 1.9 * sin(p.z * 1.7 - p.x * 0.8)); }
+// The Supertrees at Gardens by the Bay, known by the colours buildings/landmarks/supertrees.py gives their parts: planted trunk, lit bowl, purple branches set with small lamps.
+const TRUNK = 0x5f7043u; const BOWL = 0x7a5566u; const BRANCH = 0xa06f86u;
+/** From one Supertree to the next, how far their colours lean from the first towards the second. */
+fn lean(p: vec2f) -> f32 { return smoothstep(0.25, 0.75, dapple(vec3f(p * 0.045, 3.0))); }
+/** Light on a Supertree after dark. up: from 0 at its foot to 1 at its top. */
+fn treelight(part: u32, p: vec2f, up: f32, z: f32) -> vec3f {
+  let hue = lean(p);
+  if (part == TRUNK) { return mix(mix(vec3f(0.07, 0.24, 0.06), vec3f(0.04, 0.17, 0.20), hue), vec3f(0.24, 0.10, 0.40), smoothstep(0.5, 0.75, up)) * (0.2 + 1.2 * dapple(vec3f(p, z) * 0.9)); }
+  if (part == BOWL) { return mix(vec3f(0.75, 0.95, 1.15), vec3f(0.95, 0.70, 1.25), hue) * mix(1.4, 0.6, smoothstep(0.74, 0.9, up)); }
+  return mix(vec3f(0.62, 0.07, 0.50), vec3f(0.24, 0.12, 0.85), hue) * mix(0.9, 0.55, smoothstep(0.8, 1.0, up));
+}
+/** Roofs, and all parts of modelled landmarks. Their light after dark is worked out here, a corner at a time, and travels in soft and len, which roofs have no other use for: in fsRoof it would slow every roof in Singapore. */
+@vertex fn vsRoofLit(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FaceV {
+  var v = triangle(vi, view.base[1] + ii, false);
+  if (v.mat == 0u) {
+    var glow = vec3f(0.0);
+    if (scene.night > 0.0 && scene.mode == 0u && v.pos.z >= 0.0) {
+      let b = buildings[v.id]; let kind = (b.wall >> 24u) & 15u;
+      if (kind == 12u || kind == 13u) {
+        let part = b.roof & 0xffffffu; let up = v.rel.z + scene.eyeZ - (f32(b.extra >> 16u) - 600.0) * 0.1; let n = select(v.normal, -v.normal, dot(v.normal, v.rel) > 0.0);
+        if (part == TRUNK || part == BOWL || part == BRANCH) { glow = treelight(part, v.uv, clamp(up / (f32(b.size & 0xffffu) * 0.1), 0.0, 1.0), v.rel.z + scene.eyeZ); }
+        else if (byBay(v.uv)) { glow = landmark(part, v.uv, up, n); }
+      }
+    }
+    v.soft = vec3f(glow.rg, 0.0) * scene.night; v.len = glow.b * scene.night;
   }
-  return s;
+  return faceOut(v);
 }
 @fragment fn fsRoof(f: FaceV) -> @location(0) vec4f {
   let v = faceIn(f);
@@ -569,8 +580,12 @@ fn supertree(b: Building, v: V, base: vec3f) -> Surf {
     let far = 1.0 - smoothstep(150.0, 900.0, length(v.rel));
     if (n.z > 0.98) { if (far > 0.0) { c *= 1.0 - 0.13 * far * noise(v.uv * 0.35) - 0.06 * far * noise(v.uv * 2.1); } }
     else if (kind != 13u && abs(n.z) > 0.2) { let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let t = abs(fract(dot(v.uv, e2) / 0.35) - 0.5) * 2.0; c *= 1.0 - 0.16 * far * far * t; }   // tile courses
-    if (scene.mode == 0u && (kind == 12u || kind == 13u)) { let s = supertree(b, v, c); c = s.col;
-      if (NIGHT) { glow = s.glow; if (byBay(v.uv)) { glow += landmark(b.roof & 0xffffffu, v.uv, v.rel.z + scene.eyeZ - (f32(b.extra >> 16u) - 600.0) * 0.1, n) * scene.night; } } }
+    if (scene.mode == 0u && (kind == 12u || kind == 13u)) {
+      let part = b.roof & 0xffffffu; if (NIGHT) { glow = vec3f(v.soft.xy, v.len); }
+      if (part == TRUNK) { c = mix(hex(0x5f7f3cu), hex(0xa9583fu), smoothstep(0.55, 0.8, dapple(vec3f(v.uv, v.rel.z + scene.eyeZ) * 0.45)) * 0.55); }   // ferns, bromeliads and vines, in patches
+      if (part == BOWL) { c = hex(0x8a5a86u); }
+      if (part == BRANCH) { c = mix(hex(0xa8477fu), hex(0x8a4aa0u), lean(v.uv)); }
+    }
     c = themed(b, c); if (scene.mode == 0u) { c = zoned(c, v.rel, vec2f(0.0), 0.6, false); }
     if (v.id >= scene.selected && v.id < scene.selectedEnd) { c = mix(c, hex(0xff7a1au), 0.65); }
   } else {

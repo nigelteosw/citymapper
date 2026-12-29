@@ -113,7 +113,7 @@ export class Renderer {
     const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, F = GPUShaderStage.FRAGMENT, V = GPUShaderStage.VERTEX;
     const base: GPUBindGroupLayoutEntry[] = [
       { binding: 0, visibility: VF, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 224 } }, { binding: 1, visibility: VF, buffer: { type: 'uniform' } },
-      { binding: 2, visibility: V, buffer: { type: 'read-only-storage' } }, { binding: 3, visibility: V, buffer: { type: 'read-only-storage' } }, { binding: 4, visibility: F, buffer: { type: 'read-only-storage' } }];
+      { binding: 2, visibility: V, buffer: { type: 'read-only-storage' } }, { binding: 3, visibility: V, buffer: { type: 'read-only-storage' } }, { binding: 4, visibility: VF, buffer: { type: 'read-only-storage' } }];
     const depthL = device.createBindGroupLayout({ entries: base });
     const litL = device.createBindGroupLayout({ entries: [...base, { binding: 5, visibility: F, texture: { sampleType: 'depth', viewDimension: '2d-array' } }, { binding: 6, visibility: F, sampler: { type: 'comparison' } }, { binding: 7, visibility: F, texture: {} }, { binding: 8, visibility: F, sampler: {} },
       { binding: 9, visibility: F, texture: { sampleType: 'uint', viewDimension: '2d-array' } }, { binding: 10, visibility: F, texture: {} }, { binding: 11, visibility: F, buffer: { type: 'uniform' } }, { binding: 12, visibility: F, sampler: { type: 'non-filtering' } }] });
@@ -135,7 +135,7 @@ export class Renderer {
     const lit = mod(LIT), sh = mod(SHADOW), pk = mod(PICK);
     const litP = device.createPipelineLayout({ bindGroupLayouts: [litL, primL] }), depP = device.createPipelineLayout({ bindGroupLayouts: [depthL, primL] });
     const desc = (vs: string, fs: string, depthWrite = true, overlay = false, count = SAMPLES, night = true): GPURenderPipelineDescriptor => ({
-      layout: litP, vertex: { module: lit, entryPoint: vs }, fragment: { module: lit, entryPoint: fs, constants: { ...(overlay ? { OVERLAY: 1 } : {}), ...(night ? {} : { NIGHT: 0 }) }, targets: [{ format: this.fmt }] },
+      layout: litP, vertex: { module: lit, entryPoint: vs === 'vsRoof' ? 'vsRoofLit' : vs }, fragment: { module: lit, entryPoint: fs, constants: { ...(overlay ? { OVERLAY: 1 } : {}), ...(night ? {} : { NIGHT: 0 }) }, targets: [{ format: this.fmt }] },
       multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: depthWrite, depthCompare: 'greater-equal' } });
     const pipe = (vs: string, fs: string, depthWrite = true) => device.createRenderPipeline(desc(vs, fs, depthWrite));
     this.makeLit = (k, samples) => desc(VS[k]!, FS[k]!, true, true, samples);

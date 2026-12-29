@@ -28,6 +28,38 @@ def lanes(NET, level):
     return np.array(out, dtype=object)
 
 
+def loops(NET, level):
+    """What closes the slit in a small turning loop: two service roads between the same two points, drawn so close that no island fits between them."""
+    pair = {}; out = []; isle = outlines(); tree = shapely.STRtree(isle)
+    for i in NET.K.ids:
+        if NET.cls[i] == 'service' and i not in NET.under and i in NET.ways and NET.nodes[i][0] != NET.nodes[i][-1]: pair.setdefault(frozenset((NET.nodes[i][0], NET.nodes[i][-1])), []).append(i)
+    for v in pair.values():
+        if len(v) != 2 or sum(NET.long[i][-1] for i in v) > 150: continue
+        road = shapely.union_all([p for i in v for p in NET.K.strips(i, level(i))], grid_size=.01); full = shapely.buffer(shapely.buffer(road, 2.5, quad_segs=4), -2.5, quad_segs=4)
+        holes = [shapely.Polygon(h) for p in shapely.get_parts(full) if p.geom_type == 'Polygon' for h in p.interiors]
+        full = shapely.union_all([full, *[h for h in holes if h.area < 40]]); add = shapely.difference(full, road)
+        if not add.is_empty and not len(tree.query(add, predicate='intersects')): out += [p for p in shapely.get_parts(add) if p.geom_type == 'Polygon' and p.area > .05]
+    print('turning loops closed', len(out)); return out
+
+
+def mend(NET, polys):
+    """Closes breaks of up to 4 m in the paving where a service road's wide end hands on to a narrow one: each ends square, at its own width."""
+    ends = {}
+    for i in NET.K.ids:
+        if NET.cls[i] not in ROAD or i in NET.under or i in NET.up or i not in NET.ways: continue
+        u, l, r = NET.K.sides[i]
+        for e in (0, -1): ends.setdefault(NET.nodes[i][e], []).append((i, float(max(l[e], r[e])), tuple(NET.xy[i][e][:2])))
+    at = [v[0][2] for v in ends.values() if len(v) > 1 and any(NET.cls[i] == 'service' for i, *_ in v) and max(w for _, w, _ in v) - min(w for _, w, _ in v) > 2.5]
+    if not at: return
+    P = np.concatenate([np.asarray(polys[c], dtype=object) for c in ROAD if len(polys[c])]); tree = shapely.STRtree(P); isle = outlines(); I = shapely.STRtree(isle); disc = shapely.buffer(shapely.points(np.array(at)), 14, quad_segs=6); wide = shapely.buffer(disc, 4); new = []
+    for d, w in zip(disc, wide):
+        now = shapely.union_all(shapely.intersection(shapely.make_valid(P[tree.query(w, predicate='intersects')]), w), grid_size=.01); add = shapely.difference(shapely.buffer(shapely.buffer(now, 2., quad_segs=4), -2., quad_segs=4), now).intersection(d)
+        k = I.query(d, predicate='intersects')
+        if len(k): add = shapely.difference(add, shapely.union_all(isle[k], grid_size=.01))
+        new += [p for p in shapely.get_parts(add) if p.geom_type == 'Polygon' and p.area > .3]
+    polys['service'] = [*polys['service'], *new]; print('joins looked at', len(at), 'breaks in the paving closed', len(new), 'm2', round(sum(p.area for p in new)))
+
+
 def cut(NET, polys, level, junctions=()):
     """Takes the islands out of the paving between junctions, which are already fitted to the kerbs. One that a lane runs over stays paved, since cars would
     drive across it, and of the others what lies under a lane does."""

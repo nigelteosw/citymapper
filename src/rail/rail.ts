@@ -2,8 +2,7 @@ import type { Camera } from '../view/camera.ts';
 import { DEPTH, SAMPLES, type Layer, type Renderer, type Way } from '../engine/renderer.ts';
 import { SIMPLE } from '../engine/simple.ts';
 import { buildShapes, carLayout, lin, type Kind, type Shape, type ShapeTable } from './model.ts';
-import { buildPlan, type StationPlans } from './plans.ts';
-import { LINE_STOCK, STOCK, type Stock } from './stock.ts';
+import { LINE_STOCK, STOCK, type Stock } from './fleet.ts';
 
 export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: [number, number, string][] }
 export interface Tunnel { line: string; pts: [number, number, number][] }
@@ -168,15 +167,13 @@ export class Rail implements Layer {
   private normalBind!: GPUBindGroup; private xrayBind!: GPUBindGroup; private staticBind!: GPUBindGroup; private pinBind!: GPUBindGroup; private signBaseBind!: GPUBindGroup; private signOwnBind!: GPUBindGroup;
   private normalData: Float32Array; private xrayData: Float32Array; private pinData: Float32Array; private stationPins = 0; private pinCount = 0; private signVerts = 0;
   private normalCount = 0; private xrayCount = 0; private normalStat = 0; private xrayStat = 0; private xrayStart = 0;
-  private planRanges: { cx: number; cy: number; nr: [number, number]; xr: [number, number] }[] = [];
-  private planNormalRuns: [number, number][] = []; private planXrayRuns: [number, number][] = [];
   private lineRgb: Record<string, [number, number, number]> = {};
   private carPipes?: { normal: Record<Way, GPURenderPipeline[]>; xray: Record<Way, GPURenderPipeline>; statNormal: Record<Way, GPURenderPipeline>; statXray: Record<Way, GPURenderPipeline>; pins: Record<Way, GPURenderPipeline> };
   private signPipes?: Record<Way, GPURenderPipeline>;
   /** Height the tunnel layer and station markers are built for. */
   private defaultLine = '#708270';
 
-  constructor(r: Renderer, data: RailData, wake: () => void, plans?: StationPlans | null) {
+  constructor(r: Renderer, data: RailData, wake: () => void) {
     this.r = r; this.data = data; this.table = buildShapes();
     const { device } = r, U = GPUBufferUsage;
     this.shapesBuf = device.createBuffer({ label: 'rail shapes', size: Math.max(16, this.table.shapes.byteLength), usage: U.STORAGE | U.COPY_DST });
@@ -222,16 +219,6 @@ export class Rail implements Layer {
     this.portals(normal);
     const nv = normal.a.length / 10, xv = xray.a.length / 10;
     this.normalStat = nv; this.xrayStat = xv; this.xrayStart = nv;
-    // Station plans: floors, walls, platforms, gates, columns, stairs, escalators and lifts, shown near the camera.
-    if (plans) {
-      for (const p of Object.values(plans)) {
-        const m = buildPlan(p), hasN = m.normal.length / 10, hasX = m.xray.length / 10;
-        const nf = normal.a.length / 10, xf = xray.a.length / 10;
-        for (let i = 0; i < m.normal.length; i++) normal.a.push(m.normal[i]!);
-        for (let i = 0; i < m.xray.length; i++) xray.a.push(m.xray[i]!);
-        this.planRanges.push({ cx: m.cx, cy: m.cy, nr: [nf, hasN], xr: [nf + hasN + xf, hasX] });
-      }
-    }
     const both = new Float32Array(normal.a.length + xray.a.length);
     both.set(normal.a, 0); both.set(xray.a, normal.a.length);
     this.staticBuf = device.createBuffer({ label: 'rail static', size: Math.max(40, both.byteLength), usage: U.VERTEX | U.COPY_DST });
@@ -461,15 +448,6 @@ export class Rail implements Layer {
 
   prepare(cam?: Camera) {
     this.due = false; if (!this.carPipes) return;
-    // Show the researched station interiors only when the camera is close to a station.
-    this.planNormalRuns = []; this.planXrayRuns = [];
-    if (cam && this.planRanges.length && cam.cur.dist < 900) {
-      for (const q of this.planRanges) {
-        if (Math.hypot(q.cx - cam.cur.x, q.cy - cam.cur.y) > 460) continue;
-        if (q.nr[1]) this.planNormalRuns.push(q.nr);
-        if (q.xr[1]) this.planXrayRuns.push(q.xr);
-      }
-    }
     let nn = 0, nx = 0, np = this.stationPins; const pos = { x: 0, y: 0, z: 0, yaw: 0, above: true };
     for (const t of this.trains) {
       const shapes = this.table.offsets, route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5];
@@ -499,14 +477,12 @@ export class Rail implements Layer {
     p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.staticBuf);
     p.setPipeline(pipes.statNormal[way]!);
     if (this.normalStat) p.draw(this.normalStat, 1, 0, 0);
-    for (const [first, count] of this.planNormalRuns) p.draw(count, 1, first, 0);
     if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); p.draw(this.signVerts, 1, 0, 0); }
     if (this.normalCount) { p.setBindGroup(0, this.normalBind); p.setPipeline(pipes.normal[way]![0]!); p.draw(this.table.maxVerts, this.normalCount, 0, 0); }
     // cutaway: tunnel tubes, then trains inside them
     p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.staticBuf);
     p.setPipeline(pipes.statXray[way]!);
     if (this.xrayStat) p.draw(this.xrayStat, 1, 0, this.xrayStart);
-    for (const [first, count] of this.planXrayRuns) p.draw(count, 1, first, 0);
     if (this.xrayCount) { p.setBindGroup(0, this.xrayBind); p.setPipeline(pipes.xray[way]!); p.draw(this.table.maxVerts, this.xrayCount, 0, 0); }
     if (this.pinCount) { p.setBindGroup(0, this.pinBind); p.setPipeline(pipes.pins[way]!); p.draw(6, this.pinCount, 0, 0); }
   }

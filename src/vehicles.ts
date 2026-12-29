@@ -1,4 +1,4 @@
-import { BODY, table as closeups } from './bodywork.ts';
+import { BODY, HALF, TALL, table as closeups } from './bodywork.ts';
 import { HANDLING, type Other } from './car.ts';
 import type { Layer, Renderer, Way } from './renderer.ts';
 import { SIMPLE } from './simple.ts';
@@ -70,7 +70,14 @@ const PALETTE: Record<number, number[]> = {
   [VAN]: [0xefefec, 0xf3f3f0, 0xd8dadb, 0x9fa4a7], [LORRY]: [0xeceae4, 0x3c6ea5, 0xd9d6cc, 0x4d8a63, 0xc9782e, 0xe4e4e0], [TRUCK]: [0xe8e6e0, 0xb23a2e, 0x2f5f93, 0xd7a32c, 0xe8e6e0, 0x4a4f54], [BUS]: [0x5aa02c, 0x5aa02c, 0xc23a34], [DECKER]: [0x5aa02c, 0x5aa02c, 0x5aa02c] };
 const COLOURS = Object.keys(KINDS).flatMap((k) => Array.from({ length: 8 }, (_, i) => (PALETTE[+k]![i % PALETTE[+k]!.length]!)));
 
-const SHADER = (near: number, far: number) => SIMPLE + /* wgsl */`
+/** Is the eye inside a vehicle, or just over its roof? Then it is left out: in the view from behind your car, what queues up behind you would hide everything. */
+const HOLDS = /* wgsl */`
+const SPAN = array<vec4f, 8>(${KINDS.map((K, k) => `vec4f(${[K.base / 2 + K.nose - K.long / 2, K.long / 2 + .4, HALF[k]! + .4, TALL[k]! + 1.4].map((v) => v.toFixed(3)).join(', ')})`).join(', ')});
+fn holds(mid: vec3f, f: vec2f, kind: u32) -> bool {
+  let s = SPAN[kind]; return abs(dot(mid.xy, f) + s.x) < s.y && abs(dot(mid.xy, vec2f(-f.y, f.x))) < s.z && mid.z < 1.0 && -mid.z < s.w;
+}
+`;
+const SHADER = (near: number, far: number) => SIMPLE + HOLDS + /* wgsl */`
 struct Move { at: f32, range: f32 }
 @group(0) @binding(4) var<storage, read> cars: array<u32>;
 @group(0) @binding(5) var<storage, read> shapes: array<vec4f>;
@@ -86,7 +93,7 @@ fn car(vi: u32, ii: u32, first: u32, count: u32) -> O {
   let state = (bits >> 8u) & 3u; var size = 1.0 - smoothstep(0.82, 1.0, d / tick.range);
   if (state == 2u) { size *= tick.at; } if (state == 3u) { size *= 1.0 - tick.at; }
   if (size <= 0.0 || role == ${HIDE}u || (role >= ${BEAM}u && scene.night <= 0.0)) { return none(); }
-  let f = normalize(front - rear); let l = normalize(vec3f(-f.y, f.x, 0.0)); let up = cross(f, l);
+  let f = normalize(front - rear); let l = normalize(vec3f(-f.y, f.x, 0.0)); let up = cross(f, l); if (holds(mid, normalize(f.xy), kind)) { return none(); }
   let ahead = dot(f, mid) < 0.0; if (((flags & ${AHEAD}u) != 0u && !ahead) || ((flags & ${BEHIND}u) != 0u && ahead)) { return none(); }
   let n8 = unpack4x8snorm(tag).xyz; var o: O; o.soft = 0.0; o.uv = vec2f(0.0);
   let lit = sunlight(mid + vec3f(0.0, 0.0, 1.0), vec3f(0, 0, 1)) / max(scene.sun.z, 0.02);
@@ -117,7 +124,7 @@ fn car(vi: u32, ii: u32, first: u32, count: u32) -> O {
 
 /** Vehicles within this many metres get the bodies in bodywork.ts. Only while the renderer draws everything in one pass, since these need their own depth. */
 const FINE = 45;
-const CLOSEUP = (n: number) => 'diagnostic(off, derivative_uniformity);' + BODY + /* wgsl */`
+const CLOSEUP = (n: number) => 'diagnostic(off, derivative_uniformity);' + BODY + HOLDS + /* wgsl */`
 struct Move { at: f32, range: f32 }
 @group(0) @binding(4) var<storage, read> cars: array<u32>;
 @group(0) @binding(5) var<storage, read> shapes: array<vec4f>;
@@ -127,7 +134,8 @@ fn axle(w: u32) -> vec3f { let a = vec3f(bitcast<f32>(cars[w]), bitcast<f32>(car
 fn rig(ii: u32) -> Rig {
   let w = ii * ${WORDS}u; let bits = cars[w + 12u]; var r: Rig; r.kind = bits & 15u; r.front = axle(w); r.rear = axle(w + 3u); r.paint = COLOURS[r.kind * 8u + ((bits >> 4u) & 15u) % 8u]; r.braking = f32((bits >> 10u) & 1u); r.size = 1.0;
   let state = (bits >> 8u) & 3u; if (state == 2u) { r.size = tick.at; } if (state == 3u) { r.size = 1.0 - tick.at; }
-  let f = normalize(r.front.xy - r.rear.xy); r.spin = dot(r.front.xy + view.camFloor.xy % vec2f(512.0) + view.camFrac.xy, f) / ROUND[r.kind]; return r;   // rolled as far as it has come
+  let f = normalize(r.front.xy - r.rear.xy); if (holds((r.front + r.rear) * 0.5, f, r.kind)) { r.size = 0.0; }
+  r.spin = dot(r.front.xy + view.camFloor.xy % vec2f(512.0) + view.camFrac.xy, f) / ROUND[r.kind]; return r;   // rolled as far as it has come
 }
 @vertex fn vsBody(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { let r = rig(ii); let i = (r.kind * ${n}u + vi) * 2u; let a = shapes[i]; return body(r, a.xyz, bitcast<u32>(a.w), shapes[i + 1u].xyz); }
 @vertex fn vsShade(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return shade(rig(ii), vi); }

@@ -34,6 +34,7 @@ writes the buildings, land use, schools, coastline and terrain to `data/release`
     URL=http://localhost:5173/ node test/e2e.ts out.png   # real input in Chrome
     URL=http://localhost:5173/ node test/nav.ts dir       # every navigation control
     node test/streaming.ts dir                            # what loads first on a slow line, in dist/ built with --base=/citymapper/
+    URL=http://localhost:5173/ node test/steady.ts        # names do not blink, and no vehicle is drawn around the camera
     URL=http://localhost:5173/ node test/bench.ts         # frame rates
     node test/traffic.ts                                  # traffic alone: speeds by road, clashes, time per step
     URL=http://localhost:5173/ node test/toggle.ts        # vehicles stop, start and leave nothing behind

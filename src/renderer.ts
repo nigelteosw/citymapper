@@ -40,6 +40,8 @@ export class Renderer {
   pending = false;
   /** Frames handed to the GPU and not finished. */
   inflight = 0; private frame = 0;
+  /** Milliseconds from handing the last finished frame to the GPU until it was done, waiting its turn included. */
+  took = 0;
   onStats?: () => void;
   /** Still things drawn with the city, and moving things. While the view rests, the city is drawn once and kept, and only moving things are drawn over it. */
   readonly scenery: Layer[] = []; private moving: Layer[] = []; private held?: GPUTexture; private heldBind?: GPUBindGroup; private fresh = false; private blit?: GPURenderPipeline;
@@ -330,7 +332,7 @@ export class Renderer {
     if (time) { enc.resolveQuerySet(ts!.set, 0, 2, ts!.resolve, 0); enc.copyBufferToBuffer(ts!.resolve, 0, ts!.read, 0, 16); }
     const stat = whole && !this.statBusy; if (stat) enc.copyBufferToBuffer(this.args, 0, this.statRead, 0, DRAWS * ARGS * 4);
     const t0 = performance.now(), alone = this.inflight === 0; this.device.queue.submit([enc.finish()]); this.inflight++;
-    void this.device.queue.onSubmittedWorkDone().catch(() => {}).then(() => { this.inflight--; if (!ts && alone) { this.stats.gpuMs = performance.now() - t0; } });
+    void this.device.queue.onSubmittedWorkDone().catch(() => {}).then(() => { this.inflight--; this.took = performance.now() - t0; if (!ts && alone) { this.stats.gpuMs = performance.now() - t0; } });
     this.stats.scale = this.scale;
     if (time) { ts!.busy = true; void ts!.read.mapAsync(GPUMapMode.READ).then(() => { const t = new BigUint64Array(ts!.read.getMappedRange()); const ms = Number(t[1]! - t[0]!) / 1e6; ts!.read.unmap(); ts!.busy = false; if (ms > 0 && ms < 1000) this.stats.gpuMs = ms; this.onStats?.(); }).catch(() => {}); }
     if (stat) { this.statBusy = true; void this.statRead.mapAsync(GPUMapMode.READ).then(() => { const a = new Uint32Array(this.statRead.getMappedRange()); let c = 0, t = 0; for (let k = 0; k < DRAWS; k++) { c += a[k * ARGS + 1]!; t += a[k * ARGS + 1]! * VERTS[k]! / 3; } this.statRead.unmap(); this.statBusy = false; this.stats.clusters = c; this.stats.tris = t; }).catch(() => {}); }

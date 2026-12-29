@@ -1,6 +1,6 @@
 # Rail layer
 
-**Rail** in Layers draws the MRT and LRT network: above-ground trains on the solved track, underground lines as a cutaway of translucent tunnels with their trains, station canopies and name boards at LTA exits, and platform-and-roof shells at stations whose line runs above ground. It is illustrative, not live.
+**Rail** in Layers draws the MRT and LRT network: above-ground trains on the solved track, underground lines as a cutaway of translucent tunnels with their trains, station canopies and name boards at LTA exits, platform-and-roof shells at above-ground stations, and — when the camera is close to a station — a cutaway of the station layout itself: halls, platforms, fare gates, columns, stairs, escalators, lifts, passages and exit stairs. It is illustrative, not live.
 
 ## What comes from where
 
@@ -8,29 +8,29 @@
 |---|---|
 | Routes, stops, underground/surface split | OpenStreetMap route relations for subway, light rail and monorail (`pipeline/rail.py`) |
 | Track geometry and above-ground heights | OpenStreetMap ways and the solved heights in `data/work/network.pkl`, so trains ride the viaducts the city already draws |
-| Stations, codes, exits | LTA station exits (`mrt_exits.geojson`) and OSM station nodes/ways |
+| Stations, codes, exits, exit heights | LTA station exits (`mrt_exits.geojson`) and OSM station nodes/ways |
 | Line colours | LTA's published line colours |
-| Train stock sizes, car counts, doors and liveries | Public operator records, adapted from the stock table in [sg-mrt](https://github.com/satviksinha/sg-mrt) (MIT) |
-| Train models | Generated in code (`src/rail/stock.ts`, `src/rail/model.ts`): one simplified exterior per stock type |
+| Train stock sizes, car counts, doors and liveries | Public operator and LTA information; simplified exterior profiles and bands generated in code (`src/rail/stock.ts`, `src/rail/model.ts`) |
+| Station layouts | Generated per station by `pipeline/station_plans.py` from the rail routes/stops, LTA exits and the same terrain and layer data: one platform per line, a ticket hall, gates, columns, stairs/escalators/lifts, exit passages, and the platform edge lines |
 
 ## What is guessed
 
-- **Underground depth and alignment** are not surveyed: each tunnel sits `8 + 4.2 × |layer|` metres below the terrain, smoothed along its way, in the cutaway. It is a reading aid, not a survey.
+- **Underground depth and alignment** are not surveyed: each tunnel sits `8 + 4.2 × |layer|` metres below the terrain, smoothed along its way, in the cutaway. Station layouts use the same approximate rail height, so underground halls and exits are generated around it; no researched station depths, plans or per-station facts are stored here.
+- **Station layout shapes** are generated from the station's own lines, stops and exits, not surveyed: ticket-hall size, gate count, column grid, stair/escalator placement, lift placement, passage widths and the straight-line routes to exits are typical. Stations therefore differ with their lines and exits, but they are not measured from real station plans.
 - **Schedules**: trains slow, call at stations for 13 s (8 s on LRT) and run 17 m/s (9.5 m/s on LRT), spread evenly along each route. None of it is a timetable.
 - **Which stock runs which trip** is illustrative, cycling through the types built for the line.
 - **Train models** are low-poly exterior approximations. Car sides, noses, windows, doors, roof boxes, bogies and lights are code; there is no interior. Interchangeable stocks on the same line share simplified liveries.
-- **Station structures** are generic, not surveyed: exits get a small canopy, posts, railings, a line-colour post and a name board; above-ground stations get two side platforms, a flat canopy roof, columns and side name boards placed around the stop point. Exact platform layout, canopy shape, entrances and stairs are not modelled from station plans, and there are no halls, gates or escalators.
 
 ## Rebuilding
 
-`pipeline/rail.py` needs the OSM extract, `network.pkl`, the terrain and LTA exits (so run it after `ground.py` and `index.py`, last in the build). It writes `public/city/rail.bin` and its checksum into `manifest.json`:
+`pipeline/rail.py` needs the OSM extract, `network.pkl`, the terrain and LTA exits (so run it after `ground.py` and `index.py`). It writes `public/city/rail.bin` and its checksum into `manifest.json`. Then `pipeline/station_plans.py` reads `rail.bin` and writes `public/city/station_plans.bin` and its manifest checksum:
 
 ```bash
-cd pipeline && ../.venv/bin/python rail.py
+cd pipeline && ../.venv/bin/python rail.py && ../.venv/bin/python station_plans.py
 ```
 
-It takes about a minute, mostly reading the OSM extract.
+`rail.py` takes about a minute, mostly reading the OSM extract; `station_plans.py` takes about a second and checks that every station has levels, every platform is joined and every exit has a passage. Both are part of `npm run data:build`.
 
 ## Credits and licence
 
-Train stock facts and the simplified livery reference are adapted from [sg-mrt](https://github.com/satviksinha/sg-mrt), © Satvik Sinha, under the MIT licence (full notice in `docs/licenses/sg-mrt-MIT.txt`). Map data is © OpenStreetMap contributors (ODbL) and LTA (Singapore Open Data Licence).
+Map data is © OpenStreetMap contributors (ODbL) and LTA (Singapore Open Data Licence). Train stock sizes and liveries follow public operator information; station layouts are generated by this project from the sources above.

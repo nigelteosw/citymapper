@@ -376,7 +376,7 @@ def lamps(side):
 
 
 if __name__ == '__main__':
-    side = Roadside(); v = dict(traffic=traffic(build()), lamps=lamps(side), signs=signs.build()); f = f'{OUT}/manifest.json'
+    side = Roadside(); E = build(); side.drive(E); v = dict(traffic=traffic(E), lamps=lamps(side), signs=signs.build()); f = f'{OUT}/manifest.json'
     if os.path.exists(f):
         m = json.load(open(f)); m['streets'] = v; raw = json.load(open(f'{RAW}/manifest.json')).get('lta_lamppost.geojson', {}); date = pd.to_datetime(raw.get('updated') or raw.get('fetched') or os.path.getmtime(f'{RAW}/lta_lamppost.geojson') * 1e9).strftime('%-d %b %Y')
         m['sources'] = [s for s in m['sources'] if s[0] != 'LTA lamp posts']; m['sources'].insert(1, ['LTA lamp posts', date])

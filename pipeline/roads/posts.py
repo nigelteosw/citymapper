@@ -15,6 +15,11 @@ class Roadside:
         flat = np.concatenate([P[k] for k in ('service', 'minor', 'major', 'express')] + [G['holes']]); s.flat = shapely.make_valid(flat); s.lanes = len(P['service']); s.ftree = shapely.STRtree(s.flat)
         tops = {v for k, v in TOP.items() if k != 'rail'}; s.tri = np.array([t[1] for t in G['decks'] if t[0] in tops], float); s.deck = shapely.polygons(s.tri[:, :, :2]); s.dtree = shapely.STRtree(s.deck)
 
+    def drive(s, E):
+        """Count the middle of the lanes that traffic follows (traffic.py's roads) as road too: here and there it runs beside what is drawn."""
+        a, b, w = [np.concatenate(v) for v in zip(*[(p[:-1], p[1:], np.full(len(p) - 1, c[4] / 8 * .55)) for *_, p, c in E])]; v = b[:, :2] - a[:, :2]; l = np.hypot(*v.T); k = l > .05; a, b, w, v = a[k], b[k], w[k], v[k] / l[k, None]; n = np.c_[-v[:, 1], v[:, 0]] * w[:, None]
+        s.tri = np.r_[s.tri, np.stack([a, b, (a + b) / 2], 1)]; s.deck = np.r_[s.deck, shapely.polygons(np.stack([a[:, :2] + n, b[:, :2] + n, b[:, :2] - n, a[:, :2] - n], 1))]; s.dtree = shapely.STRtree(s.deck)
+
     def road(s, p, z, lanes=True):
         """The road around a point at one height, as one shape, with or without service roads."""
         a = shapely.points(p).buffer(NEAR, quad_segs=2); i = s.dtree.query(a, predicate='intersects'); h = s.tri[i, :, 2]; g = s.deck[i[(h.min(1) < z + SAME) & (h.max(1) > z - SAME)]]

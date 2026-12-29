@@ -5,7 +5,8 @@ import { SIMPLE } from '../engine/simple.ts';
 import { BUS, CAR, DECKER, type Eye, KINDS, LORRY, SUV, TAXI, TICK, TRUCK, VAN, WORDS, type You } from './traffic.ts';
 import type { Ask, Step } from './traffic.worker.ts';
 
-// --- shapes. Metres, x forward from midway between the axles, y left, z up.
+// --- shapes. Metres, x forward from midway between the axles, y left, z up. Triangles are in the order they are painted, since at rest
+// vehicles are painted over a kept picture of the city without writing depth: a part drawn later may cover an earlier one, never the reverse.
 const PAINT = 0, GLASS = 1, DARK = 2, HEAD = 3, TAIL = 4, BOX = 5, SIGN = 6, GREY = 7, SHADOW = 8, BEAM = 9, GLOW = 10, REAR = 11, HIDE = 12;
 /** Drawn only when seen from ahead, or only from behind. */
 const AHEAD = 16, BEHIND = 32;

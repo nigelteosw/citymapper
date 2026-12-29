@@ -35,7 +35,7 @@ export function paint(s: Sign): HTMLCanvasElement {
 
 /** Exit signs in the expressway tunnels. They stand still, so they are drawn with the city. */
 export class Signs implements Layer {
-  readonly list: Sign[]; private near: number[] = []; private vertices: GPUBuffer; private runs: [number, number][] = []; private bind: GPUBindGroup; private own: GPUBindGroup; private pipes?: Record<Way, GPURenderPipeline>;
+  readonly list: Sign[]; private near: number[] = []; private vertices: GPUBuffer; private runs: [number, number][] = []; private bind: GPUBindGroup; private own: GPUBindGroup; private pipes?: Record<'quick' | 'smooth', GPURenderPipeline>;
 
   constructor(r: Renderer, list: Sign[], wake: () => void) {
     this.list = list;
@@ -67,6 +67,6 @@ export class Signs implements Layer {
     this.list.forEach(([sx, sy, sz], i) => { const x = sx - ex, y = sy - ey, z = sz - ez; if (Math.hypot(x, y, z) < FAR && !cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -16)) this.near.push(i); });
   }
   draw(p: GPURenderPassEncoder, way: Way) {
-    if (!this.pipes || !this.near.length) return; p.setPipeline(this.pipes[way]); p.setBindGroup(0, this.bind); p.setBindGroup(1, this.own); p.setVertexBuffer(0, this.vertices); for (const i of this.near) p.draw(this.runs[i]![1], 1, this.runs[i]![0]);
+    if (!this.pipes || !this.near.length) return; p.setPipeline(this.pipes[way === 'quick' ? way : 'smooth']); p.setBindGroup(0, this.bind); p.setBindGroup(1, this.own); p.setVertexBuffer(0, this.vertices); for (const i of this.near) p.draw(this.runs[i]![1], 1, this.runs[i]![0]);
   }
 }

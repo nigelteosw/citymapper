@@ -135,7 +135,11 @@ After dark the city lights itself: `ambient()` in `src/engine/shaders.ts` adds a
 
 LTA's lamps leave out roads it does not run: Sentosa, the ports, Jurong Island, the airfields, camps, campuses and private estates. `pipeline/nightlights.py` lights those from OpenStreetMap's roads, one lamp about every 35 m beside the road that is drawn, and puts masts in open yards and aprons, and a line of low lamps along the promenades round Marina Bay. These places are guessed. Woods, reservoirs and roads mapped as unlit stay dark.
 
-The Supertrees at Gardens by the Bay glow purple, magenta and blue over a pale bowl and a green trunk, as in photos from Wikimedia Commons. The shader knows them by the colours `landmarks.py` gives their parts, so change both together. Their light show is not animated.
+The Supertrees at Gardens by the Bay glow purple, magenta and blue over a pale bowl and a green trunk, as in photos from Wikimedia Commons. The shader knows them by the colours `buildings/landmarks/supertrees.py` gives their parts, so change both together. Their light show is not animated.
+
+By Marina Bay, landmarks are lit in their own colours, tall towers have lit tops, and the skyline shows in the water (`src/engine/bay.ts`, `src/engine/reflections.ts`). The landmarks' colours follow night photos; which tower has which colour is made up. The Singapore River lies higher in the terrain than the bay, so it shows no reflections. From afar, tall glass towers show lit storeys and runs of windows instead of one even glow.
+
+Night effects must not slow the day, nor the rest of the city. Code in a shader for all ground, roofs or walls costs time even where it never runs, and small lookup arrays and `noise()` cost the most. So the reflections are a layer of their own, landmark light is worked out a corner at a time (`vsRoofLit`), and by day a second set of pipelines leaves the night out (`NIGHT`, `Renderer.byDay()`). Far lamps are not thinned out: it broke the road lines into speckle.
 
 Window colour is chosen per development in `pipeline/lights.py`: homes and hotels are warm, offices and industry mostly cool. Parts of one building, structures resting on others, and numbered towers sharing a name get the same colour. The colours are typical, not surveyed.
 

@@ -85,7 +85,7 @@ async function start() {
     if (must || live && !r.smooth) {
       dirty = false; frames++; let again = more;
       if (cam.walk && !cam.mount) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
-      if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); }
+      if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); void settled(); }
       if (moving) { idle = 0; if (resting) { resting = false; pace.begin(); } else pace.frame(gap, r.took); r.scale = pace.scale; r.smooth = pace.sharp; }
       r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
@@ -96,7 +96,7 @@ async function start() {
     else if (++idle === 8) { resting = true; if (!r.smooth) { r.scale = 1; r.smooth = true; dirty = true; } }
     const on = moving || dirty || fading || idle < 10; if (on || live) requestAnimationFrame(frame); else running = false;
     if (!on && idle < 99) { idle = 99;   // just come to rest
-      fps = 0; loader.look(); void lamps(); void farms(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
+      fps = 0; loader.look(); void lamps(); void farms(); void settled(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
   }
   /** Moving traffic, while it is switched on. At rest it is drawn at most 60 times a second, or 30 on a phone, to spare the battery. */
   let cars: Vehicles | undefined, ships: Sailing | undefined, moored: Moored | undefined, shown = 0; const calmly = matchMedia('(pointer: coarse)').matches ? 30 : 12;
@@ -322,6 +322,12 @@ async function start() {
       if (lights) { signals = new lights.Signals(r, heads!, () => cars?.count ? cars.clock : performance.now() / 1000, invalidate); r.scenery.push(signals); movers(); }
     } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
   };
+  /** Once the first view is complete: the pipelines that save a little by day, and after dark the bay's reflections, painted first so that lamps and boats go over them. */
+  let mirrorAsked = false;
+  const settled = async () => {
+    if (!loader.settled) return; r.byDay(); if (mirrorAsked || r.sun[2] > .1) return; mirrorAsked = true;
+    try { const { Reflections } = await import('./engine/reflections.ts'); r.scenery.unshift(new Reflections(r, invalidate)); invalidate(); } catch (e) { console.error(e); setTimeout(() => { mirrorAsked = false; }, 30_000); }
+  };
   /** What moves, in the order it is painted. The traffic lights' lamps come first, so that vehicles in front of them cover them. */
   const movers = () => { if (signals) signals.apart = !!cars; r.setMoving(...[cars && signals?.lamps, ships, cars].filter((l) => !!l)); };
   const stopCars = () => { cars?.destroy(); cars = undefined; movers(); carsBtn.setAttribute('aria-pressed', 'false'); invalidate(); };
@@ -364,7 +370,7 @@ async function start() {
     <h3>Building heights</h3><table>${m.heightSources.map((n, i) => `<tr><td>${HEIGHT_SOURCES[i]}</td><td>${(n / tot * 100).toFixed(0)}%</td></tr>`).join('')}</table>
     <h3>Data, by date last updated</h3><table>${m.sources.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
     <p><small>The Master Plan layer is <a href="https://data.gov.sg/datasets/d_7a03324bed531cdff76a16239b0e84e1/view" target="_blank" rel="noreferrer">URA's Master Plan 2025 land use, with amendments</a>. It is indicative, drawn here on a 5 m grid. For decisions, check <a href="https://eservice.ura.gov.sg/maps/index.html?service=mp" target="_blank" rel="noreferrer">URA's own map</a>.</small></p>
-    <h3>What is illustrative</h3><p>Vehicles are simulated, not live: they keep to mapped lanes, speed limits and traffic lights. Street lamps and traffic lights stand where LTA records them, or at the nearest edge of the road drawn there; their height and style are typical, and the lights' timings are made up. Where LTA has no lamps, as on Sentosa, in the ports and on private roads, their places are guessed too.</p><p>Ships and boats are illustrative too, and do not follow real vessels. Anchorages, ferry lines, marinas, fish farms and bases are where OpenStreetMap maps them; which vessels are there is made up, and the patrols and tours follow invented courses.</p><p>Road edges and lane markings are LTA's survey where it has them. Bridge heights and tunnel depths are worked out from what crosses what, not surveyed. Windows and most trees are generated from the data. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
+    <h3>What is illustrative</h3><p>Vehicles are simulated, not live: they keep to mapped lanes, speed limits, traffic lights and pedestrian crossings. Street lamps and traffic lights stand where LTA records them, or at the nearest edge of the road drawn there; their height and style are typical, and the lights' timings are made up. Where LTA has no lamps, as on Sentosa, in the ports and on private roads, their places are guessed too.</p><p>Ships and boats are illustrative too, and do not follow real vessels. Anchorages, ferry lines, marinas, fish farms and bases are where OpenStreetMap maps them; which vessels are there is made up, and the patrols and tours follow invented courses.</p><p>Road edges and lane markings are LTA's survey where it has them. Bridge heights and tunnel depths are worked out from what crosses what, not surveyed. Windows and most trees are generated from the data. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
     <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typefaces: Hanken Grotesk and, on the town signs, Alegreya Sans (SIL Open Font License).</small></p>`;
   $('about').onclick = () => info.showModal();
 

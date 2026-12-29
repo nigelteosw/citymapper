@@ -2,7 +2,7 @@ import type { Camera } from '../view/camera.ts';
 import { columns } from '../engine/columns.ts';
 import type { Layer, Renderer, Way } from '../engine/renderer.ts';
 import { SIMPLE } from '../engine/simple.ts';
-import { CLEAR, STAGGER, TURN } from './times.ts';
+import { CLEAR, CROSS, GO, MAN, MAN_END, RED, STAGGER, TURN, WALK } from './times.ts';
 
 const MAGIC = 0x31474953, CELL = 250, WORDS = 4;
 /** How far off (m) posts and heads are drawn, and what they show. */
@@ -25,6 +25,11 @@ fn head(ii: u32) -> Head {
 /** What a head shows: 0 nothing lit, 1 red, 2 amber, 3 green. The same sums as in traffic.ts, which decides who drives. A crossing that traffic does not know of stays open to it. */
 fn shows(h: Head) -> u32 {
   let walk = h.kind == 2u; if (h.code == 0u) { return select(select(3u, 0u, h.kind >= 3u), 1u, walk); }
+  if (h.code == ${WALK}u) {                                                  // a crossing away from junctions
+    let now = clock.x + f32(h.lamp) * ${STAGGER}; let at = now - floor(now / ${CROSS}.0) * ${CROSS}.0;
+    if (walk) { if (at < ${MAN}.0 || at >= ${MAN_END}.0) { return 1u; } return select(3u, 0u, at > ${MAN_END - 4}.0 && fract(at * 1.4) > 0.5); }
+    if (at <= ${GO}.0) { return 3u; } if (h.kind == 4u) { return 0u; } return select(1u, 2u, at < ${RED}.0);
+  }
   let turns = f32(h.code >> 3u); let round = turns * ${TURN}.0; let t = clock.x + f32(h.lamp) * ${STAGGER}; let into = t - floor(t / round) * round - f32((h.code & 7u) - 1u) * ${TURN}.0;
   let open = into >= 0.0 && into < ${TURN - CLEAR}.0;
   if (walk) { if (!open) { return 1u; } return select(3u, 0u, into > ${TURN - CLEAR - 4}.0 && fract(into * 1.4) > 0.5); }

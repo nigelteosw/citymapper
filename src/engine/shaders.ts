@@ -1,4 +1,5 @@
-import { FACADES } from './facades.ts';
+import { FACADES, SKIN_FIELDS } from './facades.ts';
+import { BAY } from './bay.ts';
 
 export const COMMON = /* wgsl */`
 /** camFloor: whole metres of the eye (xy); how much of the detail in buildings and ground (z), and in trees (w), is worth drawing: 1 is all that could show. */
@@ -10,6 +11,7 @@ struct Scene {
   shadow: array<mat4x4f, 3>, radii: vec4f,
   sun: vec4f, sunCol: vec4f, skyTop: vec4f, skyLow: vec4f, ground: vec4f,
   inv0: vec4f, inv1: vec4f, inv2: vec4f, grid: vec4f, viewport: vec2f, mode: u32, selected: u32, night: f32, eyeZ: f32, selectedEnd: u32,
+  ${SKIN_FIELDS}
 }
 struct Cluster { first: u32, info: u32, lod: f32, bbase: u32, lo: vec3f, ox: f32, hi: vec3f, oy: f32 }
 struct Building { wall: u32, roof: u32, size: u32, extra: u32 }
@@ -325,13 +327,15 @@ export const LIT = DRAW + ENTRY + /* wgsl */`
 @group(0) @binding(8) var linSamp: sampler;
 // Master Plan overlay: zone numbers up close, averaged colours far away. Pipelines are built without it until it is switched on.
 override OVERLAY: bool = false;
+/** False in the set of pipelines used by day, which leaves all this out: see Renderer.byDay(). */
+override NIGHT: bool = true;
 struct Plan { origin: vec2f, cell: f32, half: f32, size: vec2f, coarse: f32, mute: f32, colours: array<vec4f, 64> }
 @group(0) @binding(9) var planZones: texture_2d_array<u32>;
 @group(0) @binding(10) var planFar: texture_2d<f32>;
 @group(0) @binding(11) var<uniform> plan: Plan;
 @group(0) @binding(12) var planSamp: sampler;
 
-` + LIGHT + /* wgsl */`
+` + LIGHT + BAY + /* wgsl */`
 /** Tint a surface by the zone under it. back is how far (m) to look behind a wall, so its own parcel is read, not the road's; walls and trees take the nearest cell as it is. */
 fn zoned(base: vec3f, rel: vec3f, back: vec2f, strength: f32, nearest: bool) -> vec3f {
   if (!OVERLAY) { return base; }
@@ -413,6 +417,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   var s: Surf; s.shade = 1.0;
   let tagged = (b.wall & 0x40000000u) != 0u;
   s.col = select(kindColour(kind, rnd), rgb(b.wall), tagged);
+  if (NIGHT && scene.mode == 0u && v.id != 0u) { let at = placed(v.rel); if (byBay(at)) { s.glow = washed(at, y, H, fract(rnd * 17.77), select(0.3, 1.0, kind == 3u && H > 45.0)) * scene.night; } }
   let plain = v.id == 0u || kind == 13u || (b.wall >> 31u) == 1u || kind == 10u || kind == 9u || y > H - 0.35;
   if (plain && kind == 1u && v.id != 0u && !tagged && y < H + 0.1) {
     var pal = array<u32, 6>(0xb8694au, 0x3f78b0u, 0xd0a24eu, 0x6f9a86u, 0x4f9aa3u, 0x8d8a86u); s.col = mix(s.col, hex(pal[u32(rnd * 5.99)]), 0.8);
@@ -458,8 +463,8 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   }
   var seam = select(0.0, 0.6, tower);
   if (skin != 0u) {
-    let k = skinOf(skin, fh); bay = k.bay; lo = k.lo; hi = k.hi; d = k.d; gloss = k.gloss; frame = k.frame; split = k.split; solid = k.solid; seam = k.seam; glass = glassTint(b.size >> 28u); shop = false;
-    if (ground) { bay = 3.0; lo = vec2f(0.12, 0.1); hi = vec2f(2.88, fh - 0.35); d = 0.5; gloss = 0.9; frame = 0.0; solid = 0.0; }      // lobby
+    let at = select(skin - 1u, 9u, ground) * 3u; let u = scene.skins[at]; let w = scene.skins[at + 1u]; let z = scene.skins[at + 2u];
+    lo = u.xy; hi = vec2f(u.z, fh - u.w); bay = w.x; d = w.y; gloss = w.z; frame = w.w; split = z.x; solid = z.y; seam = z.z; glass = scene.tints[b.size >> 28u].rgb; shop = false;
   }
   hi.y = max(hi.y, lo.y + 0.4);
   let c = vec2f(L / max(round(L / bay), 1.0), fh); let k = c.x / bay; lo.x *= k; hi.x *= k;
@@ -508,7 +513,16 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   if (near > 0.0) { s.col *= 1.0 - 0.07 * near * noise(vec2f(p.x * 0.9, p.y * 0.12) + rnd * 50.0) * (1.0 - s.gloss); }   // weathering
   let lit = step(0.62, r3);
   let on = select(1.0, 0.0, kind == 11u) * select(1.0, 0.55, d > 1.0);
-  s.glow = mix(hex(0xffd29au), hex(0xe8f0ffu), f32((b.wall >> 28u) & 1u)) * m * h.back * mix(0.38, select(lit, 1.0, d > 1.0 || shop), near) * scene.night * 0.75 * on;
+  if (NIGHT && scene.night > 0.0) {
+    // windows too small to draw leave one average light: less of it for walls that are nearly all glass, and on tall ones broken into storeys and runs (rooms() in bay.ts), so they are not one block
+    let open = (hi.x - lo.x) * (hi.y - lo.y) / (c.x * c.y); var one = 1.0; var many = 1.0;
+    if (H > 45.0) {
+      let bayside = byBay(placed(v.rel)); let tone = select(1.0, 0.68, bayside && ((b.wall >> 28u) & 1u) == 1u);
+      if (bayside) { one = rooms(id.x, floor_, c, rnd, fw, vec3f(0.45, 1.35, 0.55)) * tone; many = one; }
+      if (open > 0.6) { many = rooms(id.x, floor_, c, rnd, fw, vec3f(0.29, 2.67, 0.3)) / 0.924 * tone; }   // 0.924: what rooms() averages beyond its runs
+    }
+    s.glow += mix(hex(0xffd29au), hex(0xe8f0ffu), f32((b.wall >> 28u) & 1u)) * m * h.back * mix(mix(0.38, 0.15, smoothstep(0.6, 0.9, open)) * many, select(lit, 1.0, d > 1.0 || shop) * one, near) * scene.night * 0.75 * on;
+  }
   s.col *= mix(0.78, 1.0, smoothstep(0.0, 7.0, y));
   return s;
 }
@@ -528,24 +542,35 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   return finish(c + s.glow, v.rel);
 }
 
-/** The Supertrees at Gardens by the Bay, known by the colours pipeline/models/landmarks.py gives their parts: planted trunk, lit bowl, purple branches set with small lamps. */
-fn supertree(b: Building, v: V, base: vec3f) -> Surf {
-  var s: Surf; s.col = base; let part = b.roof & 0xffffffu;
-  if (part != 0x5f7043u && part != 0x7a5566u && part != 0xa06f86u) { return s; }
-  let up = clamp((v.rel.z + scene.eyeZ - f32(b.extra >> 16u) * 0.1 + 60.0) / (f32(b.size & 0xffffu) * 0.1), 0.0, 1.0);
-  let hue = smoothstep(0.25, 0.75, noise(v.uv * 0.045 + 3.0)); let near = 1.0 - smoothstep(250.0, 900.0, length(v.rel)); let p = vec3f(v.uv, v.rel.z + scene.eyeZ);
-  if (part == 0x5f7043u) {                                                       // ferns, bromeliads and vines, in patches
-    let a = noise3(p * 0.9); let c = noise3(p * 0.45 + 20.0);
-    s.col = mix(mix(hex(0x4c6b35u), hex(0x86a04eu), a), mix(hex(0xb0476au), hex(0xc9793fu), hue), smoothstep(0.58, 0.72, c) * 0.55);
-    s.glow = mix(mix(vec3f(0.07, 0.24, 0.06), vec3f(0.04, 0.17, 0.20), hue), vec3f(0.24, 0.10, 0.40), smoothstep(0.5, 0.75, up)) * (0.2 + 1.2 * a * mix(1.0, c, near)) * scene.night;
-  } else if (part == 0x7a5566u) {
-    s.col = hex(0x8a5a86u); s.glow = mix(vec3f(0.75, 0.95, 1.15), vec3f(0.95, 0.70, 1.25), hue) * mix(1.4, 0.6, smoothstep(0.74, 0.9, up)) * scene.night;
-  } else {
-    s.col = mix(hex(0xa8477fu), hex(0x8a4aa0u), hue);
-    let lamp = step(0.86, hash(floor(p.xy * 1.1) + floor(p.z * 1.1) * 7.0)) * near; let tint = mix(vec3f(1.0, 0.75, 0.3), vec3f(1.0, 0.45, 0.9), step(0.5, hue));
-    s.glow = (mix(vec3f(0.62, 0.07, 0.50), vec3f(0.24, 0.12, 0.85), hue) * mix(0.9, 0.55, smoothstep(0.8, 1.0, up)) + tint * lamp * 1.6) * scene.night;
+/** Soft patches from 0 to 1: far cheaper than noise(). */
+fn dapple(p: vec3f) -> f32 { return 0.5 + 0.25 * sin(p.x * 2.1 + 1.7 * sin(p.y * 1.3 + p.z)) + 0.25 * sin(p.y * 2.3 + 1.9 * sin(p.z * 1.7 - p.x * 0.8)); }
+// The Supertrees at Gardens by the Bay, known by the colours buildings/landmarks/supertrees.py gives their parts: planted trunk, lit bowl, purple branches set with small lamps.
+const TRUNK = 0x5f7043u; const BOWL = 0x7a5566u; const BRANCH = 0xa06f86u;
+/** From one Supertree to the next, how far their colours lean from the first towards the second. */
+fn lean(p: vec2f) -> f32 { return smoothstep(0.25, 0.75, dapple(vec3f(p * 0.045, 3.0))); }
+/** Light on a Supertree after dark. up: from 0 at its foot to 1 at its top. */
+fn treelight(part: u32, p: vec2f, up: f32, z: f32) -> vec3f {
+  let hue = lean(p);
+  if (part == TRUNK) { return mix(mix(vec3f(0.07, 0.24, 0.06), vec3f(0.04, 0.17, 0.20), hue), vec3f(0.24, 0.10, 0.40), smoothstep(0.5, 0.75, up)) * (0.2 + 1.2 * dapple(vec3f(p, z) * 0.9)); }
+  if (part == BOWL) { return mix(vec3f(0.75, 0.95, 1.15), vec3f(0.95, 0.70, 1.25), hue) * mix(1.4, 0.6, smoothstep(0.74, 0.9, up)); }
+  return mix(vec3f(0.62, 0.07, 0.50), vec3f(0.24, 0.12, 0.85), hue) * mix(0.9, 0.55, smoothstep(0.8, 1.0, up));
+}
+/** Roofs, and all parts of modelled landmarks. Their light after dark is worked out here, a corner at a time, and travels in soft and len, which roofs have no other use for: in fsRoof it would slow every roof in Singapore. */
+@vertex fn vsRoofLit(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FaceV {
+  var v = triangle(vi, view.base[1] + ii, false);
+  if (v.mat == 0u) {
+    var glow = vec3f(0.0);
+    if (byBay(v.uv) && scene.mode == 0u) {                                       // the Supertrees stand by the bay too
+      let b = buildings[v.id]; let kind = (b.wall >> 24u) & 15u;
+      if (kind == 12u || kind == 13u) {
+        let part = b.roof & 0xffffffu; let up = v.rel.z + scene.eyeZ - (f32(b.extra >> 16u) - 600.0) * 0.1; let n = select(v.normal, -v.normal, dot(v.normal, v.rel) > 0.0);
+        if (part == TRUNK || part == BOWL || part == BRANCH) { glow = treelight(part, v.uv, clamp(up / (f32(b.size & 0xffffu) * 0.1), 0.0, 1.0), v.rel.z + scene.eyeZ); }
+        else { glow = landmark(part, v.uv, up, n); }
+      }
+    }
+    v.soft = vec3f(glow.rg, 0.0) * scene.night; v.len = glow.b * scene.night;
   }
-  return s;
+  return faceOut(v);
 }
 @fragment fn fsRoof(f: FaceV) -> @location(0) vec4f {
   let v = faceIn(f);
@@ -564,7 +589,12 @@ fn supertree(b: Building, v: V, base: vec3f) -> Surf {
     let far = 1.0 - smoothstep(150.0, 900.0, length(v.rel));
     if (n.z > 0.98) { if (far > 0.0) { c *= 1.0 - 0.13 * far * noise(v.uv * 0.35) - 0.06 * far * noise(v.uv * 2.1); } }
     else if (kind != 13u && abs(n.z) > 0.2) { let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let t = abs(fract(dot(v.uv, e2) / 0.35) - 0.5) * 2.0; c *= 1.0 - 0.16 * far * far * t; }   // tile courses
-    if (scene.mode == 0u && (kind == 12u || kind == 13u)) { let s = supertree(b, v, c); c = s.col; glow = s.glow; }
+    if (scene.mode == 0u && (kind == 12u || kind == 13u)) {
+      let part = b.roof & 0xffffffu; if (NIGHT) { glow = vec3f(v.soft.xy, v.len); }
+      if (part == TRUNK) { c = mix(hex(0x5f7f3cu), hex(0xa9583fu), smoothstep(0.55, 0.8, dapple(vec3f(v.uv, v.rel.z + scene.eyeZ) * 0.45)) * 0.55); }   // ferns, bromeliads and vines, in patches
+      if (part == BOWL) { c = hex(0x8a5a86u); }
+      if (part == BRANCH) { c = mix(hex(0xa8477fu), hex(0x8a4aa0u), lean(v.uv)); }
+    }
     c = themed(b, c); if (scene.mode == 0u) { c = zoned(c, v.rel, vec2f(0.0), 0.6, false); }
     if (v.id >= scene.selected && v.id < scene.selectedEnd) { c = mix(c, hex(0xff7a1au), 0.65); }
   } else {
@@ -587,7 +617,7 @@ fn noise(p: vec2f) -> f32 {
   return mix(mix(hash(i), hash(i + vec2f(1, 0)), u.x), mix(hash(i + vec2f(0, 1)), hash(i + vec2f(1, 1)), u.x), u.y);
 }
 /** Lamplight on a road. It takes over from the separate pools of light as those grow too small to see. */
-fn streetlight(rel: vec3f) -> f32 { return mix(0.055, 0.2, smoothstep(600.0, 3500.0, length(rel))) * scene.night; }
+fn streetlight(rel: vec3f) -> f32 { if (!NIGHT) { return 0.0; } return mix(0.055, 0.2, smoothstep(600.0, 3500.0, length(rel))) * scene.night; }
 fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
   var t = array<u32, 51>(0u, 0xcfcabdu, 0xb9bdaeu, 0x869e60u, 0x7a985au, 0x44633au, 0xe3d6b2u, 0x93b56cu, 0x8fa07au, 0xc3c1bbu, 0x7fae84u, 0x5f93a8u, 0x7cc7d8u, 0x77797bu, 0x8c8e8eu, 0xd9d4c8u, 0x8f9091u, 0x74767au, 0x65686cu, 0x5a5d62u, 0x8f8a84u,
     0x80985bu, 0u, 0x4f8a80u, 0x8b8a66u, 0x65686cu, 0x65686cu, 0x74767au, 0x65686cu, 0x5a5d62u, 0u, 0u, 0x5a5d62u, 0x65686cu, 0x74767au, 0xd3cfc5u, 0x9a958eu, 0xb5b2aau, 0xc9d0cdu, 0x5e6468u, 0xd6d3cbu, 0x7fa3b8u, 0x7d8a86u, 0xb3aea4u, 0x5a7f96u, 0xd6d3ccu, 0x9c9a94u, 0xc9c6bcu, 0x5d6064u, 0xfff6e4u, 0x9b9b97u);
@@ -599,7 +629,7 @@ fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
   if (m == 5u && far > 0.2) { s.col *= mix(1.0, 0.45 + 0.6 * noise(p * 0.07) * (0.6 + 0.8 * noise(p * 0.017)), smoothstep(0.2, 0.5, far)); }        // the canopy, once single trees are too small to draw
   if ((m >= 3u && m <= 8u) || m == 21u) { var g = 0.5; if (far < 1.0) { g = mix(noise(p * 0.11), 0.5, far); } s.col *= 0.86 + 0.28 * g; }
   if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }
-  if (scene.night > 0.0) {
+  if (NIGHT && scene.night > 0.0) {
     let k = select(0.0, 1.0, m == 19u || m == 32u) + select(0.0, 0.7, m == 18u || m == 33u) + select(0.0, 0.35, m == 17u || m == 34u);
     s.glow = hex(0xffb46au) * k * streetlight(rel);
     // from afar, where windows and lanes are too small to draw, built-up land keeps their light: brighter in some blocks than in others
@@ -621,7 +651,7 @@ fn paint(base: Surf, v: V, fw: vec2f) -> Surf {
     if (d.x < d.y) { on *= band(run / d.y, 0.0, d.x / d.y, fy / d.y); }
     s.col = mix(s.col, select(white, yellow, ((q >> 24u) & 1u) != 0u), on * 0.88);
     if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }
-    s.glow = hex(0xffb46au) * 0.045 * scene.night; return s;
+    if (NIGHT) { s.glow = hex(0xffb46au) * 0.045 * scene.night; } return s;
   }
   // guessed lines give way to surveyed ones as far out as those are drawn: see LAYER_LOD in pipeline/bake.py and limits in the culling above
   let guess = select(1.0, smoothstep(0.75, 1.1, 0.6 / max(0.15 * view.px / max(length(v.rel), 1.0), 1e-4)), v.mat < 32u && (q & 0x8000000u) != 0u);
@@ -647,7 +677,7 @@ fn paint(base: Surf, v: V, fw: vec2f) -> Surf {
   }
   s.col = mix(mix(s.col, yellow, ye * 0.85 * guess), white, w * 0.9 * guess);
   if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }
-  if (style < 4u) { s.glow = hex(0xffb46au) * select(0.7, 1.0, style == 2u) * streetlight(v.rel); }
+  if (NIGHT && style < 4u) { s.glow = hex(0xffb46au) * select(0.7, 1.0, style == 2u) * streetlight(v.rel); }
   return s;
 }
 /** Coverage of a line w wide centred on c. */

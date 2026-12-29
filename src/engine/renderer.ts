@@ -1,4 +1,5 @@
 import type { Camera } from '../view/camera.ts';
+import { SKIN_BYTES, skinTable } from './facades.ts';
 import { CLUSTER_SIZE, CLUSTER_WORDS, type Manifest, PRIM_WORDS, type TileData } from './format.ts';
 import { clamp, cross, dot, lerp, type Mat4, mul, norm, ortho, perspective, planes, type Vec3, viewRotation } from './math.ts';
 import { COARSE, HALVES, type PlanGrids, type PlanInfo } from '../land/masterplan.ts';
@@ -61,6 +62,7 @@ export class Renderer {
   /** The same pipelines at one sample a pixel, once compiled; and whether the frame being drawn uses them. */
   private planQuick?: GPURenderPipeline[]; private quick?: { lit: GPURenderPipeline[]; back: GPURenderPipeline[] }; private rough = false;
   private litBind: GPUBindGroup; private bindLit: (zones: GPUTexture, far: GPUTexture, plan: GPUBuffer) => GPUBindGroup; private makeLit: (kind: number, samples: number) => GPURenderPipelineDescriptor;
+  private makeDay: (kind: number, samples: number) => GPURenderPipelineDescriptor; private day?: Record<'quick' | 'smooth', GPURenderPipeline[]>; private dayAsked = false;
   /** Parts of the lit pass as drawn without an overlay, to go back to; and what the overlay holds on the GPU. */
   private plain: { lit: GPURenderPipeline[]; quick?: GPURenderPipeline[]; bind: GPUBindGroup }; private overlay: (GPUTexture | GPUBuffer)[] = []; private planPipes?: Promise<GPURenderPipeline[][]>; private depthBind: GPUBindGroup; private primBinds: GPUBindGroup[];
   private shadowViews: GPUTextureView[];
@@ -99,7 +101,7 @@ export class Renderer {
     this.quads = buf('quads', VERTS[0]! * 2, U.INDEX | U.COPY_DST);
     device.queue.writeBuffer(this.quads, 0, Uint16Array.from({ length: VERTS[0]! }, (_, i) => Math.floor(i / 6) * 4 + [0, 1, 2, 0, 2, 3][i % 6]!));
     this.viewBuf = buf('views', VIEWS * VIEW_STRIDE, U.UNIFORM | U.COPY_DST);
-    this.sceneBuf = buf('scene', 384, U.UNIFORM | U.COPY_DST);
+    this.sceneBuf = buf('scene', 384 + SKIN_BYTES, U.UNIFORM | U.COPY_DST); this.device.queue.writeBuffer(this.sceneBuf, 384, skinTable());
     this.statRead = buf('statRead', DRAWS * ARGS * 4, U.MAP_READ | U.COPY_DST);
     this.pickRead = buf('pickRead', 256, U.MAP_READ | U.COPY_DST);
 
@@ -112,7 +114,7 @@ export class Renderer {
     const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, F = GPUShaderStage.FRAGMENT, V = GPUShaderStage.VERTEX;
     const base: GPUBindGroupLayoutEntry[] = [
       { binding: 0, visibility: VF, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 224 } }, { binding: 1, visibility: VF, buffer: { type: 'uniform' } },
-      { binding: 2, visibility: V, buffer: { type: 'read-only-storage' } }, { binding: 3, visibility: V, buffer: { type: 'read-only-storage' } }, { binding: 4, visibility: F, buffer: { type: 'read-only-storage' } }];
+      { binding: 2, visibility: V, buffer: { type: 'read-only-storage' } }, { binding: 3, visibility: V, buffer: { type: 'read-only-storage' } }, { binding: 4, visibility: VF, buffer: { type: 'read-only-storage' } }];
     const depthL = device.createBindGroupLayout({ entries: base });
     const litL = device.createBindGroupLayout({ entries: [...base, { binding: 5, visibility: F, texture: { sampleType: 'depth', viewDimension: '2d-array' } }, { binding: 6, visibility: F, sampler: { type: 'comparison' } }, { binding: 7, visibility: F, texture: {} }, { binding: 8, visibility: F, sampler: {} },
       { binding: 9, visibility: F, texture: { sampleType: 'uint', viewDimension: '2d-array' } }, { binding: 10, visibility: F, texture: {} }, { binding: 11, visibility: F, buffer: { type: 'uniform' } }, { binding: 12, visibility: F, sampler: { type: 'non-filtering' } }] });
@@ -133,11 +135,12 @@ export class Renderer {
     const mod = (code: string) => device.createShaderModule({ code });
     const lit = mod(LIT), sh = mod(SHADOW), pk = mod(PICK);
     const litP = device.createPipelineLayout({ bindGroupLayouts: [litL, primL] }), depP = device.createPipelineLayout({ bindGroupLayouts: [depthL, primL] });
-    const desc = (vs: string, fs: string, depthWrite = true, overlay = false, count = SAMPLES): GPURenderPipelineDescriptor => ({
-      layout: litP, vertex: { module: lit, entryPoint: vs }, fragment: { module: lit, entryPoint: fs, ...(overlay ? { constants: { OVERLAY: 1 } } : {}), targets: [{ format: this.fmt }] },
+    const desc = (vs: string, fs: string, depthWrite = true, overlay = false, count = SAMPLES, night = true): GPURenderPipelineDescriptor => ({
+      layout: litP, vertex: { module: lit, entryPoint: vs === 'vsRoof' ? 'vsRoofLit' : vs }, fragment: { module: lit, entryPoint: fs, constants: { ...(overlay ? { OVERLAY: 1 } : {}), ...(night ? {} : { NIGHT: 0 }) }, targets: [{ format: this.fmt }] },
       multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: depthWrite, depthCompare: 'greater-equal' } });
     const pipe = (vs: string, fs: string, depthWrite = true) => device.createRenderPipeline(desc(vs, fs, depthWrite));
     this.makeLit = (k, samples) => desc(VS[k]!, FS[k]!, true, true, samples);
+    this.makeDay = (k, samples) => desc(VS[k]!, FS[k]!, true, false, samples, false);
     this.lit = VS.map((v, i) => pipe(v, FS[i]!)); this.plain = { lit: this.lit, bind: this.litBind };
     this.back = [pipe('vsSea', 'fsSea'), pipe('vsSky', 'fsSky', false)];
     // Built in the background; until they are ready, moving frames are smoothed too.
@@ -188,6 +191,15 @@ export class Renderer {
     this.loaded++;
   }
 
+  /**
+   * Build walls, roofs and ground again without their night work, which costs a little by day even when it adds nothing. Ask once the first view is complete;
+   * until these are ready, and whenever any of the night shows, the pipelines from startup do, being right at any hour.
+   */
+  byDay() {
+    const lit = this.plain.lit, quick = this.plain.quick; if (this.dayAsked || !quick) return; this.dayAsked = true;
+    void Promise.all([SAMPLES, 1].map((n) => Promise.all([0, 1, 2].map((k) => this.device.createRenderPipelineAsync(this.makeDay(k, n))))))
+      .then(([s, q]) => { this.day = { smooth: [...s!, ...lit.slice(3)], quick: [...q!, ...quick.slice(3)] }; }).catch(console.error);
+  }
   /** Drape land use zones over the map, or take them off again and free their memory. */
   async setPlan(plan: { info: PlanInfo; grids: PlanGrids } | null): Promise<void> {
     if (!plan) { this.lit = this.plain.lit; this.planQuick = undefined; if (this.quick) this.quick.lit = this.plain.quick!; this.litBind = this.plain.bind; this.overlay.forEach((o) => o.destroy()); this.overlay = []; return; }
@@ -307,7 +319,9 @@ export class Renderer {
       depthStencilAttachment: { view: (rough ? this.depth1 : this.depth)!.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: keep ? 'store' : 'discard' },
       ...(time && !keep ? { timestampWrites: { querySet: ts!.set, endOfPassWriteIndex: 1 } } : {}),
     });
-    const lit = rough ? this.quick!.lit : this.lit, back = rough ? this.quick!.back : this.back;
+    // the day set has no zones drawn over it, so it stands in only while the plan is off
+    const day = this.night === 0 && this.lit === this.plain.lit ? this.day?.[rough ? 'quick' : 'smooth'] : undefined;
+    const lit = day ?? (rough ? this.quick!.lit : this.lit), back = rough ? this.quick!.back : this.back;
     this.drawAll(p, lit, this.litBind, 0);
     p.setPipeline(back[0]!); p.draw(12); p.setPipeline(back[1]!); p.draw(3);
     const way = rough ? 'quick' : 'smooth'; for (const l of this.scenery) { l.prepare(cam, this.night); l.draw(p, way); }

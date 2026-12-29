@@ -5,6 +5,7 @@ viaducts rise from where they meet the ground, anything crossing overhead is lif
 the ways joined to it at a drivable grade. An overpass whose approaches are not tagged as bridges therefore gets ramps instead of a dip."""
 import heapq
 import json
+import re
 from collections import Counter, defaultdict
 import geopandas as gpd
 import numpy as np
@@ -39,7 +40,10 @@ def layer(t):
 
 
 def width(t, c, w):
-    try: w = max(w, float(t['lanes']) * 3.4 + .6) if c not in ('path', 'rail') else w
+    try:
+        n = float(t['lanes']); h = t.get('highway', ''); one = t.get('oneway') in ('yes', '-1') or h in ('motorway', 'motorway_link') or t.get('junction') == 'roundabout'
+        if one and (c == 'major' or h.endswith('_link')): w = min(w, n * 3.5 + 1)        # a class is no wider than its lanes, or a one-lane slip spills past its kerbs
+        w = max(w, n * 3.4 + .6) if c not in ('path', 'rail') else w
     except (KeyError, ValueError): pass
     try: w = float(t['width']) if 1 < float(t['width']) < 60 and c != 'rail' else w
     except (KeyError, ValueError): pass
@@ -94,6 +98,14 @@ class Network:
         ends = {c: {n for i in s.up if (s.cls[i] == 'rail') == c for n in (s.nodes[i][0], s.nodes[i][-1])} for c in (True, False)}
         for i in s.use:                                                 # a short untagged stretch between two bridges is part of the bridge
             if i not in s.up and s.geo[i].length < 80 and s.nodes[i][0] in ends[s.cls[i] == 'rail'] and s.nodes[i][-1] in ends[s.cls[i] == 'rail']: s.up.add(i); s.lay[i] = max(s.lay[i], 1)
+        # a road mapped a layer down, but not as a tunnel, runs in an open underpass where a road it does not meet lies across it. The one above stays level, on a deck
+        s.dip, s.flat = {}, set(); road = [i for i in s.use if s.cls[i] in ('service', 'minor', 'major', 'express')]; tr = shapely.STRtree(s.geo[road])
+        for i in road:
+            if layer(t[i]) >= 0 or RANK[s.cls[i]] < 2 or hidden(t[i]): continue
+            for j in (road[k] for k in tr.query(s.geo[i], predicate='crosses')):
+                if s.lay[j] <= s.lay[i] or hidden(t[j]) or set(s.nodes[i]) & set(s.nodes[j]): continue
+                s.dip.setdefault(i, []).append((j, [float(shapely.line_locate_point(s.geo[i], shapely.Point(x))) for x in shapely.get_coordinates(shapely.intersection(s.geo[i], s.geo[j]))]))
+                if j not in s.up and s.geo[j].length < 200: s.up.add(j); s.flat.add(j); s.lay[j] = max(s.lay[j], 0)
         rail = [i for i in s.use if s.cls[i] == 'rail' and i not in s.up]; at = defaultdict(list)
         for i in rail:
             for n in s.nodes[i]: at[n].append(i)
@@ -174,6 +186,7 @@ class Network:
         for i in s.use: (deck if i in s.up else ground)[s.idx[i]] = True
         for i in s.up:
             if s.cls[i] == 'rail': rise[s.idx[i]] = RISE['rail']
+        for i in s.flat: rise[s.idx[i]] = 0
         for i, t in enumerate(s.tags):                                  # a tunnel mouth is at ground level too
             if hidden(t) and i not in s.under and kind(t) and kind(t)[0] != 'path' and layer(t) <= 0 and t.get('tunnel') != 'building_passage':
                 for k in s.nodes[i]:
@@ -197,6 +210,8 @@ class Network:
             far.append(m)
         tall = np.where(deck, np.clip((np.array(far + [0.])[comp] - 30) / 70, 0, 1), 0) * rise; H = np.minimum(H, tall)
         Z = np.where(deck, G + H, G); need = np.full(n, -np.inf)
+        small = np.zeros(n, bool)
+        for i in s.use: small[s.idx[i]] = s.cls[i] == 'service'
         side = s.beside(deck)[:2]
         for turn in range(5):
             for _ in range(4):                                          # stacked crossings settle from the bottom up
@@ -216,6 +231,7 @@ class Network:
                 for _ in range(3):
                     hi, lo = np.where(Z[c] > Z[d], c, d), np.where(Z[c] > Z[d], d, c); k = Z[hi] - Z[lo] > .05; k &= (Z[hi] - Z[lo] < 1.5) | s.linked(hi, lo, k); np.maximum.at(Z, lo[k], Z[hi[k]].copy()); Z = s.spread(Z, set(lo[k].tolist()))
             free = deck | (Z > G + .02); free &= ~(ground & deck & (Z <= G + .02))
+            a, b = side; high = Z > G + .5; k = (deck[a] != deck[b]) | (high[a] != high[b]) & (small[a] | small[b]); k &= ~s.linked(a, b, k, 300.); side = a[~k], b[~k]      # a ramp is not drawn down to a road beneath it that it never joins
             Z = s.smooth(Z, free, np.maximum(G, need), side, 25)
         Z = s.curve(Z, side)
         s.Z = Z; s.free = free; s.need = need
@@ -228,7 +244,7 @@ class Network:
     def sink(s, grade=.08):
         """Lower the ground itself under tunnels and roads in cuttings, and along the ways that lead down to them. The rest of the solver then
         measures from there, so a road that crosses a cutting stays level instead of climbing over it."""
-        n = len(s.P); aim = np.zeros(n); inside = np.zeros(n, bool); dirs = defaultdict(list); deck = {int(q) for i in s.up for q in s.idx[i]}
+        n = len(s.P); aim = np.zeros(n); inside, sure = np.zeros((2, n), bool); dirs = defaultdict(list); deck = {int(q) for i in s.up for q in s.idx[i]}
         for i in s.use:
             if s.cls[i] == 'rail' or i in s.up: continue
             k = s.idx[i]
@@ -238,6 +254,8 @@ class Network:
                 for (_, x), (y, _) in zip(e[:-1], e[1:]):
                     if u[y] - u[x - 1] < 45: v[x:y] = True             # kerbs missing for a moment
                 aim[k] = np.maximum(aim[k], np.where(np.interp(s.d[i], u, v) > .5, 5.9, 0))
+            for j, at in s.dip.get(i, ()):
+                for u in at: v = k[np.abs(s.d[i] - u) < s.half[j] + 6]; v = v if len(v) else k[[np.abs(s.d[i] - u).argmin()]]; aim[v] = 6.; sure[v] = True
             w = np.gradient(s.P[k], axis=0); w /= np.maximum(np.hypot(*w.T), 1e-6)[:, None]
             for a, v in zip(k.tolist(), w): dirs[a].append(v)
         def straight(k):
@@ -253,7 +271,7 @@ class Network:
                 for b, d, _ in s.adj[a]:
                     if inside[b]: leads = True
                     elif aim[b] > 0: long += d / 2; (seen[b] or (group.append(b), seen.__setitem__(b, True)))
-            if not leads and (long < 45 or near[group].mean() > .3): aim[group] = 0
+            if not leads and not sure[group].any() and (long < 45 or near[group].mean() > .3): aim[group] = 0
         own = np.zeros(n, int)
         for i in s.use: own[s.idx[i]] = RANK[s.cls[i]] if i not in s.up else -1
         cross = list(zip(*s.over_tunnels()))
@@ -340,7 +358,7 @@ class Network:
         """Whether each pair of samples is joined by road within `reach` metres: then one surface runs into the other, and they are not one above the other by design."""
         out = np.zeros(len(a), bool)
         for k in np.nonzero(some)[0]:
-            if (key := (int(a[k]), int(b[k]))) not in s.links:
+            if (key := (int(a[k]), int(b[k]), reach)) not in s.links:
                 far = {key[0]: 0.}; pq = [(0., key[0])]; s.links[key] = False
                 while pq:
                     u, x = heapq.heappop(pq)

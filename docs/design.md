@@ -18,6 +18,10 @@ Places of worship: 161 churches, mosques, temples and synagogues are modelled on
 
 Malls are modelled the same way in `buildings/malls/`, on the outlines of the pieces OpenStreetMap maps (`pipeline/sites.py` hands them over), with heights, colours and skins from photos. A tall shop or office building gets a glass front unless its mapped material is stone, concrete or the like, or its mapped colour is warm; then it keeps that colour, with small windows.
 
+Towers round Marina Bay and Raffles Place are modelled in `buildings/towers/`, one file each, with `Tower` from `buildings/kit/tower.py` for tapers, sloped tops, screens and masts. Shapes and colours follow photos; a few skins (MYP Centre, IOI Central Boulevard, Marina One) are guesses.
+
+Every tall building has one of ten facades (plain, bands, fins, curtain glass and so on) and one of ten glass tints. `CLADDING` in `buildings/catalogue.py` names them for known buildings; `pipeline/skins.py` picks one for the rest from use, age and mapped material, so those are plausible, not surveyed. A wall carries its height, storeys (8 bits, so 255 at most), facade and tint in one word. The proportions of each facade are in `src/engine/facades.ts`, which hands them to the shader in the scene uniforms: a lookup array or a switch in the shader slowed every frame. The tints there must match `TINT` in `buildings/kit/tower.py`.
+
 Height, first available:
 1. OSM `height`
 2. HDB official storey count

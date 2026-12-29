@@ -8,7 +8,7 @@ from collections import defaultdict
 import geopandas as gpd
 import numpy as np
 import shapely
-from models import landmarks
+import sites
 from roads import passages
 from common import *
 
@@ -108,7 +108,7 @@ at = defaultdict(list)
 for i, t in enumerate(lt):
     if 'highway' in t and not buried(t) and len(pts[i]) == len(nl[i]):
         for n in set(nl[i]): at[n].append(i)
-def title(i): return next((n for n in (lt[i].get('name'), lt[i].get('bridge:name')) if n in landmarks.BRIDGES), '')
+def title(i): return next((n for n in (lt[i].get('name'), lt[i].get('bridge:name')) if n in sites.BRIDGES), '')
 # A path mapped beside a road bridge is its pavement: it takes the road's height, and the paths and stairs joined to it run down from there.
 fixed, climb, joined = {}, {}, set()
 for i in deck:
@@ -202,7 +202,7 @@ def lift(n):
     if comp[n] not in tall: return .25 if n in dg else CLEAR
     if n in high: return high[n]
     return top[comp[n]] * (dg[n] / (dg[n] + dh[n]) if n in dg else 1)
-nd = nb = astray = 0; named, tips = defaultdict(list), defaultdict(list)          # centre lines of the bridges that landmarks.py models, and where each lands
+nd = nb = astray = 0; named, tips = defaultdict(list), defaultdict(list)          # centre lines of the bridges modelled in buildings/bridges, and where each lands
 for i in ds:
     if title(i): tips[title(i)] += [pts[i][0], pts[i][-1]]
 for n, v in tips.items(): v = np.array(v); far = np.hypot(*(v[:, None] - v[None]).transpose(2, 0, 1)); tips[n] = v[list(np.unravel_index(far.argmax(), far.shape))]
@@ -213,14 +213,14 @@ for i in [*use, *fixed]:
     if i not in fixed: q, u, _ = resample(p, 6.)
     e = T(p[[0, -1], 0], p[[0, -1], 1]); rise = np.interp(u, s, z)
     name = title(i) if i in ds else ''
-    if name and landmarks.BRIDGES[name][5]: rise = rise * 0
+    if name and sites.BRIDGES[name].straight: rise = rise * 0
     base = np.interp(u, [0, u[-1]], e) if rise.max() > 1 or i in ds else T(q[:, 0], q[:, 1])
     if i not in fixed: zz = base + rise + .1
     if i in ds and not name:                                        # clear of every road below, whatever joins it on the way
         for v, h in passed(geo[i]): zz = zz + np.maximum(h + 5.3 - np.maximum(np.abs(u - v) - 5, 0) * .35 - zz, 0) * np.clip(np.minimum(u, u[-1] - u) / 3, 0, 1)
     half = np.clip(num(t, 'width', 2.8 if i in ds else 2.2), 1.2, 8) / 2
     if name:
-        _, _, _, half, level, _ = landmarks.BRIDGES[name]; half /= 2
+        b = sites.BRIDGES[name]; half, level = b.wide / 2, b.level
         if level: far = np.hypot(*(q[:, None] - tips[name][None]).transpose(2, 0, 1)); k = np.clip(far.min(1) / 50, 0, 1); k = k * k * (3 - 2 * k); zz = T(*tips[name][far.argmin(1)].T) * (1 - k) + level * k + .1
     covered = t.get('covered') == 'yes'
     if steps(i) and zz.min() - T(*q[zz.argmin()]) < 1.5:                # some are mapped as far as the middle of the road: they end at its kerb

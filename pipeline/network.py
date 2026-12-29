@@ -15,6 +15,8 @@ import bores
 from common import *
 from kerbs import JOIN, Kerbs
 
+BOX = 'Kallang-Paya Lebar Expressway', 'Kallang–Paya Lebar Expressway', 'Marina Coastal Expressway'      # tunnels built as one box for both directions
+
 RC = {'motorway': ('express', 14), 'trunk': ('express', 11), 'motorway_link': ('express', 7), 'trunk_link': ('express', 7),
       'primary': ('major', 10.5), 'secondary': ('major', 9), 'primary_link': ('major', 6.5), 'secondary_link': ('major', 6), 'tertiary': ('minor', 8), 'tertiary_link': ('minor', 6),
       'residential': ('minor', 6.5), 'unclassified': ('minor', 6.5), 'living_street': ('minor', 5.5), 'busway': ('minor', 7), 'raceway': ('major', 12), 'road': ('minor', 6),
@@ -251,7 +253,7 @@ class Network:
             if not leads and (long < 45 or near[group].mean() > .3): aim[group] = 0
         own = np.zeros(n, int)
         for i in s.use: own[s.idx[i]] = RANK[s.cls[i]] if i not in s.up else -1
-        cross = list(zip(*s.over_tunnels())); s.links = {}; most = aim + DOWN; k = [t for t, o in cross if (t, o) in s.equal and own[t] == RANK['express']]; most[k] = aim[k] + 2 * DOWN      # where two expressway tunnels really cross, the upper one may be deep itself
+        cross = list(zip(*s.over_tunnels())); s.links = {}; twins = s.twins(); most = aim + DOWN; k = [t for t, o in cross if (t, o) in s.equal and own[t] == RANK['express']]; most[k] = aim[k] + 2 * DOWN      # where two expressway tunnels really cross, the upper one may be deep itself
         climb = np.where(inside, .055, grade); climb[k] = grade
         for i in {i for i in s.under if s.tags[i]['highway'].endswith('_link') and np.isin(s.idx[i], k).any()}: climb[s.idx[i]] = grade      # and a ramp comes up from under it as quickly as in the open
         for turn in range(3):
@@ -275,8 +277,9 @@ class Network:
             # roads side by side in one cutting lie level, and whatever that lowers climbs out at the same grade as the rest
             a, b = s.beside(D > .02)[:2]; k = (D[a] > .02) | (D[b] > .02); a, b = a[k], b[k]; k = inside[a] | inside[b]; k[k] = ~s.linked(a[k], b[k], np.ones(int(k.sum()), bool), JOIN)
             side = a[~k], b[~k]                                        # but a tunnel that merely passes underneath is no neighbour
+            ta, tb = twins; k = (D[ta] > .02) & (D[tb] > .02); pair = np.r_[np.zeros(len(side[0]), bool), np.ones(k.sum(), bool)]; side = np.r_[side[0], ta[k]], np.r_[side[1], tb[k]]
             for _ in range(6):
-                a, b = side; lo = np.minimum(Z[a], Z[b]); k = (np.abs(Z[a] - Z[b]) < 6.5) & np.array([x not in deck and y not in deck for x, y in zip(a.tolist(), b.tolist())], bool); before = Z.copy(); np.minimum.at(Z, a[k], lo[k]); np.minimum.at(Z, b[k], lo[k])
+                a, b = side; lo = np.minimum(Z[a], Z[b]); k = (pair | (np.abs(Z[a] - Z[b]) < 6.5)) & np.array([x not in deck and y not in deck for x, y in zip(a.tolist(), b.tolist())], bool); before = Z.copy(); np.minimum.at(Z, a[k], lo[k]); np.minimum.at(Z, b[k], lo[k])
                 pq = [(float(Z[k]), int(k)) for k in np.nonzero(Z < before - .01)[0]]; heapq.heapify(pq)
                 while pq:
                     z, a = heapq.heappop(pq)
@@ -309,10 +312,12 @@ class Network:
             for t in np.unique(b):
                 w = int(tun[t])
                 if i == w or i in s.under and s.lay[i] < s.lay[w]: continue
-                if near(i) & ends(w) and not shapely.crosses(s.geo[i], s.geo[w]): continue      # two arms of a fork, or the piece after one of them
+                up_and_over = i in s.bores.rise and s.cls[w] == 'express' and i in s.under
+                if near(i) & ends(w) and not up_and_over and not shapely.crosses(s.geo[i], s.geo[w]): continue      # two arms of a fork, or the piece after one of them
                 j = s.idx[w]; e = a[b == t]
                 if i in s.under and s.lay[i] == s.lay[w]:                       # mapped as equally deep: only where they really cross, and the lower one gives way
-                    c = shapely.intersection(s.geo[i], s.geo[w]); e = e[shapely.distance(g[e], c) < 25] if not c.is_empty else e[:0]
+                    c = shapely.intersection(s.geo[i], s.geo[w]); c = e[shapely.distance(g[e], c) < 25] if not c.is_empty else e[:0]
+                    e = np.union1d(c, e[shapely.distance(g[e], s.geo[w]) < s.half[i] + s.half[w] + 1]).astype(int) if up_and_over else c      # a ramp over its own main road: as soon as one is above the other
                     if not len(e) or ends(i) & ends(w): continue               # nor do arms of one fork that weave past each other
                     s.equal |= {(int(p), int(q)) for p in j for q in k[e]}
                 x = k[e]; y = j[np.hypot(*(P[e][:, None] - line(w)[None]).transpose(2, 0, 1)).argmin(1)]; ok = ~s.linked(x, y, np.ones(len(x), bool), apart); A += y[ok].tolist(); B += x[ok].tolist()
@@ -346,6 +351,13 @@ class Network:
         if touch is None: s.over = np.where(top, a, b)[~same], np.where(top, b, a)[~same]      # one deck above another, as the railway over Tuas Viaduct
         if touch is None: return a[same], b[same]
         v = s.P[b] - s.P[a]; turn = (dr[a] * dr[b]).sum(1); across = np.minimum(np.abs(v[:, 0] * -dr[a, 1] + v[:, 1] * dr[a, 0] + off[b] * turn - off[a]), np.abs(-v[:, 0] * -dr[b, 1] - v[:, 1] * dr[b, 0] + off[a] * turn - off[b])); k = same & (touch[a] | touch[b]) & (across < hf[a] + hf[b] - .3); return a[same], b[same], a[k], b[k]
+
+    def twins(s, apart=32.):
+        """Pairs of samples on the two directions of an expressway that run side by side in one box, so they lie level."""
+        main = [i for i in s.use if s.tags[i].get('highway') == 'motorway' and s.tags[i].get('name') in BOX and i not in s.up]; own = np.full(len(s.P), -1); dr = np.zeros((len(s.P), 2))
+        for i in main: k = s.idx[i]; own[k] = i; dr[k] = np.gradient(s.P[k], axis=0)
+        dr /= np.maximum(np.hypot(*dr.T), 1e-6)[:, None]; at = np.flatnonzero(own >= 0); a, b = at[cKDTree(s.P[at]).query_pairs(apart, output_type='ndarray')].T; v = s.P[b] - s.P[a]
+        name = np.array([s.tags[i].get('name', '') if i >= 0 else '' for i in own]); k = ((dr[a] * dr[b]).sum(1) < -.95) & (np.abs((v * dr[a]).sum(1)) < 6) & (name[a] == name[b]); return a[k], b[k]
 
     def smooth(s, Z, free, floor, side, turns):
         a, b = side; n = len(Z)

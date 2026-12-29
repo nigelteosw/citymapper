@@ -106,6 +106,8 @@ export class Traffic {
   /** Front and rear axle now and a step ago. `state`: 0 free, 1 on the road, 2 arriving, 3 leaving. */
   private now: Float32Array; private was: Float32Array; private state: Uint8Array; private free: number[] = [];
   private tail = new Map<number, number>();
+  /** Vehicles on each directed road, counted as they join and leave its lanes. */
+  private load?: Int32Array;
   private active: Uint8Array; private cellOn: Uint8Array; private entries: number[] = [];
   private busy: Float32Array; private by: Int32Array; private signs: ReturnType<typeof lights>;
 
@@ -164,7 +166,8 @@ export class Traffic {
     for (let k = a; k < b; k++) {
       const q = n.outs[k]!; if (q === (d ^ 1) && b - a > 1 || n.bans.has(d * 2 * n.roads + q)) continue; let miss = 0;
       this.at(q, 0, 0); const g = Math.atan2(dx * this.p[4]! - dy * this.p[3]!, dx * this.p[3]! + dy * this.p[4]!), c = n.cls[q >> 1]!; if (fast && Math.abs(g) < .5) miss = Math.abs(this.across(q, this.beside(q, ex, ey)) - this.lat);      // an exit is taken from its own lane
-      const w = (Math.abs(g) < .5 ? 4 : Math.abs(g) > 2.2 ? .004 : (g > 0 ? l === 0 : l === from - 1) ? 1 : .03) * [.35, 1.5, 3][c]! * (c === n.cls[d >> 1] ? 2 : 1) * (heavy && !c ? .1 : 1) * n.lanes[q >> 1]! * (miss < 1.5 ? 1 : miss < 3 ? .1 : .001) + 1e-4;
+      const room = this.room(q) * (n.length[q >> 1]! < 80 ? this.beyond(q) : 1);      // drivers steer clear of crowded roads; a short one is no better than what it leads to
+      const w = (Math.abs(g) < .5 ? 4 : Math.abs(g) > 2.2 ? .004 : (g > 0 ? l === 0 : l === from - 1) ? 1 : .03) * [.35, 1.5, 3][c]! * (c === n.cls[d >> 1] ? 2 : 1) * (heavy && !c ? .1 : 1) * n.lanes[q >> 1]! * (miss < 1.5 ? 1 : miss < 3 ? .1 : .001) * room + 1e-4;
       sum += w; if (this.random() * sum < w) { pick = q; angle = g; }
     }
     this.next[i] = pick; if (pick < 0) { this.turn[i] = 1; this.slow[i] = 99; return; }
@@ -180,6 +183,10 @@ export class Traffic {
     const goal = this.across(pick, lane); this.nside[i] = on && Math.abs(lat - goal) > .3 ? lat : goal;      // a lane is changed on the way, not at the join
     this.onward[i] = +on; this.curve(i, this.across(d, l));
   }
+  /** How much a road is worth choosing for the space left on it: 1 when empty, next to nothing when packed. */
+  private room(d: number) { const free = Math.max(0, 1 - (this.load?.[d] ?? 0) * 14 / (this.net.length[d >> 1]! * this.ways(d) + 30)); return .001 + free ** 6; }
+  /** The same for the emptiest way on from the end of a road, not counting back. */
+  private beyond(d: number) { const n = this.net, node = n.to[d]!; let best = .01; for (let k = n.outAt[node]!; k < n.outAt[node + 1]!; k++) if (n.outs[k] !== (d ^ 1)) best = Math.max(best, this.room(n.outs[k]!)); return best; }
   /** Vehicle i starts on the curve ahead from where it is, which may not be the middle of its lane. Going straight on, it ends in line with that too, and moves over afterwards. */
   private align(i: number) {
     const n = this.net, d = this.link[i]!, len = n.length[d >> 1]!, nx = this.next[i]!, r = this.p;
@@ -205,15 +212,26 @@ export class Traffic {
   private add(d: number, lane: number, s: number): boolean {
     const i = this.free.pop(); if (i === undefined) return false; const e = d >> 1, cls = this.net.cls[e]!; let k = this.pickKind(cls); if (lane > (this.ways(d) > 2 ? 1 : 0)) while (KINDS[k]!.top <= 70) k = this.pickKind(cls); const K = KINDS[k]!;
     this.link[i] = d; this.lane[i] = lane; this.s[i] = s; this.kind[i] = k; this.colour[i] = Math.floor(this.random() * K.colours); this.keen[i] = .82 + .2 * this.random(); this.side[i] = this.across(d, lane); this.still[i] = 0;
-    this.drift[i] = 0; this.v[i] = this.wish(i) * .9; const key = this.key(d, lane); this.ahead[i] = this.tail.get(key) ?? -1; this.tail.set(key, i); this.plan(i); this.place(i);
+    this.drift[i] = 0; this.v[i] = this.wish(i) * .9; this.join(i); this.plan(i); this.place(i);
     const p = this.p, o = i * 6; this.at(d, s, this.side[i]!); this.now[o] = p[0]!; this.now[o + 1] = p[1]!; this.now[o + 2] = p[2]!; this.now[o + 3] = p[0]! - p[3]! * K.base; this.now[o + 4] = p[1]! - p[4]! * K.base;
     this.at(d, s - K.base, this.side[i]!); this.now[o + 5] = p[2]!; this.state[i] = 2; this.count++; return true;
   }
   private remove(i: number) {
-    const key = this.key(this.link[i]!, this.lane[i]!); if (this.tail.get(key) === i) { const a = this.ahead[i]!; if (a >= 0 && this.follows(i, a)) this.tail.set(key, a); else this.tail.delete(key); }
-    this.state[i] = 0; this.link[i] = -1; this.free.push(i); this.count--;
+    this.drop(i); this.state[i] = 0; this.link[i] = -1; this.free.push(i); this.count--;
   }
-  private follows(i: number, a: number) { return this.state[a]! > 0 && this.link[a] === this.link[i] && this.lane[a] === this.lane[i] && this.s[a]! > this.s[i]!; }
+  private follows(i: number, a: number) { return this.mates(i, a) && this.s[a]! > this.s[i]!; }
+  private mates(i: number, a: number) { return a >= 0 && this.state[a]! > 0 && this.link[a] === this.link[i] && this.lane[a] === this.lane[i]; }
+  /** A lane's vehicles are chained from the rear one forwards, in order of place: one coming in may be ahead of some already there. */
+  private join(i: number) {
+    const key = this.key(this.link[i]!, this.lane[i]!); let b = -1, a = this.tail.get(key) ?? -1; while (this.mates(i, a) && this.s[a]! <= this.s[i]!) a = this.ahead[b = a]!;
+    (this.load ??= new Int32Array(2 * this.net.roads))[this.link[i]!]!++; this.ahead[i] = a; if (b < 0) this.tail.set(key, i); else this.ahead[b] = i;
+  }
+  /** Take vehicle i out of its lane's chain, so that the one behind it follows the one ahead of it. */
+  private drop(i: number) {
+    const key = this.key(this.link[i]!, this.lane[i]!), a = this.ahead[i]!; let b = this.tail.get(key) ?? -1; this.load![this.link[i]!]!--;
+    if (b === i) { if (this.mates(i, a)) this.tail.set(key, a); else this.tail.delete(key); return; }
+    while (this.mates(i, b) && this.ahead[b] !== i) b = this.ahead[b]!; if (this.mates(i, b)) this.ahead[b] = a;
+  }
   private first = new Map<number, number>();
   /** Whether someone on another road into this junction is about to cross the way from d to q, or to take the same road out. */
   private taken(node: number, d: number, q: number) {
@@ -274,6 +292,7 @@ export class Traffic {
     for (let i = 0; i < this.most; i++) {
       if (!this.state[i]) continue; if (this.state[i] === 3) { this.remove(i); continue; }
       const K = KINDS[this.kind[i]!]!, d = this.link[i]!, len = n.length[d >> 1]!, line = len - n.stop[d]!, v = this.v[i]!, nx = this.next[i]!; let s = this.s[i]!, gap = 1e3, dv = 0;
+      if (this.mates(i, this.ahead[i]!) && this.s[this.ahead[i]!]! < s) { this.drop(i); this.join(i); }      // it has pulled past the one it was following: now that one follows it
       const crossing = s > line, a = this.ahead[i]!; let held = false;
       if (a >= 0 && this.follows(i, a)) { gap = this.s[a]! - s - KINDS[this.kind[a]!]!.long; dv = v - this.v[a]!; }
       else if (nx >= 0) { const b = this.tail.get(this.key(nx, this.nlane[i]!)); if (b !== undefined && b !== i) { gap = line + this.turn[i]! - s + this.s[b]! - n.start[nx]! - KINDS[this.kind[b]!]!.long; dv = v - this.v[b]!; } }
@@ -297,12 +316,15 @@ export class Traffic {
         const far = rest + this.signs.run[nx]!; if (far < brake + 25 && far - .3 < gap && far > v * v / 11 - .5 && red(n.phase[on]!, n.light[n.to[on]!]!, t)) { gap = Math.max(.2, far - .3 - K.nose); dv = v; }
       }
       // where roads join, vehicles bound for the same lane go in turn: whoever is nearer goes first and the other falls in behind
-      if (nx >= 0 && !held && rest < 15 + v * 4 && n.inAt[n.to[d]! + 1]! - n.inAt[n.to[d]!]! > 1) {
+      if (nx >= 0 && !held && rest < 15 + v * 4) {
         const k = this.key(nx, this.nlane[i]!), q = this.first.get(k), far = q === undefined || q === i || !this.state[q] || this.next[q] !== nx || this.nlane[q] !== this.nlane[i] ? -1 : n.length[this.link[q]! >> 1]! - n.stop[this.link[q]!]! + this.turn[q]! - this.s[q]!;
-        if (far < 0 || far >= rest) this.first.set(k, i); else if (this.link[q!] !== d && rest - far - KINDS[this.kind[q!]!]!.long < gap) { gap = rest - far - KINDS[this.kind[q!]!]!.long; dv = v - this.v[q!]!; }
+        if (far < 0 || far >= rest) this.first.set(k, i); else if ((this.link[q!] !== d || this.lane[q!] !== this.lane[i]) && rest - far - KINDS[this.kind[q!]!]!.long < gap) { gap = rest - far - KINDS[this.kind[q!]!]!.long; dv = v - this.v[q!]!; }
       }
       if (gap < 1e3) gap = Math.max(gap, .1);
-      const keep = 2 + Math.max(0, v * 1.2 + v * dv / (2 * Math.sqrt(K.pull * 2.4))), pull = K.pull * (1 - (v / Math.max(want, .5)) ** 4 - (keep / gap) ** 2), nv = Math.max(0, v + Math.max(-7, pull) * dt);
+      // one left standing at the front of its lane thinks again every 8 s: the way it chose may have filled up since
+      if (nx >= 0 && !crossing && this.still[i]! % 8 >= 8 - dt && !(a >= 0 && this.follows(i, a))) { this.plan(i); this.align(i); }
+      // queues have to get going briskly, or a green light passes too few of them: a stronger pull below 25 km/h
+      const keep = 2 + Math.max(0, v * 1.2 + v * dv / (2 * Math.sqrt(K.pull * 2.4))), pull = K.pull * (v < 7 ? 1.4 : 1) * (1 - (v / Math.max(want, .5)) ** 4 - (keep / gap) ** 2), nv = Math.max(0, v + Math.max(-7, pull) * dt);
       s += (v + nv) / 2 * dt; this.v[i] = nv; this.still[i] = nv < .3 ? this.still[i]! + dt : 0;
       const to = this.across(d, this.lane[i]!), off = to - this.side[i]!; const most = Math.min(1.3, v * .1), aim = Math.max(-most, Math.min(most, off * .5)), was = this.drift[i]!, go = this.drift[i] = was + Math.max(-.8 * dt, Math.min(.8 * dt, aim - was)); this.side[i]! += go * dt;      // sideways speed builds up and dies down gently
       this.state[i] = 1; if (this.still[i]! > 90) this.state[i] = 3;      // never let a knot in the traffic last
@@ -310,8 +332,8 @@ export class Traffic {
       else if (s >= line + this.turn[i]!) {
         if (!this.active[nx >> 1]) this.state[i] = 3;
         else {
-          const over = s - line - this.turn[i]!, key = this.key(d, this.lane[i]!); if (this.tail.get(key) === i) this.tail.delete(key);
-          this.link[i] = nx; this.lane[i] = this.nlane[i]!; s = n.start[nx]! + over; const k2 = this.key(nx, this.lane[i]!); this.ahead[i] = this.tail.get(k2) ?? -1; this.tail.set(k2, i); this.side[i] = this.nside[i]!; this.s[i] = s; this.plan(i);
+          const over = s - line - this.turn[i]!; this.drop(i);
+          this.link[i] = nx; this.lane[i] = this.nlane[i]!; s = n.start[nx]! + over; this.side[i] = this.nside[i]!; this.s[i] = s; this.join(i); this.plan(i);
         }
         if (this.state[i] === 3) this.s[i] = line + this.turn[i]!;
       } else this.s[i] = s;
@@ -321,8 +343,9 @@ export class Traffic {
       const x = p[0]! - now[o + 3]!, y = p[1]! - now[o + 4]!, r = Math.hypot(x, y) || 1, moved = Math.hypot(p[0]! - this.was[o]!, p[1]! - this.was[o + 1]!); now[o + 3] = p[0]! - x / r * K.base; now[o + 4] = p[1]! - y / r * K.base; now[o + 5]! += (p[2]! - now[o + 5]!) * Math.min(1, moved / K.base);
     }
     for (const d of this.entries) {
-      const e = d >> 1, rate = CROWD[n.cls[e]!]! * n.kmh[e]! / 3.6 * .85 * dt;
-      for (let l = 0, w = this.ways(d); l < w; l++) { const q = this.tail.get(this.key(d, l)); if (this.random() < rate && (q === undefined || this.s[q]! > 22 + n.start[d]!)) this.add(d, l, n.start[d]!); }
+      const e = d >> 1, rate = CROWD[n.cls[e]!]! * n.kmh[e]! / 3.6 * 1.6 * dt;
+      // no more are let in once nearly full: they came in faster than they could leave
+      for (let l = 0, w = this.ways(d); l < w && this.count < this.most * .94; l++) { const q = this.tail.get(this.key(d, l)); if (this.random() < rate && (q === undefined || this.s[q]! > 22 + n.start[d]!)) this.add(d, l, n.start[d]!); }
     }
   }
 

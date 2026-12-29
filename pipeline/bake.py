@@ -257,6 +257,7 @@ def bake(ij):
         v = shapely.get_coordinates(ref); gz = TERR(v[:, 0], v[:, 1]); g0, gmin = float(np.median(gz)), float(gz.min())
         top = g0 + b.h; bot = g0 + b.base if b.base > 0 else gmin - .5
         up, tall, blocks = PASS.get(r, (0, top, None)); top = tall; bot += up      # a main road runs through
+        if blocks == []: continue
         if blocks: parts = [p for p in shapely.get_parts(shapely.union_all([p for p, _, z in blocks if z > top - .01], grid_size=.01)) if p.geom_type == 'Polygon' and p.area > 2]
         if b.kind == 'roof' and b.base <= 0: bot = top - .5      # open-sided canopy
         shape = t.get('roof:shape', 'flat'); pitched = 'roof:shape' not in t and HOUSE[r] and b.base <= 0
@@ -325,7 +326,7 @@ def bake(ij):
         s.tris(ROOF, np.concatenate(RT), np.zeros(len(RB), int), np.array(RB), np.array(RL))
     k = np.nonzero((DT[:, 0] == i) & (DT[:, 1] == j))[0]
     if len(k):
-        lod = np.array([{16: 5, 32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6, 46: 4, 47: 3, 48: 4, 49: 1, 50: 1.5}[m] for m in DM[k]], float); lod[DI[k] >> 27 & 1 > 0] = 4
+        lod = np.array([{3: 6, 16: 5, 32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6, 46: 4, 47: 3, 48: 4, 49: 1, 50: 1.5}[m] for m in DM[k]], float); lod[DI[k] >> 27 & 1 > 0] = 4
         s.tris(ROOF, G['D'][k], DM[k], DI[k], lod)
     pk = np.floor((PI[:, :2] - [X0, Y0]) / TILE).astype(int); k = PI[(pk[:, 0] == i) & (pk[:, 1] == j)]
     if len(k):

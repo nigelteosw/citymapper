@@ -585,7 +585,8 @@ fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
   var s: Surf; s.col = hex(t[min(m, 49u)]); s.gloss = 0.0;
   let far = clamp(length(rel) / 6000.0, 0.0, 1.0);
   if (m == 24u) { s.col = mix(hex(0x9a8f70u), hex(0x66794au), smoothstep(0.35, 0.65, mix(noise(p * 0.045), 0.5, far * 0.6))); s.gloss = 0.35; }
-  if ((m >= 16u && m <= 19u) || (m >= 25u && m <= 34u)) { let k = clamp(far * 12.0, 0.0, 1.0); var g = 0.5; if (k < 1.0) { g = mix(noise(p * 0.8), 0.5, k); } s.col *= 0.93 + 0.14 * g; }
+  if ((m >= 16u && m <= 19u) || (m >= 25u && m <= 34u)) { let k = clamp(far * 12.0, 0.0, 1.0); if (m != 16u && m != 26u && m != 30u && m != 31u) { s.col = mix(hex(0x65686cu), s.col, k); }      // one asphalt up close; the classes tell apart from afar
+    var g = 0.5; if (k < 1.0) { g = mix(noise(p * 0.8), 0.5, k); } s.col *= 0.93 + 0.14 * g; }
   if (m == 5u && far > 0.2) { s.col *= mix(1.0, 0.45 + 0.6 * noise(p * 0.07) * (0.6 + 0.8 * noise(p * 0.017)), smoothstep(0.2, 0.5, far)); }        // the canopy, once single trees are too small to draw
   if ((m >= 3u && m <= 8u) || m == 21u) { var g = 0.5; if (far < 1.0) { g = mix(noise(p * 0.11), 0.5, far); } s.col *= 0.86 + 0.28 * g; }
   if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }

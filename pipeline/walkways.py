@@ -91,12 +91,14 @@ def road_top(p, reach):
     for k in np.argsort(-d):
         if d[k] < reach: v = RAT.geometries[b[k]]; out[a[k]] = shapely.get_coordinates(shapely.line_interpolate_point(v, shapely.line_locate_point(v, g[a[k]])), include_z=True)[0, 2]
     return out
-NET = [w for w in pickle.load(open(f'{WORK}/network.pkl', 'rb')).values() if len(w['xy']) > 1 and w['cls'] in ('express', 'major', 'minor') and not w['roof']]; NT = shapely.STRtree([shapely.LineString(w['xy']) for w in NET])
+NET = [w for w in pickle.load(open(f'{WORK}/network.pkl', 'rb')).values() if len(w['xy']) > 1 and w['cls'] in ('express', 'major', 'minor')]; NT = shapely.STRtree([shapely.LineString(w['xy']) for w in NET])
 def passed(g):
     """(distance along g, height of the road) for every road that g passes over."""
     out = []
     for b in NT.query(g, predicate='crosses'):
-        for x in shapely.points(shapely.get_coordinates(shapely.intersection(g, NT.geometries[b]))): out.append((shapely.line_locate_point(g, x), float(np.interp(shapely.line_locate_point(NT.geometries[b], x), NET[b]['d'], NET[b]['z']))))
+        for x in shapely.points(shapely.get_coordinates(shapely.intersection(g, NT.geometries[b]))):
+            h = float(np.interp(shapely.line_locate_point(NT.geometries[b], x), NET[b]['d'], NET[b]['z']))
+            if not NET[b]['roof'] or 0 < float(T(x.x, x.y)) - h < 5.: out.append((shapely.line_locate_point(g, x), h))      # over a tunnel only at its mouth, where there is no room for a roof yet
     return out
 on_road = lambda x, y: len(KERB.query(shapely.Point(x, y), predicate='intersects')) > 0
 

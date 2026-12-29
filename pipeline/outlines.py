@@ -10,9 +10,9 @@ import sites
 from common import *
 
 sites.load(); wkt = lambda g: shapely.to_wkt(g, rounding_precision=2)
-B = gpd.read_parquet(f'{WORK}/buildings.parquet', columns=['geometry', 't', 'osm', 'h', 'base', 'keep']); out = {}
+B = gpd.read_parquet(f'{WORK}/buildings.parquet', columns=['geometry', 't', 'osm', 'h', 'base', 'keep', 'blk', 'postal']); out = {}
 for b in B[B.keep.values].itertuples():
-    k = sites.key(b.osm, b.geometry)
+    k = sites.key(b.osm, b.geometry, b.blk, b.postal)
     if k in sites.TREES: out[k] = dict(name='Supertree', canopy=[round(v, 2) for v in sites.TREES[k]])
     elif k in sites.LANDMARKS or sites.by_eye(k):
         out[k if k in sites.LANDMARKS or k in sites.BUILT or k in sites.WORSHIP else 'auto:temenggong'] = dict(name=sites.name(k, json.loads(b.t)), height=round(float(b.h), 2), outline=wkt(b.geometry), **({'pieces': {i: wkt(g) for i, g in sites.PIECES[k].items()}} if sites.PIECES.get(k) else {}))

@@ -236,7 +236,7 @@ def bake(ij):
     bl.append((0x8f8d88 | KIND.index('infra') << 24, 0x8f8d88 | 4 << 24, 0, 0)); meta.append(0)
     for r in rows:
         b = B.iloc[r]; t = json.loads(b.t)
-        own = sites.key(b.osm, b.geometry)
+        own = sites.key(b.osm, b.geometry, b.blk, b.postal)
         if own in sites.OWNED:
             gz = float(TERR(b.geometry.centroid.x, b.geometry.centroid.y))
             core = sites.core(own, b.geometry); floors, year = sites.FACTS.get(own, (0, 0))

@@ -78,13 +78,13 @@ save('moe-schools', E[['name', 'level', 'type', 'address', 'postal_code', 'area'
     name='Official name', level='MOE\'s level code', type='MOE\'s school type', address='Address', postal_code='Postal code: joins to moe_postal_code in school-grounds', area='Planning area', website='Website'))
 
 # --- OpenStreetMap, Overture and Google heights: ODbL
-B = gpd.read_parquet(f'{WORK}/buildings.parquet', columns=['geometry', 'src', 't', 'year', 'osm', 'kind', 'h', 's', 'base', 'parent', 'keep', 'nlev'])
+B = gpd.read_parquet(f'{WORK}/buildings.parquet', columns=['geometry', 'src', 't', 'year', 'osm', 'kind', 'h', 's', 'base', 'parent', 'keep', 'nlev', 'blk', 'postal'])
 ids, own = B.osm.values, B.src.isin(['osm', 'part', 'ml']).values
 parent = np.where((B.parent.values >= 0) & own[B.parent.values], ids[B.parent.values], '')
 O = B[own & (B.keep.values | (B.src == 'osm').values)].copy(); O['parent_osm_id'] = parent[O.index]
 import sites
 T = [json.loads(t) for t in O.t]; auto = O.osm.str.startswith('auto:')
-sites.load(); eye = np.array([sites.by_eye(sites.key(o, g)) for o, g in zip(O.osm, O.geometry)]) & (O.s.values == 4)
+sites.load(); eye = np.array([sites.by_eye(sites.key(o, g, b, p)) for o, g, b, p in zip(O.osm, O.geometry, O.blk, O.postal)]) & (O.s.values == 4)
 SOURCE = np.array(['tagged in OpenStreetMap', None, 'storeys in OpenStreetMap', 'measured by satellite, 2023', 'estimated from building type'], object)
 assert not (O.s == 1).any(), 'official HDB heights must not enter the OpenStreetMap file'
 pick = lambda *k: clean(pd.Series([next((t[q] for q in k if t.get(q)), None) for t in T], index=O.index, dtype=object))

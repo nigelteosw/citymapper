@@ -17,6 +17,27 @@ await click(); await p.waitForFunction('window.__city.ships', { timeout: 20000 }
 await go(mover[0]!, mover[1]!, 700); f = await frames(); check('close to a ship under way, the city stays still and the ship moves', f.render <= 1 && f.animate > 40, f);
 await go(41500, 29800, 16000, .8); f = await frames(); check('far off, ships are redrawn less often than every frame', f.render <= 1 && f.sailing > 5 && f.animate < 120, f); const far = await p.evaluate(() => { const s = (window as any).__city.ships; return new Promise<number>((done) => { let n = 0, k = 0; const own = s.advance.bind(s); s.advance = (...a: unknown[]) => { const v = own(...a); n += s.moved; if (++k === 120) { delete s.advance; done(n / k); } return v; }; }); });
 check('and only some of the 155 are worked out in each frame', far < 40, Math.round(far * 10) / 10);
+// What is drawn over the kept picture at rest must look as it does when everything is drawn afresh: no part of a ship may show through another.
+const worst = await p.evaluate(async () => {
+  const c = (window as any).__city, { r, cam, loader, ships } = c, wait = (ms: number) => new Promise((f) => setTimeout(f, ms)), k = document.createElement('canvas'); k.width = 720; k.height = 450; const x = k.getContext('2d', { willReadFrequently: true })!;
+  const shot = () => { x.drawImage(r.canvas, 0, 0, 720, 450); return x.getImageData(0, 0, 720, 450).data; }, far = (a: Uint8ClampedArray, b: Uint8ClampedArray) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i]! - b[i]!) + Math.abs(a[i + 1]! - b[i + 1]!) + Math.abs(a[i + 2]! - b[i + 2]!) > 30) n++; return n; };
+  let worst = { share: -1, kind: 0, yaw: 0 }; for (const kind of new Set<number>(ships.all.map((s: any) => s.m.kind))) for (const yaw of [.4, 1.6, 4.7]) {
+    const s = ships.all.find((s: any) => s.m.kind === kind), aim = async (ms: number) => { const o = { x: s.at.x, y: s.at.y, dist: Math.max(30, s.long * 1.6), yaw: Math.atan2(s.at.sin, s.at.cos) + yaw, pitch: .5 }; Object.assign(cam.goal, o); Object.assign(cam.cur, o); c.invalidate(); await wait(ms); };
+    await aim(100); loader.look(); await wait(150); while (loader.remaining) await wait(30); await aim(250); r.smooth = true;
+    r.render(cam); const rest = shot(), moving = r.moving; r.moving = []; r.render(cam); const without = shot(); r.scenery.push(ships); r.render(cam); const afresh = shot(); r.scenery.pop(); r.moving = moving; r.fresh = false;
+    const share = far(rest, afresh) / Math.max(1, far(afresh, without)); if (share > worst.share) worst = { share, kind, yaw };
+  } return worst;
+});
+check('at rest no part of a ship shows through another', worst.share >= 0 && worst.share < .005, worst);
+// A container ship must keep its colours where its simpler shape takes over.
+const swap = await p.evaluate(async () => {
+  const c = (window as any).__city, { r, cam, loader, moored } = c, wait = (ms: number) => new Promise((f) => setTimeout(f, ms)), k = document.createElement('canvas'); k.width = 1440; k.height = 900; const x = k.getContext('2d', { willReadFrequently: true })!, moving = r.moving, i = r.scenery.indexOf(moored);
+  const at = (dist: number) => { const o = { x: 5400, y: 27010, dist, yaw: .5, pitch: .5 }; Object.assign(cam.goal, o); Object.assign(cam.cur, o); cam.update(0); }, shot = () => { r.render(cam); x.drawImage(r.canvas, 0, 0, 1440, 900); return x.getImageData(0, 0, 1440, 900).data; }, far = (a: Uint8ClampedArray, b: Uint8ClampedArray) => { let n = 0; for (let j = 0; j < a.length; j += 4) if (Math.abs(a[j]! - b[j]!) + Math.abs(a[j + 1]! - b[j + 1]!) + Math.abs(a[j + 2]! - b[j + 2]!) > 60) n++; return n; };
+  at(3000); c.invalidate(); loader.look(); await wait(400); while (loader.remaining) await wait(50); await wait(400); r.smooth = true; r.moving = []; let most = 0, on = 0, was = 0, last: Uint8ClampedArray | undefined, d0 = 0;
+  for (let d = 2000; d < 6500; d *= 1.0015) { at(d); r.render(cam); const t = moored.triangles; if (was && t < was - 300) { at(d0); last = shot(); at(d); const now = shot(); r.scenery.splice(i, 1); const off = shot(); r.scenery.splice(i, 0, moored); const area = far(now, off), n = far(now, last); if (n / area > most) { most = n / area; on = Math.round(d); } } was = t; d0 = d; }
+  r.moving = moving; r.fresh = false; c.invalidate(); return { share: most, at: on };
+});
+check('container ships keep their colours as they get farther away', swap.at > 0 && swap.share < .2, swap);
 await go(30150, 38000, 500); f = await frames(); check('inland, with no water in sight, nothing is drawn', f.render + f.animate === 0, f);
 for (const [name, x, y, dist, pitch] of [['close to Tuas Port', 5400, 26700, 700, .4], ['the anchorage', 41500, 29800, 2600, .3], ['the whole Strait', 41500, 27000, 14000, .6]] as const) {
   await go(x, y, dist, pitch);

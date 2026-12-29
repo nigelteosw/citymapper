@@ -54,12 +54,12 @@ export class Signs implements Layer {
     const all = r.layerLayout([], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT), mine = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} }] });
     this.bind = r.layerBind(all, []); this.own = d.createBindGroup({ layout: mine, entries: [{ binding: 0, resource: faces.createView({ dimension: '2d-array' }) }, { binding: 1, resource: d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 }) }] });
     const module = d.createShaderModule({ code: SHADER }), layout = d.createPipelineLayout({ bindGroupLayouts: [all, mine] });
-    const pipe = (count: number, depthWriteEnabled: boolean) => d.createRenderPipelineAsync({ layout, vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 28, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x4' }] }] }, fragment: { module, entryPoint: 'fsSign', targets: [{ format: r.fmt }] },
-      primitive: { cullMode: 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled, depthCompare: 'greater-equal' } });
+    const pipe = (count: number) => d.createRenderPipelineAsync({ layout, vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 28, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x4' }] }] }, fragment: { module, entryPoint: 'fsSign', targets: [{ format: r.fmt }] },
+      primitive: { cullMode: 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' } });
     void (async () => {
       await document.fonts.load("700 40px 'Hanken Grotesk'").catch(() => 0);
       list.forEach((s, n) => { let c = paint(s); for (let k = 0, w = W, h = H; k < LEVELS; k++, w >>= 1, h >>= 1) { if (k) { const q = document.createElement('canvas'); q.width = w; q.height = h; const g = q.getContext('2d')!; g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, w, h); c = q; } d.queue.copyExternalImageToTexture({ source: c }, { texture: faces, mipLevel: k, origin: [0, 0, n] }, [w, h]); } });
-      const [quick, smooth, over] = await Promise.all([pipe(1, true), pipe(SAMPLES, true), pipe(SAMPLES, false)]); this.pipes = { quick, smooth, over }; wake();
+      const [quick, smooth] = await Promise.all([pipe(1), pipe(SAMPLES)]); this.pipes = { quick, smooth }; wake();
     })().catch(console.error);
   }
   prepare(cam: Camera) {

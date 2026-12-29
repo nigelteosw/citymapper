@@ -22,8 +22,8 @@ export const NONE = 0xffffffff;
 
 export interface Stats { gpuMs: number; clusters: number; tris: number; scale: number }
 
-/** How a layer is drawn: with the moving city, with the city at rest (smoothed), or over a kept picture of the city at rest. */
-export type Way = 'quick' | 'smooth' | 'over';
+/** How a layer is drawn: with one sample a pixel, or smoothed with four. */
+export type Way = 'quick' | 'smooth';
 /** Something drawn after the city, with its own pipelines. */
 export interface Layer { prepare(cam: Camera, night: number): void; draw(p: GPURenderPassEncoder, way: Way): void }
 
@@ -45,7 +45,7 @@ export class Renderer {
   took = 0;
   onStats?: () => void;
   /** Still things drawn with the city, and moving things. While the view rests, the city is drawn once and kept, and only moving things are drawn over it. */
-  readonly scenery: Layer[] = []; private moving: Layer[] = []; private held?: GPUTexture; private heldBind?: GPUBindGroup; private fresh = false; private blit?: GPURenderPipeline;
+  readonly scenery: Layer[] = []; private moving: Layer[] = []; private held?: GPUTexture; private spare?: GPUTexture; private heldBind?: GPUBindGroup; private fresh = false; private blit?: GPURenderPipeline;
   /** Draw moving things in the same pass as the city, even at rest. For when the view itself never rests, as when driving. */
   whole = false;
   private shadows: GPUTextureView; private shadowSampler: GPUSampler; private night = 0;
@@ -173,13 +173,13 @@ export class Renderer {
   }
   /** One pipeline for each vertex function and way of drawing. Colours are premultiplied; those without cover add light. `light` is the entry that is only light, and so hides nothing. */
   async layerPipes(module: GPUShaderModule, layout: GPUBindGroupLayout, entries: string[], cull: boolean, light = -1): Promise<Record<Way, GPURenderPipeline[]>> {
-    const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, pipes = (count: number, depthWriteEnabled: boolean) => Promise.all(entries.map((entryPoint, i) => this.device.createRenderPipelineAsync({
+    const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, pipes = (count: number) => Promise.all(entries.map((entryPoint, i) => this.device.createRenderPipelineAsync({
       layout: this.device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module, entryPoint }, fragment: { module, entryPoint: 'fs', targets: [{ format: this.fmt, blend: { color: blend, alpha: blend } }] },
-      primitive: { cullMode: cull ? 'back' : 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: depthWriteEnabled && i !== light, depthCompare: 'greater-equal' } })));
-    const [quick, smooth, over] = await Promise.all([pipes(1, true), pipes(SAMPLES, true), pipes(SAMPLES, false)]); return { quick, smooth, over };
+      primitive: { cullMode: cull ? 'back' : 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: i !== light, depthCompare: 'greater-equal' } })));
+    const [quick, smooth] = await Promise.all([pipes(1), pipes(SAMPLES)]); return { quick, smooth };
   }
   /** Draw these layers every frame, or with none, stop and free what that needed. */
-  setMoving(...layers: Layer[]) { this.moving = layers; this.fresh = false; if (!layers.length) { this.held?.destroy(); this.held = undefined; } }
+  setMoving(...layers: Layer[]) { this.moving = layers; this.fresh = false; if (!layers.length) { this.held?.destroy(); this.spare?.destroy(); this.held = this.spare = undefined; } }
 
   /** Append one level of a tile to the arenas. b0 is the tile's first global building id, the same for all its levels. */
   addTile(t: TileData, b0: number) {
@@ -233,9 +233,9 @@ export class Renderer {
       this.held?.destroy(); this.held = this.device.createTexture({ label: 'held', size: [w, h], format: this.fmt, usage: usage | GPUTextureUsage.TEXTURE_BINDING });
       this.blit ??= this.makeBlit(); this.heldBind = this.device.createBindGroup({ layout: this.blit.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.held.createView() }] });
     }
-    if (fits(this.msaa)) return;
-    this.msaa?.destroy(); this.depth?.destroy(); const o = { size: [w, h], sampleCount: SAMPLES, usage };
-    this.msaa = this.device.createTexture({ ...o, format: this.fmt }); this.depth = this.device.createTexture({ ...o, format: DEPTH });
+    const o = { size: [w, h], sampleCount: SAMPLES };
+    if (!fits(this.msaa)) { this.msaa?.destroy(); this.depth?.destroy(); this.msaa = this.device.createTexture({ ...o, format: this.fmt, usage }); this.depth = this.device.createTexture({ ...o, format: DEPTH, usage: usage | GPUTextureUsage.COPY_SRC }); }
+    if (this.moving.length && !this.whole && !fits(this.spare)) { this.spare?.destroy(); this.spare = this.device.createTexture({ label: 'spare depth', ...o, format: DEPTH, usage: usage | GPUTextureUsage.COPY_DST }); }
   }
 
   private makeBlit() {
@@ -335,11 +335,13 @@ export class Renderer {
     const enc = this.device.createCommandEncoder(), time = !!this.ts && !this.ts.busy; this.over(enc, cam, time, true); this.send(enc, time, false);
   }
   private over(enc: GPUCommandEncoder, cam: Camera, time: boolean, alone = false) {
-    for (const l of this.moving) l.prepare(cam, this.night);      // depth is loaded and stored rather than read-only: Safari forgets read-only depth, which hid every vehicle
+    for (const l of this.moving) l.prepare(cam, this.night);
+    // What moves must hide its own far side and what is behind it, so it writes depth: into a copy, since the city's own depth is needed again for the next frame.
+    enc.copyTextureToTexture({ texture: this.depth! }, { texture: this.spare! }, [this.canvas.width, this.canvas.height]);
     const p = enc.beginRenderPass({
-      colorAttachments: [{ view: this.msaa!.createView(), resolveTarget: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'discard' }], depthStencilAttachment: { view: this.depth!.createView(), depthLoadOp: 'load', depthStoreOp: 'store' },
+      colorAttachments: [{ view: this.msaa!.createView(), resolveTarget: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'discard' }], depthStencilAttachment: { view: this.spare!.createView(), depthLoadOp: 'load', depthStoreOp: 'discard' },
       ...(time ? { timestampWrites: { querySet: this.ts!.set, ...(alone ? { beginningOfPassWriteIndex: 0 } : {}), endOfPassWriteIndex: 1 } } : {}) });
-    p.setPipeline(this.blit!); p.setBindGroup(0, this.heldBind!); p.draw(3); for (const l of this.moving) l.draw(p, 'over'); p.end();
+    p.setPipeline(this.blit!); p.setBindGroup(0, this.heldBind!); p.draw(3); for (const l of this.moving) l.draw(p, 'smooth'); p.end();
   }
   /** Hand a frame to the GPU, and read back how long it took and what it drew. */
   private send(enc: GPUCommandEncoder, time: boolean, whole: boolean) {

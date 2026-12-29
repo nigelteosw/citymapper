@@ -15,8 +15,9 @@ const both = async (when, name, what) => { say(when + ' at rest: ' + name, true,
 for (const hour of [10, 21]) { await at(hour); await both(hour + ':00', 'vehicles', c.cars); }
 document.getElementById('cars').click(); document.getElementById('ships').click(); for (let k = 0; !c.ships; k++) { if (k > 300) return 'FAIL no ships'; await wait(50); }
 for (const hour of [10, 21]) {
-  await at(hour); const s = c.ships.all.find((k) => k.m.kind === 0), look = async (x, y) => { go({ x, y, dist: 700, yaw: .6, pitch: .4 }); c.loader.look(); await wait(300); while (c.loader.remaining) await wait(50); await wait(2000); };
+  await at(hour); const s = c.ships.all.find((k) => k.m.kind < 4 && k.at.size === 1 && k.at.way > .8), look = async (x, y) => { go({ x, y, dist: 700, yaw: .6, pitch: .4 }); c.loader.look(); await wait(300); while (c.loader.remaining) await wait(50); await wait(2000); };
   await look(s.at.x, s.at.y); await both(hour + ':00', 'ships under way', c.ships);
+  { r.render(c.cam); const rest = pixels(), moving = r.moving; r.moving = []; r.scenery.push(c.ships); r.render(c.cam); const afresh = pixels(); r.scenery.pop(); r.moving = moving; r.fresh = false; let n = 0; for (let i = 0; i < rest.length; i += 4) if (Math.abs(rest[i] - afresh[i]) + Math.abs(rest[i + 1] - afresh[i + 1]) + Math.abs(rest[i + 2] - afresh[i + 2]) > 40) n++; log.push((n < 60 ? 'ok   ' : 'FAIL ') + hour + ':00 ships look the same at rest as drawn afresh: ' + n + ' pixels differ'); }
   await look(5400, 27010); say(hour + ':00 at rest: ships in port', true, seen(() => r.render(c.cam), c.moored)); r.smooth = false; say(hour + ':00 moving: ships in port', false, seen(() => r.render(c.cam), c.moored)); r.smooth = true; c.invalidate(); await wait(300);
 }
 return log.join('\\n');

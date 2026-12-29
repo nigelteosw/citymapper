@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { decodeTile, type Manifest } from '../../src/engine/format.ts';
 import { decode } from '../../src/street/traffic.ts';
@@ -32,4 +34,9 @@ test('no building stands across a main road', () => {
     });
   }
   assert.ok(walls > 1e5, `only ${walls} walls read`); assert.deepEqual([...bad.keys()].filter((at) => { const [x, y] = at.split(',').map(Number) as [number, number]; return !KNOWN.some(([u, v]) => Math.hypot(u - x, v - y) < 61); }), []);
+});
+
+test('traffic does not swerve: it goes through joins and junctions in smooth curves', () => {      // before each junction was made one node, 80% did
+  const said = execFileSync('node', [fileURLToPath(new URL('../tools/swerve.ts', import.meta.url)), '3'], { encoding: 'utf8' }), part = Number(/vehicles that swerved in 45 s: ([\d.]+)%/.exec(said)?.[1]);
+  assert.ok(part < 9, said);
 });

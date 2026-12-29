@@ -14,6 +14,7 @@ import { Minimap } from './ui/minimap.ts';
 import { toSvy21 } from './land/svy21.ts';
 import type { Drive } from './drive/drive.ts';
 import type { Moored, Sailing } from './sea/fleet.ts';
+import type { Signals } from './street/signals.ts';
 import type { Vehicles } from './street/vehicles.ts';
 import { Walker } from './view/walk.ts';
 
@@ -310,13 +311,19 @@ async function start() {
   };
   // --- streets. Lamps come once the first view is complete: near the ground, or from any height after dark, when they light the whole island. Traffic, and the code for it, is fetched when switched on and all of it dropped when switched off.
   const carsBtn = $<HTMLButtonElement>('cars'), streets = m.streets; carsBtn.hidden = !streets;
-  let lampsAsked = false;
+  let lampsAsked = false, signals: Signals | undefined;
   const lamps = async () => {
     if (lampsAsked || !streets || !loader.settled || cam.cur.dist > 9000 && r.sun[2] > .1) return; lampsAsked = true;
-    try { const [{ Lamps }, raw] = await Promise.all([import('./street/lamps.ts'), fetchGz(cityUrl('lamps.bin', streets.lamps), (b) => b)]); r.scenery.push(new Lamps(r, raw, invalidate));
-      if (m.nightlights) fetchGz(cityUrl('nightlights.bin', m.nightlights), (b) => b).then((b) => { r.scenery.push(new Lamps(r, b, invalidate)); invalidate(); }).catch(console.error); if (streets.signs?.length) r.scenery.push(new (await import('./street/signs.ts')).Signs(r, streets.signs, invalidate)); } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
+    try {
+      const get = (f: string, v: string) => fetchGz(cityUrl(f, v), (b) => b), [{ Lamps }, raw, lights, heads, signs] = await Promise.all([import('./street/lamps.ts'), get('lamps.bin', streets.lamps),
+        streets.signals ? import('./street/signals.ts') : undefined, streets.signals ? get('signals.bin', streets.signals) : undefined, streets.signs?.length ? import('./street/signs.ts') : undefined]);
+      r.scenery.push(new Lamps(r, raw, invalidate)); if (signs) r.scenery.push(new signs.Signs(r, streets.signs!, invalidate));
+      if (m.nightlights) get('nightlights.bin', m.nightlights).then((b) => { r.scenery.push(new Lamps(r, b, invalidate)); invalidate(); }).catch(console.error);
+      if (lights) { signals = new lights.Signals(r, heads!, () => cars?.count ? cars.clock : performance.now() / 1000, invalidate); r.scenery.push(signals); movers(); }
+    } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
   };
-  const movers = () => r.setMoving(...[ships, cars].filter((l) => !!l));
+  /** What moves, in the order it is painted. The traffic lights' lamps come first, so that vehicles in front of them cover them. */
+  const movers = () => { if (signals) signals.apart = !!cars; r.setMoving(...[cars && signals?.lamps, ships, cars].filter((l) => !!l)); };
   const stopCars = () => { cars?.destroy(); cars = undefined; movers(); carsBtn.setAttribute('aria-pressed', 'false'); invalidate(); };
   carsBtn.onclick = () => { open(''); guest = false; if (cars) stopCars(); else void startCars(); };
   async function startCars() {
@@ -357,7 +364,7 @@ async function start() {
     <h3>Building heights</h3><table>${m.heightSources.map((n, i) => `<tr><td>${HEIGHT_SOURCES[i]}</td><td>${(n / tot * 100).toFixed(0)}%</td></tr>`).join('')}</table>
     <h3>Data, by date last updated</h3><table>${m.sources.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
     <p><small>The Master Plan layer is <a href="https://data.gov.sg/datasets/d_7a03324bed531cdff76a16239b0e84e1/view" target="_blank" rel="noreferrer">URA's Master Plan 2025 land use, with amendments</a>. It is indicative, drawn here on a 5 m grid. For decisions, check <a href="https://eservice.ura.gov.sg/maps/index.html?service=mp" target="_blank" rel="noreferrer">URA's own map</a>.</small></p>
-    <h3>What is illustrative</h3><p>Vehicles are simulated, not live: they keep to mapped lanes, speed limits and traffic lights. Street lamps stand where LTA records them; their height and style are typical. Where LTA has none, as on Sentosa, in the ports and on private roads, their places are guessed too.</p><p>Ships and boats are illustrative too, and do not follow real vessels. Anchorages, ferry lines, marinas, fish farms and bases are where OpenStreetMap maps them; which vessels are there is made up, and the patrols and tours follow invented courses.</p><p>Road edges and lane markings are LTA's survey where it has them. Bridge heights and tunnel depths are worked out from what crosses what, not surveyed. Windows and most trees are generated from the data. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
+    <h3>What is illustrative</h3><p>Vehicles are simulated, not live: they keep to mapped lanes, speed limits and traffic lights. Street lamps and traffic lights stand where LTA records them, or at the nearest edge of the road drawn there; their height and style are typical, and the lights' timings are made up. Where LTA has no lamps, as on Sentosa, in the ports and on private roads, their places are guessed too.</p><p>Ships and boats are illustrative too, and do not follow real vessels. Anchorages, ferry lines, marinas, fish farms and bases are where OpenStreetMap maps them; which vessels are there is made up, and the patrols and tours follow invented courses.</p><p>Road edges and lane markings are LTA's survey where it has them. Bridge heights and tunnel depths are worked out from what crosses what, not surveyed. Windows and most trees are generated from the data. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
     <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typefaces: Hanken Grotesk and, on the town signs, Alegreya Sans (SIL Open Font License).</small></p>`;
   $('about').onclick = () => info.showModal();
 

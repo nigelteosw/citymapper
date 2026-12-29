@@ -2,7 +2,7 @@
 Writes nightlights.bin, laid out like lamps.bin, and its checksum into the manifest. Runs after traffic.py, in half a minute, and leaves LTA's own lamps alone.
 
 Roads are OpenStreetMap's and the lights along them are guessed: one about every 35 m, on the nearest spot beside the road that is drawn. Open yards and aprons
-get masts on a grid. Woods, reserves, reservoirs and tracks stay dark, as do roads mapped as unlit."""
+get masts on a grid. The promenades round Marina Bay get a line of low lamps. Woods, reserves, reservoirs and tracks stay dark, as do roads mapped as unlit."""
 import gzip
 import json
 import math
@@ -15,6 +15,7 @@ import shapely
 from common import *
 
 STEP, YARD, LIT = 35., 95., 42.          # metres between lights along a road, between masts in a yard, and within which a lamp counts as lighting a spot
+BAY, WALK = (28800, 28000, 32400, 31500), 24.            # where waterfront paths are lit, and metres between their lamps
 SIZE = {'service': 0, 'pedestrian': 0, 'residential': 1, 'unclassified': 1, 'living_street': 1, 'tertiary': 2, 'secondary': 2, 'primary': 2, 'trunk': 3, 'motorway': 3}
 
 
@@ -52,6 +53,14 @@ for off in (2.6, 3.6, 4.8, 6.2, 8., 10., 13.):
         m = np.nonzero(np.isnan(at[:, 0]))[0]; o = np.c_[-e[m, 1], e[m, 0]] * (side[m] * sg)[:, None]; q = c[m] + o * off; ok = ~near(road, q, .8) & ~near(house, q, .6); at[m[ok]] = q[ok]; turn[m[ok]] = np.arctan2(-o[ok, 1], -o[ok, 0])
 ok = ~np.isnan(at[:, 0]); at, turn, size = at[ok], turn[ok], size[ok]; along = len(at)
 
+# promenades by the bay: on the side of the path nearer the water
+foot = shapely.force_2d(L.geometry.values[[t.get('highway') in ('footway', 'pedestrian', 'cycleway', 'path') and not any(t.get(k, 'no') != 'no' for k in ('tunnel', 'bridge', 'covered', 'indoor')) for t in tags]]); foot = foot[shapely.intersects(foot, shapely.box(*BAY))]
+sea = np.concatenate([P['water'], P['tidal']]); sea = sea[shapely.area(sea) > 20000]; shore = shapely.STRtree(shapely.boundary(sea)); wet = shapely.STRtree(sea)
+c = np.concatenate([shapely.get_coordinates(shapely.line_interpolate_point(g, np.arange(3., shapely.length(g), 6.))) for g in foot]); c = c[near(shore, c, 14) & ~near(wet, c, 0) & ~near(lta, c, 14)]
+i, j = shore.query_nearest(shapely.points(c), all_matches=False); to = shapely.get_coordinates(shapely.shortest_line(shapely.points(c), shore.geometries[j]))[1::2] - c; to /= np.maximum(np.hypot(*to.T), .1)[:, None]; q = c + to * 1.2
+ok = near(land, q, 0) & ~near(wet, q, 0) & ~near(road, q, .8) & ~near(house, q, .5) & ~near(shapely.STRtree(shapely.points(at)), q, 12); q, to = q[ok], to[ok]; k = thin(q, WALK * .9); q, to = q[k], to[k]
+at = np.r_[at, q]; turn = np.r_[turn, np.arctan2(-to[:, 1], -to[:, 0])]; size = np.r_[size, np.zeros(len(q), int)]; walk = len(q)
+
 # yards and aprons
 yard = shapely.make_valid(np.concatenate([pick(lambda t: t.get('aeroway') == 'apron' or t.get('landuse') in ('port', 'harbour', 'industrial', 'depot', 'railway') or t.get('industrial') in ('port', 'container_terminal', 'shipyard'))])); yard = yard[shapely.area(yard) > 8000]
 grid = []
@@ -66,4 +75,4 @@ for name, body in (('nightlights.bin', data), ('manifest.json', None)):
     if body is None: m = json.load(open(f'{OUT}/{name}')); m['nightlights'] = f'{zlib.crc32(raw):08x}'; body = json.dumps(m, separators=(',', ':')).encode()
     open(f'{OUT}/{name}.next', 'wb').write(body); os.replace(f'{OUT}/{name}.next', f'{OUT}/{name}')
 box = {'Sentosa': (24500, 25000, 28500, 27200), 'Pasir Panjang and Keppel ports': (18000, 26500, 30000, 30500), 'Jurong Island': (8000, 24500, 17500, 31500), 'Changi Airport': (42500, 34500, 48500, 41500)}
-print('lights along roads', along, 'in yards', len(at) - along, len(data) // 1000, 'kB', {k: int(((at > b[:2]) & (at < b[2:])).all(1).sum()) for k, b in box.items()})
+print('lights along roads', along, 'on promenades', walk, 'in yards', len(at) - along - walk, len(data) // 1000, 'kB', {k: int(((at > b[:2]) & (at < b[2:])).all(1).sum()) for k, b in box.items()})

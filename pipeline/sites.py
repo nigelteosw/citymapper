@@ -182,9 +182,10 @@ def centre_lines(named):
     for n in sorted(BRIDGES, key=lambda n: BRIDGES[n].year):
         ways = [p for p in named.get(n, []) if len(p) > 1]
         if not ways: continue
+        if BRIDGES[n].profile: yield n, ways if BRIDGES[n].ways else ways[0]; continue
         line = shapely.line_merge(shapely.MultiLineString(ways)); yield n, shapely.get_coordinates(max(shapely.get_parts(line), key=shapely.length), include_z=True)
 
 
 def bridges(named, T):
     """(name, year, address, centre x, y, coloured parts) for each landmark bridge."""
-    for n, p in centre_lines(named): b = BRIDGES[n]; m = p[len(p) // 2]; yield n, b.year, b.where, float(m[0]), float(m[1]), b.build(p, T)
+    for n, p in centre_lines(named): b = BRIDGES[n]; m = p[0] if b.ways else p; m = m[len(m) // 2]; yield n, b.year, b.where, float(m[0]), float(m[1]), b.build(p, T)

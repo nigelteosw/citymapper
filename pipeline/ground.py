@@ -11,6 +11,7 @@ from roads import junctions
 import sites
 from roads import decks as D
 from roads import markings
+from roads import taxiways
 from common import *
 from roads.network import RANK, RC, Network, check, hidden, isbridge, kind, width
 
@@ -205,7 +206,17 @@ print('deck triangles', len(decks), 'piers', len(piers), 'raised stretches', len
 lq, li, lc, done, dots = markings.place(NET, prints, holes, np.concatenate([np.asarray(polys[k], dtype=object) for k in ('service', 'minor', 'major', 'express')]), dict(service=27, minor=27, major=28, express=29))
 mi, mw, mm = np.array(mi, 'u4'), np.array(mw), np.array(mm); all_ = np.concatenate(mq); mi[np.isin(mw, list(done))] |= np.uint32(1 << 27)
 twice = np.nonzero(mw == -2)[0]; twice = twice[np.unique(shapely.STRtree(dots).query(shapely.points(all_[twice].mean(1)), predicate='dwithin', distance=3)[0])]; mi[twice] |= np.uint32(1 << 27)
-marks = np.concatenate([all_, lq]), np.r_[mi, li], np.r_[mm, lc]
+# solved centre lines of the roads and tracks, saved for everything that follows the network: see the end
+net = {i: dict(cls=NET.cls[i], half=NET.half[i], tags=lt[i], nodes=nodes_[i], raised=NET.raised(i), sunk=NET.sunk(i), roof=i in NET.under, lane=NET.K.carriageway(i) if i in NET.K.sides else None, d=d, xy=xy, z=z, points=NET.long[i], planned=i in NET.K.sides and NET.K.planned(i), slip=i in BORES.beside) for i, (d, xy, z, _) in NET.ways.items()}
+
+# --- Changi's taxiway bridges over Airport Boulevard, and the paint on taxiways and runways
+air = [(int(L.osm.iloc[i]), t, shapely.get_coordinates(L.geometry.iloc[i])) for i, t in enumerate(lt) if t.get('aeroway') in ('taxiway', 'runway') and not hidden(t)]
+tdecks, tpiers, tcover, tunder, (tq, ti, tm), _ = taxiways.build(T, air, net, holes)
+decks += tdecks; piers += tpiers
+polys['taxi'] = list(shapely.difference(np.array(polys['taxi'], dtype=object), tunder))          # the road runs open under the decks
+print('taxiway bridge triangles', len(tdecks), 'piers', len(tpiers), 'taxiway and runway paint quads', len(tq))
+
+marks = np.concatenate([all_, lq, tq]), np.r_[mi, li, ti], np.r_[mm, lc, tm]
 
 # --- trees: mapped ones, mapped rows, canopy in mapped forest, and the street, park and estate planting that maps leave out.
 # Species follow where each grows in Singapore. Columns: x, y, crown radius, species, height variation.
@@ -258,9 +269,10 @@ fr = u(5.5, 9, fc); fs = np.where(rng.random(len(fc)) < .07, EMERGENT, FOREST)
 trees = np.concatenate([made(known, room(known, np.where(kp, u(2.4, 3.2, known), u(3.4, 5.4, known))), np.where(kp, PALM, BROAD)), made(fc, np.where(fs == EMERGENT, fr + 1.5, fr), fs), made(mg, u(3, 4.8, mg), np.full(len(mg), MANGROVE)),
                         mixed(pk, False), mixed(es, True), made(street, room(street, np.where(sp == RAIN, u(7.5, 11, street), np.where(sp == PALM, u(2.4, 3.1, street), u(3.4, 5.2, street)))), sp)])
 trees = trees[trees[:, 2] > 1.6]
+trees = trees[~shapely.intersects(tcover, shapely.buffer(shapely.points(trees[:, :2]), trees[:, 2], quad_segs=2))]       # nothing grows through a taxiway bridge or its banks
 print('trees mapped', len(known), 'forest', len(fc), 'mangrove', len(mg), 'parks', len(pk), 'estates', len(es), 'streets', len(street))
 pickle.dump(dict(polys={k: np.array(v, dtype=object) for k, v in polys.items()}, M=M, decks=decks, piers=piers, trees=trees, SG=SG, holes=np.array(holes, dtype=object), marks=marks), open(f'{WORK}/ground.pkl', 'wb'))
 pickle.dump(prints, open(f'{WORK}/raised.pkl', 'wb'))          # (centre line with heights, half width, class) for walkways.py
 # Solved centre lines for anything that follows the network: OSM line index -> class, half width, tags, node ids, distance along, x y, and surface height z.
 # z is absolute and is the road's own surface, on the ground as well as on bridges. Ways that share a node share its z.
-pickle.dump({i: dict(cls=NET.cls[i], half=NET.half[i], tags=lt[i], nodes=nodes_[i], raised=NET.raised(i), sunk=NET.sunk(i), roof=i in NET.under, lane=NET.K.carriageway(i) if i in NET.K.sides else None, d=d, xy=xy, z=z, points=NET.long[i], planned=i in NET.K.sides and NET.K.planned(i), slip=i in BORES.beside) for i, (d, xy, z, _) in NET.ways.items()}, open(f'{WORK}/network.pkl', 'wb'))
+pickle.dump(net, open(f'{WORK}/network.pkl', 'wb'))

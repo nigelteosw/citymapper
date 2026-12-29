@@ -8,7 +8,7 @@ import json
 import math
 import pickle
 import zlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 import geopandas as gpd
 import numpy as np
 import osmium
@@ -201,16 +201,16 @@ def knit(E, trim, phase, light, inner):
         up[x] = y; spread[y] += spread.pop(x); still.add(j)
     out = defaultdict(list)
     for j in still:
-        out[E[j][0]].append((E[j][1], size[j]))
-        if not E[j][3][3]: out[E[j][1]].append((E[j][0], size[j]))
-    bad = barred(E, ends); ways = {}
+        out[E[j][0]].append((E[j][1], size[j], 2 * j))
+        if not E[j][3][3]: out[E[j][1]].append((E[j][0], size[j], 2 * j + 1))
+    bad = barred(E, ends); ways = {}; by = {}; routes = {}
     for n in real:
-        near = {n: 0.}; todo = [(0., str(n), n)]
+        near = {n: 0.}; todo = [(0., str(n), n)]; back = by[n] = {}
         while todo:
             d, _, x = heapq.heappop(todo)
             if d > near[x]: continue
-            for y, l in out[x]:
-                if d + l < near.get(y, 1e9): near[y] = d + l; heapq.heappush(todo, (d + l, str(y), y))
+            for y, l, w in out[x]:
+                if d + l < near.get(y, 1e9): near[y] = d + l; back[y] = (x, w); heapq.heappush(todo, (d + l, str(y), y))
         ways[n] = near
     bans = []
     for r, ns in spread.items():
@@ -220,10 +220,14 @@ def knit(E, trim, phase, light, inner):
             for q, m in outs:
                 if q == d ^ 1: continue
                 line = np.hypot(*(at[n] - at[m])[:2]); ok = m in ways[n] and ways[n][m] < 1.6 * line + 12 and not (n == m and (d, q) in bad); (some if ok else bans).append(q if ok else (d, q))
+                if m in ways[n] and n != m:
+                    x = m; go = []
+                    while x != n: x, w = by[n][x]; go.append(w)
+                    routes[d, q] = go[::-1]
             if not some and outs: bans = [b for b in bans if b[0] != d]            # better a doubtful turn than none
     new = []
     for j, (a, b, p, w) in enumerate(E): new.append([('in', j, 0), ('in', j, 1), p, w] if j in still else [root(a) if a in up else a, root(b) if b in up else b, p, w])
-    lit = {root(n): g for n, g in light.items() if n in up}; print('junctions', len(spread), 'of', len(real), 'points; roads inside them', len(still), 'ways through ruled out', len(bans)); return new, lit, still, bans
+    lit = {root(n): g for n, g in light.items() if n in up}; print('junctions', len(spread), 'of', len(real), 'points; roads inside them', len(still), 'ways through ruled out', len(bans)); return new, lit, still, bans, routes
 
 
 def barred(E, ends):
@@ -267,6 +271,38 @@ def ease(E, trim, phase, still):
     print('joins eased', most); return trim
 
 
+def vias(E, trim, routes):
+    """Points that the curve through a big junction must pass, where one sweep from road to road would leave the asphalt:
+    (road in, road out, x, y, z, heading, how far right and left of there a lane may lie)."""
+    along = lambda d: E[d >> 1][2] if not d & 1 else E[d >> 1][2][::-1]; run = lambda p: np.r_[0, np.cumsum(np.hypot(*np.diff(p[:, :2], axis=0).T))]; out = []; count = Counter()
+    def bez(k):                                                         # as `place` in traffic.ts
+        c = []
+        for (p, d), (q, e) in zip(k, k[1:]): g = np.hypot(*(q - p)); b = math.acos(np.clip(d @ e, -1, 1)); h = max(.3, g * (1 + b * b * .045)) * .36; t = np.linspace(0, 1, 13)[:, None]; u = 1 - t; c.append(u * u * (u + 3 * t) * p + 3 * u * u * t * h * d + t * t * (t + 3 * u) * q - 3 * u * t * t * h * e)
+        return np.concatenate(c)
+    for (d, q), go in routes.items():
+        a, b = along(d), along(q); sa, sb = run(a), run(b); cut = max(sa[-1] - trim[d >> 1, 1 - (d & 1)], 0); on = trim[q >> 1, q & 1]; at = lambda p, s, v: np.array([np.interp(v, s, p[:, c]) for c in range(3)])
+        parts = [(d, np.r_[at(a, sa, cut)[None], a[sa > cut + .1]])] + [(w, along(w)) for w in go] + [(q, np.r_[b[sb < on - .1], at(b, sb, on)[None]])]; line = np.concatenate([p for _, p in parts]); own = np.repeat([w for w, _ in parts], [len(p) for _, p in parts])
+        keep = np.r_[True, np.hypot(*np.diff(line[:, :2], axis=0).T) > .05]; line, own = line[keep], own[keep]
+        if len(line) < 3: continue
+        s = run(line)
+        if s[-1] < 12: continue
+        u = np.linspace(0, s[-1], max(6, int(s[-1] / 2)) + 1); g = np.stack([np.interp(u, s, line[:, c]) for c in range(3)], 1); n = len(u); D = np.diff(np.eye(n), 3, axis=0); K = 400. * D.T @ D; w = np.ones(n); w[[0, -1]] = 1e5; way = lambda p, s, v: (lambda t: t / max(np.hypot(*t), 1e-6))((at(p, s, v + .8) - at(p, s, v - .8))[:2])
+        t0, t1 = way(a, sa, cut), way(b, sb, on); w[[1, -2]] = 50; g[1, :2] = g[0, :2] + t0 * (u[1]); g[-2, :2] = g[-1, :2] - t1 * u[1]
+        for _ in range(8):
+            x = np.linalg.solve(K + np.diag(w), w[:, None] * g[:, :2]); off = np.hypot(*(x - g[:, :2]).T) > 3.
+            if not off.any(): break
+            w[off] *= 3
+        r = run(x); T1 = lambda v: (lambda t: t / max(np.hypot(*t), 1e-6))(np.array([np.interp(v + 1, r, x[:, c]) - np.interp(v - 1, r, x[:, c]) for c in (0, 1)])); X = lambda v: np.array([np.interp(v, r, x[:, c]) for c in (0, 1)]); path = shapely.LineString(x)
+        for m in range(4):
+            v = [r[-1] * k / (m + 1) for k in range(1, m + 1)]; k = [(X(0), t0), *[(X(c), T1(c)) for c in v], (X(r[-1]), t1)]
+            if shapely.distance(shapely.points(bez(k)), path).max() < .7: break
+        count[m] += 1
+        for c, (p, t) in zip(v, k[1:-1]):
+            f = c / r[-1]; e = E[int(own[min(np.searchsorted(s, f * s[-1]), len(own) - 1)]) >> 1][3]; h = e[4] / 8; lo, hi = (-(h - 1.3), h - 1.3) if e[3] else (min(1., h / 2), h - 1.3); mid = max(h / 2, 0) if not e[3] else 0
+            out.append((d, q, *p, float(np.interp(f * u[-1], u, g[:, 2])), math.atan2(t[1], t[0]), lo if lo < hi else mid, hi if lo < hi else mid))
+    print('ways through big junctions', len(routes), 'by points they must pass', dict(sorted(count.items()))); return out
+
+
 def cols(*parts):
     """Integer columns, delta coded, low bytes then high bytes of all of them. Undone by `columns` in src/street/traffic.ts."""
     v = np.concatenate([np.diff(np.asarray(p, 'i8'), prepend=0) for p in parts]).astype('<i4').view('<u4'); z = (v << np.uint32(1)) ^ np.where(v >> np.uint32(31), np.uint32(0xffffffff), np.uint32(0))
@@ -279,22 +315,23 @@ def write(name, head, body):
 
 
 def traffic(E):
-    trim, phase, light, inner = junctions(E); E, light, still, bans = knit(E, trim, phase, light, inner); trim = ease(E, trim, phase, still)
+    trim, phase, light, inner = junctions(E); E, light, still, bans, routes = knit(E, trim, phase, light, inner); trim = ease(E, trim, phase, still); via = vias(E, trim, routes)
     key = lambda q: (int(q[2][0, 1] // 500), int(q[2][0, 0] // 500)); order = sorted(range(len(E)), key=lambda j: key(E[j])); E = [E[j] for j in order]; trim, phase = trim[order], phase[order]; inner = {k for k, j in enumerate(order) if j in inner}; still = {k for k, j in enumerate(order) if j in still}
     ids = {}; pts = []
     for a, b, p, _ in E:
         for n, q in ((a, p[0]), (b, p[-1])):
             if n not in ids: ids[n] = len(ids); pts.append(q)
-    turned = {j: k for k, j in enumerate(order)}; bans = np.array([(2 * turned[a >> 1] + (a & 1), 2 * turned[b >> 1] + (b & 1)) for a, b in bans]).reshape(-1, 2); bans = bans[np.lexsort((bans[:, 1], bans[:, 0]))]
+    turned = {j: k for k, j in enumerate(order)}; bans = np.array([(2 * turned[a >> 1] + (a & 1), 2 * turned[b >> 1] + (b & 1)) for a, b in bans]).reshape(-1, 2); bans = bans[np.lexsort((bans[:, 1], bans[:, 0]))]; swap = lambda d: 2 * turned[d >> 1] + (d & 1); via = sorted((swap(d), swap(q), *v) for d, q, *v in via); V = np.array(via)
     pts = np.array(pts); q4 = lambda v: np.round(np.asarray(v) * 8).astype(int); q10 = lambda v: np.round((np.asarray(v) + 60) * 20).astype(int)
     # roads that meet need not do so at one point: an exit starts from its own lane
     beside = [q4(np.array([e[2][-k, c] for e in E])) - q4(pts[[ids[e[k]] for e in E], c]) for k in (0, 1) for c in (0, 1)]; tall = [q10(np.array([e[2][-k, 2] for e in E])) - q10(pts[[ids[e[k]] for e in E], 2]) for k in (0, 1)]; print('ends beside their junction', int((np.abs(beside).max(0) > 4).sum()))
     mid = [simplify(p)[1:-1] for _, _, p, _ in E]; m = np.concatenate(mid); A = np.array([a for *_, a in E])
     body = cols(q4(pts[:, 0]), q4(pts[:, 1]), q10(pts[:, 2]), [light.get(n, 0) for n in ids], [ids[e[0]] for e in E], [ids[e[1]] for e in E], [len(k) for k in mid],
-                A[:, 0] | A[:, 3] << 2 | np.array([j in inner for j in range(len(E))]) << 3 | np.array([j in still for j in range(len(E))]) << 4, A[:, 1], A[:, 2], A[:, 4], *np.round(trim.T * 4).astype(int), *phase.T, *beside, *tall, q4(m[:, 0]), q4(m[:, 1]), q10(m[:, 2]), bans[:, 0], bans[:, 1])
+                A[:, 0] | A[:, 3] << 2 | np.array([j in inner for j in range(len(E))]) << 3 | np.array([j in still for j in range(len(E))]) << 4, A[:, 1], A[:, 2], A[:, 4], *np.round(trim.T * 4).astype(int), *phase.T, *beside, *tall, q4(m[:, 0]), q4(m[:, 1]), q10(m[:, 2]), bans[:, 0], bans[:, 1],
+                V[:, 0], V[:, 1], q4(V[:, 2]), q4(V[:, 3]), q10(V[:, 4]), np.round(V[:, 5] * 1000), q4(V[:, 6]), q4(V[:, 7]))
     km = np.array([np.hypot(*np.diff(p[:, :2], axis=0).T).sum() for _, _, p, _ in E]) / 1000
     print('roads', len(E), 'km', km.sum().round(), 'by class', [round(km[A[:, 0] == c].sum()) for c in range(3)], 'junctions with lights', len(set(light.values())))
-    return write('traffic.bin', [0x33524654, len(pts), len(E), len(m), len(bans)], body)
+    return write('traffic.bin', [0x33524654, len(pts), len(E), len(m), len(bans), len(V)], body)
 
 
 def lamps():

@@ -1,6 +1,6 @@
 # Rail layer
 
-**Rail** in Layers draws the MRT and LRT network: above-ground trains on the solved track, underground lines as a cutaway of translucent tunnels with their trains, and a small post-and-panel marker at every LTA exit. It is illustrative, not live.
+**Rail** in Layers draws the MRT and LRT network: above-ground trains on the solved track, underground lines as a cutaway of translucent tunnels with their trains, station canopies and name boards at LTA exits, and platform-and-roof shells at stations whose line runs above ground. It is illustrative, not live.
 
 ## What comes from where
 
@@ -19,7 +19,7 @@
 - **Schedules**: trains slow, call at stations for 13 s (8 s on LRT) and run 17 m/s (9.5 m/s on LRT), spread evenly along each route. None of it is a timetable.
 - **Which stock runs which trip** is illustrative, cycling through the types built for the line.
 - **Train models** are low-poly exterior approximations. Car sides, noses, windows, doors, roof boxes, bogies and lights are code; there is no interior. Interchangeable stocks on the same line share simplified liveries.
-- **Exit markers** are generic posts with the line colour and a pale panel; they carry no lettering. Station names come from the existing map labels.
+- **Station structures** are generic, not surveyed: exits get a small canopy, posts, railings, a line-colour post and a name board; above-ground stations get two side platforms, a flat canopy roof, columns and side name boards placed around the stop point. Exact platform layout, canopy shape, entrances and stairs are not modelled from station plans, and there are no halls, gates or escalators.
 
 ## Rebuilding
 

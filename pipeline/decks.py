@@ -134,8 +134,8 @@ def build(N, gaps, style, info, water, only=None):
         z[k] += np.interp(d[k], s['u'], f); moved[s['i']] = s['u'][-1] + 1e-6                      # traffic, lamps and pavements follow the deck as built
     prints = [(shapely.LineString(np.c_[s['q'], s['z']]), w, c) for s, (_, w, c) in zip([s for s in spans if not s['dug']], prints)]
     top = {k: T(ground[k][0][:, 0], ground[k][0][:, 1]) + SURFACE for k in 'lcr'}; roofed = np.repeat([s['i'] in N.under for s in spans], np.diff(size)) & (top['c'] - every(lambda s: s['z']) > ROOF)
-    for k in 'lcr':                                                      # where one tunnel runs over another, its floor is what the lower one's roof stays under
-        z = every(lambda s: s['z']); a, b, zb, _ = C.at(ground[k][0][:, :2], -.5); on = roofed[a] & (zb > z[a] + 3) & (zb < z[a] + HEAD + 1.2) & np.array([C.id[j] in N.under and bool(shapely.crosses(N.geo[C.id[j]], N.geo[C.id[i]])) for i, j in zip(way[a], b)], bool); np.minimum.at(top[k], a[on], zb[on] - .3)
+    for k in 'lcr':                                                      # where one tunnel, or an exit's ramp, runs over another tunnel, its floor is what the lower one's roof stays under
+        z = every(lambda s: s['z']); a, b, zb, _ = C.at(ground[k][0][:, :2], -.5); on = roofed[a] & (zb > z[a] + 3) & (zb < z[a] + HEAD + 1.2) & np.array([C.id[j] in N.under and bool(shapely.crosses(N.geo[C.id[j]], N.geo[C.id[i]])) or C.id[j] in N.bores.rise and h > 5.8 for i, j, h in zip(way[a], b, zb - z[a])], bool); np.minimum.at(top[k], a[on], zb[on] - .3)
     for num, s in enumerate(spans):                                      # the ground is open over a cutting
         if not s['dug']: continue
         r = slice(size[num], size[num + 1]); l, m, o = ground['l'][0][r], ground['r'][0][r], roofed[r]

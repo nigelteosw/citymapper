@@ -1,3 +1,5 @@
+import { BAY } from './bay.ts';
+
 export const COMMON = /* wgsl */`
 /** camFloor: whole metres of the eye (xy); how much of the detail in buildings and ground (z), and in trees (w), is worth drawing: 1 is all that could show. */
 struct View {
@@ -329,7 +331,7 @@ struct Plan { origin: vec2f, cell: f32, half: f32, size: vec2f, coarse: f32, mut
 @group(0) @binding(11) var<uniform> plan: Plan;
 @group(0) @binding(12) var planSamp: sampler;
 
-` + LIGHT + /* wgsl */`
+` + LIGHT + BAY + /* wgsl */`
 /** Tint a surface by the zone under it. back is how far (m) to look behind a wall, so its own parcel is read, not the road's; walls and trees take the nearest cell as it is. */
 fn zoned(base: vec3f, rel: vec3f, back: vec2f, strength: f32, nearest: bool) -> vec3f {
   if (!OVERLAY) { return base; }
@@ -499,7 +501,8 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   if (near > 0.0) { s.col *= 1.0 - 0.07 * near * noise(vec2f(p.x * 0.9, p.y * 0.12) + rnd * 50.0) * (1.0 - s.gloss); }   // weathering
   let lit = step(0.62, r3);
   let on = select(1.0, 0.0, kind == 11u) * select(1.0, 0.55, d > 1.0);
-  s.glow = mix(hex(0xffd29au), hex(0xe8f0ffu), f32((b.wall >> 28u) & 1u)) * m * h.back * mix(0.38, select(lit, 1.0, d > 1.0 || shop), near) * scene.night * 0.75 * on;
+  s.glow = mix(hex(0xffd29au), hex(0xe8f0ffu), f32((b.wall >> 28u) & 1u)) * m * h.back * mix(0.38, select(lit, 1.0, d > 1.0 || shop), near) * scene.night * 0.75 * on
+    * select(1.0, rooms(p.x, floor_, c, rnd, fw) * select(1.0, 0.68, ((b.wall >> 28u) & 1u) == 1u), H > 45.0 && byBay(placed(v.rel)));
   s.col *= mix(0.78, 1.0, smoothstep(0.0, 7.0, y));
   return s;
 }
@@ -516,6 +519,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   let dir = normalize(v.rel); let r = reflect(dir, v.normal);
   let fres = 0.12 + 0.88 * pow(1.0 - abs(dot(dir, v.normal)), 4.0);
   c = mix(c, sky(vec3f(r.xy, abs(r.z))), s.gloss * fres * 0.8);
+  if (scene.mode == 0u && v.id != 0u) { let p = placed(v.rel); if (byBay(p)) { let H = f32(b.size & 0xffffu) * 0.1; let y = v.uv.y - (f32(b.extra >> 16u) - 600.0) * 0.1; c += washed(p, y, H, hash(vec2f(f32(v.id % 4096u) + 7.0, f32(v.id / 4096u))), s.gloss) * scene.night; } }
   return finish(c + s.glow, v.rel);
 }
 
@@ -555,7 +559,8 @@ fn supertree(b: Building, v: V, base: vec3f) -> Surf {
     let far = 1.0 - smoothstep(150.0, 900.0, length(v.rel));
     if (n.z > 0.98) { if (far > 0.0) { c *= 1.0 - 0.13 * far * noise(v.uv * 0.35) - 0.06 * far * noise(v.uv * 2.1); } }
     else if (kind != 13u && abs(n.z) > 0.2) { let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let t = abs(fract(dot(v.uv, e2) / 0.35) - 0.5) * 2.0; c *= 1.0 - 0.16 * far * far * t; }   // tile courses
-    if (scene.mode == 0u && (kind == 12u || kind == 13u)) { let s = supertree(b, v, c); c = s.col; glow = s.glow; }
+    if (scene.mode == 0u && (kind == 12u || kind == 13u)) { let s = supertree(b, v, c); c = s.col; glow = s.glow;
+      if (byBay(v.uv)) { glow += landmark(b.roof & 0xffffffu, v.uv, v.rel.z + scene.eyeZ - (f32(b.extra >> 16u) - 600.0) * 0.1, n) * scene.night; } }
     c = themed(b, c); if (scene.mode == 0u) { c = zoned(c, v.rel, vec2f(0.0), 0.6, false); }
     if (v.id >= scene.selected && v.id < scene.selectedEnd) { c = mix(c, hex(0xff7a1au), 0.65); }
   } else {
@@ -647,8 +652,9 @@ fn water(rel: vec3f, p: vec2f, tint: vec3f) -> vec3f {
   let a = exp(-d / 2500.0) * 0.05;
   let n = normalize(vec3f((noise(p * 0.21) - 0.5) * a + (noise(p * 0.9 + 7.0) - 0.5) * a, (noise(p * 0.24 + 31.0) - 0.5) * a + (noise(p * 0.8 + 3.0) - 0.5) * a, 1.0));
   let r = reflect(dir, n); let f = 0.03 + 0.97 * pow(1.0 - max(dot(-dir, n), 0.0), 5.0);
+  var town = vec3f(0.0); var dim = 1.0; if (byBay(p)) { let w = bayWeight(p); town = mirrored(p, rel) * w; dim = 1.0 - 0.4 * w * scene.night; }
   let deep = tint * (ambient(vec3f(0, 0, 1)) + scene.sunCol.rgb * max(scene.sun.z, 0.0) * 0.8);
-  return mix(deep, sky(vec3f(r.xy, abs(r.z))), min(f, 0.75)) + scene.sunCol.rgb * pow(max(dot(r, scene.sun.xyz), 0.0), 350.0) * 0.5;
+  return mix(deep, sky(vec3f(r.xy, abs(r.z))), min(f, 0.75)) * dim + town * (1.0 - min(f, 0.75)) + scene.sunCol.rgb * pow(max(dot(r, scene.sun.xyz), 0.0), 350.0) * 0.5;
 }
 @fragment fn fsGround(f: FaceV) -> @location(0) vec4f {
   let v = faceIn(f);

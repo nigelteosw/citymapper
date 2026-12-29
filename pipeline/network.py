@@ -253,7 +253,12 @@ class Network:
             if not leads and (long < 45 or near[group].mean() > .3): aim[group] = 0
         own = np.zeros(n, int)
         for i in s.use: own[s.idx[i]] = RANK[s.cls[i]] if i not in s.up else -1
-        cross = list(zip(*s.over_tunnels())); s.links = {}; twins = s.twins(); most = aim + DOWN; k = [t for t, o in cross if (t, o) in s.equal and own[t] == RANK['express']]; most[k] = aim[k] + 2 * DOWN      # where two expressway tunnels really cross, the upper one may be deep itself
+        cross = list(zip(*s.over_tunnels()))
+        for i in sorted({i for i, _ in s.onto}):                                             # such a ramp stays up until it is clear of the main road: it goes down from there, not before
+            k = s.idx[i] if aim[s.idx[i][0]] == 0 else s.idx[i][::-1]; u = np.r_[0, np.cumsum(np.hypot(*np.diff(s.P[k], axis=0).T))]; low = np.flatnonzero(aim[k] > 0)
+            over = u[[n for n, x in enumerate(k) if (i, int(x)) in s.onto]]
+            if aim[k[0]] == 0 and len(low) and over.max() < u[-1] / 2 and over.max() > u[low[0]] - 40: at = max(u[low[0]], over.max()); aim[k] = np.minimum(aim[k], np.maximum(u - at, 0) * grade); print('stays up over the main road', i, 'for', round(float(at)), 'm')
+        s.links = {}; twins = s.twins(); most = aim + DOWN; k = [t for t, o in cross if (t, o) in s.equal and own[t] == RANK['express']]; most[k] = aim[k] + 2 * DOWN      # where two expressway tunnels really cross, the upper one may be deep itself
         climb = np.where(inside, .055, grade); climb[k] = grade
         for i in {i for i in s.under if s.tags[i]['highway'].endswith('_link') and np.isin(s.idx[i], k).any()}: climb[s.idx[i]] = grade      # and a ramp comes up from under it as quickly as in the open
         for turn in range(3):
@@ -303,21 +308,26 @@ class Network:
 
     def over_tunnels(s, apart=70.):
         """Pairs (sample of a tunnel, sample of an open road or a higher tunnel over it) for roads that are not joined to that tunnel nearby."""
-        tun = np.array(sorted(s.under)); tree = shapely.STRtree(s.geo[tun]); A, B = [], []; s.equal = set()
+        tun = np.array(sorted(s.under)); tree = shapely.STRtree(s.geo[tun]); A, B = [], []; s.equal = set(); s.onto = set()
         line = lambda i: np.c_[np.interp(s.d[i], s.long[i], s.xy[i][:, 0]), np.interp(s.d[i], s.long[i], s.xy[i][:, 1])]      # its own, also where a slip road shares the main road's samples
         ends = lambda i: {s.nodes[i][0], s.nodes[i][-1]}; at = defaultdict(set); [at[n].update(ends(i)) for i in s.use for n in ends(i)]; near = lambda i: set().union(*(at[n] for n in ends(i)))
         for i in s.use:
             if s.cls[i] == 'rail' or i in s.up: continue
-            k = s.idx[i]; P = line(i); g = shapely.points(P); a, b = tree.query(g, predicate='dwithin', distance=s.half[i] + 4)
+            k = s.idx[i]; P = line(i); g = shapely.points(P); a, b = tree.query(g, predicate='dwithin', distance=s.half[i] + 12)
             for t in np.unique(b):
                 w = int(tun[t])
                 if i == w or i in s.under and s.lay[i] < s.lay[w]: continue
-                up_and_over = i in s.bores.rise and s.cls[w] == 'express' and i in s.under
+                dug = i in s.under; slip = s.tags[i].get('highway') == 'motorway_link'
+                up_and_over = s.cls[w] == 'express' and dug and i in s.bores.rise
+                if s.cls[w] == 'express' and not dug and slip:                 # an open ramp that comes in over the main road it runs down to
+                    e = a[b == t]; e = e[shapely.distance(g[e], s.geo[w]) < s.half[i] + s.half[w] + 1]
+                    if len(e) and not s.linked(k[e], s.idx[w][np.hypot(*(P[e][:, None] - line(w)[None]).transpose(2, 0, 1)).argmin(1)], np.ones(len(e), bool), 200.).all(): s.onto |= {(i, int(x)) for x in k[e]}
                 if near(i) & ends(w) and not up_and_over and not shapely.crosses(s.geo[i], s.geo[w]): continue      # two arms of a fork, or the piece after one of them
-                j = s.idx[w]; e = a[b == t]
+                j = s.idx[w]; e = a[b == t]; e = e[shapely.distance(g[e], s.geo[w]) < (s.half[i] + s.half[w] + 1 if up_and_over else s.half[i] + 4)]
+                if not len(e): continue
                 if i in s.under and s.lay[i] == s.lay[w]:                       # mapped as equally deep: only where they really cross, and the lower one gives way
                     c = shapely.intersection(s.geo[i], s.geo[w]); c = e[shapely.distance(g[e], c) < 25] if not c.is_empty else e[:0]
-                    e = np.union1d(c, e[shapely.distance(g[e], s.geo[w]) < s.half[i] + s.half[w] + 1]).astype(int) if up_and_over else c      # a ramp over its own main road: as soon as one is above the other
+                    e = np.union1d(c, e).astype(int) if up_and_over else c      # a ramp over its own main road: as soon as one is above the other
                     if not len(e) or ends(i) & ends(w): continue               # nor do arms of one fork that weave past each other
                     s.equal |= {(int(p), int(q)) for p in j for q in k[e]}
                 x = k[e]; y = j[np.hypot(*(P[e][:, None] - line(w)[None]).transpose(2, 0, 1)).argmin(1)]; ok = ~s.linked(x, y, np.ones(len(x), bool), apart); A += y[ok].tolist(); B += x[ok].tolist()

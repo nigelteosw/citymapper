@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { gunzipSync } from 'node:zlib';
+import { decodeTile, type Manifest } from '../src/format.ts';
+import { raised, Surfaces } from '../src/surfaces.ts';
+import { Terrain } from '../src/terrain.ts';
 import { decode, type Net, Traffic } from '../src/traffic.ts';
 
 // The expressway tunnels as traffic and the driver meet them, checked on the real map.
@@ -76,4 +79,29 @@ test('where one expressway tunnel passes over another there is room for the roof
     }
   }
   assert.deepEqual([...new Set(low2)], []);
+});
+
+/** Every few metres along a trip: place, height, and the way it goes. */
+const along = (name: string) => {
+  const [, x, y, z, far] = TRIPS.find((t) => t[0] === name)!, out: { x: number; y: number; z: number; dx: number; dy: number; e: number }[] = [];
+  for (const d of follow(x, y, z, far)) { const p = points(net, d); for (let k = 1; k < p.length; k++) { const a = p[k - 1]!, b = p[k]!, l = Math.hypot(b[0] - a[0], b[1] - a[1]); for (let u = 0; u < l; u += 4) out.push({ x: a[0] + (b[0] - a[0]) * u / l, y: a[1] + (b[1] - a[1]) * u / l, z: a[2] + (b[2] - a[2]) * u / l, dx: (b[0] - a[0]) / l, dy: (b[1] - a[1]) / l, e: d >> 1 }); } }
+  return out;
+};
+
+test('both directions of the KPE and MCE run level, so neither wall hangs over the other road', () => {
+  const north = along('MCE and KPE northbound'), apart: string[] = []; let pairs = 0;
+  for (const a of along('KPE and MCE southbound')) for (const b of north) if (Math.hypot(a.x - b.x, a.y - b.y) < 32 && a.dx * b.dx + a.dy * b.dy < -.95 && Math.abs((b.x - a.x) * a.dx + (b.y - a.y) * a.dy) < 3) { pairs++; if (Math.abs(a.z - b.z) > 1.5) apart.push(`${Math.round(a.x)},${Math.round(a.y)}: ${(b.z - a.z).toFixed(1)} m`); }
+  assert.ok(pairs > 1000, `only ${pairs} places side by side`); assert.deepEqual(apart.filter((_, k) => k % 10 === 0), []);
+});
+
+test('no wall stands in the lanes of the KPE and MCE', () => {
+  const m = JSON.parse(fs.readFileSync(new URL('manifest.json', dir), 'utf8')) as Manifest, get = (f: string) => { const b = fs.readFileSync(new URL(f, dir)); return new Uint8Array(b[0] === 0x1f ? gunzipSync(b) : b); };
+  const terrain = new Terrain(m, get('terrain.bin')), surfaces = new Surfaces((x, y) => terrain.at(x, y)), way = [...along('KPE and MCE southbound'), ...along('MCE and KPE northbound')], near = new Set(way.flatMap((p) => [-20, 20].flatMap((i) => [-20, 20].map((j) => `${Math.floor((p.x + i - m.x0) / m.tile)}_${Math.floor((p.y + j - m.y0) / m.tile)}`))));
+  for (const t of m.tiles) if (near.has(t.id)) { const [a, b] = t.id.split('_').map(Number) as [number, number]; t.gz.forEach((g, l) => { const r = g && raised(decodeTile(get(`${t.id}.${l}.bin`)).prims[1]); if (r) surfaces.add(m.x0 + a * m.tile, m.y0 + b * m.tile, r); }); }
+  const bad: string[] = [];
+  for (const p of way) {
+    const h = net.half[p.e]! - 1.2, [ax, ay, bx, by] = [p.x - p.dy * h, p.y + p.dx * h, p.x + p.dy * h, p.y - p.dx * h], turn = (ux: number, uy: number, vx: number, vy: number, wx: number, wy: number) => (vx - ux) * (wy - uy) - (vy - uy) * (wx - ux);
+    for (const [a, b, c, d] of surfaces.sides(p.x, p.y, p.z, h + 2, .5, 1.7)) if (turn(ax, ay, bx, by, a, b) * turn(ax, ay, bx, by, c, d) < 0 && turn(a, b, c, d, ax, ay) * turn(a, b, c, d, bx, by) < 0) { bad.push(`${Math.round(p.x)},${Math.round(p.y)}`); break; }
+  }
+  assert.deepEqual(bad, []);
 });

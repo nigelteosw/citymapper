@@ -12,6 +12,7 @@ import mapbox_earcut as earcut
 from models import icons
 from models import landmarks
 import lights
+from roads import passages
 from split import BAKED, pack
 import numpy as np
 import shapely
@@ -197,6 +198,7 @@ def init():
     PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
     shapely.prepare(G['SG'])
     global HO; HO = shapely.STRtree(G['holes'])
+    global PASS; PASS = pickle.load(open(f'{WORK}/passages.pkl', 'rb'))
     global SCHOOL, SCHOOLS; SCHOOLS = gpd.read_file(f'{WORK}/schools.gpkg'); SCHOOLS = SCHOOLS.iloc[np.argsort(SCHOOLS.area)].reset_index(drop=True); SCHOOL = shapely.STRtree(SCHOOLS.geometry.values)   # smallest grounds first
 
 
@@ -255,6 +257,8 @@ def bake(ij):
         ref = B.geometry.iloc[b.parent] if b.parent >= 0 else b.geometry
         v = shapely.get_coordinates(ref); gz = TERR(v[:, 0], v[:, 1]); g0, gmin = float(np.median(gz)), float(gz.min())
         top = g0 + b.h; bot = g0 + b.base if b.base > 0 else gmin - .5
+        up, tall, blocks = PASS.get(r, (0, top, None)); top = tall; bot += up      # a main road runs through
+        if blocks: parts = [p for p in shapely.get_parts(shapely.union_all([p for p, _, z in blocks if z > top - .01], grid_size=.01)) if p.geom_type == 'Polygon' and p.area > 2]
         if b.kind == 'roof' and b.base <= 0: bot = top - .5      # open-sided canopy
         shape = t.get('roof:shape', 'flat'); pitched = 'roof:shape' not in t and HOUSE[r] and b.base <= 0
         if pitched: shape = 'house'
@@ -284,9 +288,15 @@ def bake(ij):
                         k = rings(g)[0]; n = 4; W.append(np.c_[k[:-1], k[1:]]); WZ0 += [top - up] * n; WZ1 += [top + 2.6] * n; WB += [bid] * n; WL += [3.] * n
                         vv, ff = tri2d(g); RT.append(np.dstack([vv[ff], np.full(ff.shape, top + 2.6)])); RB += [bid] * len(ff); RL += [6.] * len(ff)
             RT.append(tr); RB += [bid] * len(tr); RL += [wid] * len(tr)
+            if blocks: continue
             for q in rings(p):
                 n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]])
                 WZ0 += [bot] * n; WZ1 += [top if fl else top - rh] * n; WB += [bid] * n; WL += [b.h - b.base] * n
+        for p, z0, z1 in blocks or ():
+            for q in rings(p): n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]]); WZ0 += [z0] * n; WZ1 += [z1] * n; WB += [bid] * n; WL += [b.h - b.base] * n
+            v, f = tri2d(p)
+            for z, face in ((z0, f[:, ::-1]), (z1, f)):      # the underside over the road, and the floor under a raised road
+                if (z > bot + .1) if face is not f else (z < top - .1): RT.append(np.dstack([v[face], np.full(face.shape, z)])); RB += [0] * len(face); RL += [wid] * len(face)
         wc, rc = colour(t.get('building:colour')), colour(t.get('roof:colour'))
         flag = (1 << 30 if wc is not None else 0) | int(COOL[r]) << 28
         high = b.kind == 'other' and t.get('building:material') in ('metal', 'steel') and b.h - b.base > 45 and b.geometry.area > 200 and 'man_made' not in t and t.get('building') != 'stadium'      # part of a metal tower, its use not mapped
@@ -350,6 +360,7 @@ if __name__ == '__main__':
     todo = [(i, j) for i in range(NX) for j in range(NY)]
     if len(sys.argv) > 1: todo = [tuple(map(int, a.split('_'))) for a in sys.argv[1:]]
     A = gpd.read_parquet(f'{WORK}/buildings.parquet').reset_index(drop=True)
+    pickle.dump(passages.find(A, np.nonzero(A.keep.values)[0], Terrain()), open(f'{WORK}/passages.pkl', 'wb'))
     np.save(f'{WORK}/lights.npy', lights.cool(A, [json.loads(t) for t in A.t], pickle.load(open(f'{WORK}/street.pkl', 'rb'))['house']))
     with ProcessPoolExecutor(min(14, os.cpu_count()), initializer=init) as ex: res = [r for r in ex.map(bake, todo) if r]
     new = set(os.listdir(NEXT))

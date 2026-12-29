@@ -765,7 +765,7 @@ MAPPED, LEAVE = {'w160969934', 'w39487263'}, {'w231917896', *(f'w{463191756 + i}
 WHOLE = {'w303311927', 'w161136289'}                                                    # all of their mapped pieces stay
 LIFT = {'w393090492': 4.1}                                                                # the deck between Marina Square and Millenia Walk, mapped from the low ground: up to the level of the bridge, clear of Raffles Boulevard
 SLOPING = {'w303311927'}                                                              # stands on ground of different heights: its walls reach down to the lowest
-DROP = {'w361112097', 'w393090491'}                                                       # mapped a second time inside City Square Mall; the plain block that stood for Marina Square's bridge
+DROP = {'w361112097', 'w393090491', 'w823789587'}                                                       # mapped a second time inside City Square Mall; the plain block that stood for Marina Square's bridge; HarbourFront station, which is underground
 
 
 def find(B, parent, keep, base, h, s):

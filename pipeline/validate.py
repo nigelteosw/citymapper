@@ -13,6 +13,10 @@ from roads import network
 
 q = network.check(network.load(Terrain())); print('roads and rails:', q)
 assert q['under_4m'] == 0 and q['below_ground'] == 0, 'a bridge is too low over what it crosses, or a deck is under the ground'
+from roads.check import check as check_roads
+import pickle
+r = check_roads(pickle.load(open(f'{WORK}/network.pkl', 'rb'))); print('road network:', f"{r['ways']} ways, {r['km']:.1f} km, {r['faults']} faults, largest join step {r['worst']:.2f} m")
+assert r['faults'] == 0, r['details'][:10]
 B = gpd.read_parquet(f'{WORK}/buildings.parquet'); B = B[B.keep]
 c = shapely.get_coordinates(shapely.centroid(B.geometry.values)); tr = shapely.STRtree(B.geometry.values)
 # published architectural heights (m), lon, lat

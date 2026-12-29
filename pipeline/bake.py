@@ -153,6 +153,13 @@ def drape(tile, geoms, mat, coarse):
     cx, cy = [a.ravel() for a in np.meshgrid(tile.x + o, tile.y + o)]
     p = lambda u, v: np.c_[cx + u * step, cy + v * step]
     tri = np.concatenate([np.stack([p(0, 0), p(1, 0), p(1, 1)], 1), np.stack([p(0, 0), p(1, 1), p(0, 1)], 1)])
+    if coarse:                                                      # its outer cells are cut finely along the tile's edge, so that it meets its neighbours without a crack
+        rim = lambda u, v, w: np.linspace(u, v, int(step / CELL) + 1)[:-1] if w else u[None]; out = []
+        for a, b in zip(cx - tile.x, cy - tile.y):
+            q = np.array([(a, b), (a + step, b), (a + step, b + step), (a, b + step)]); edge = b == 0, a + step == TILE, b + step == TILE, a == 0
+            if not any(edge): out += [q[[0, 1, 2]], q[[0, 2, 3]]]; continue
+            r = np.concatenate([rim(q[c], q[(c + 1) % 4], edge[c]) for c in range(4)]); m = q.mean(0); out += [np.array([m, r[c], r[(c + 1) % len(r)]]) for c in range(len(r))]
+        tri = np.array(out) + [tile.x, tile.y]
     T3 = shapely.polygons(np.concatenate([tri, tri[:, :1]], 1))
     g = np.array([x for x in shapely.get_parts(geoms) if x.geom_type == 'Polygon'], dtype=object)
     if not len(g): return

@@ -223,6 +223,8 @@ for i in [*use, *fixed]:
     if name:
         b = sites.BRIDGES[name]; half, level = b.wide / 2, b.level
         if level: far = np.hypot(*(q[:, None] - tips[name][None]).transpose(2, 0, 1)); k = np.clip(far.min(1) / 50, 0, 1); k = k * k * (3 - 2 * k); zz = T(*tips[name][far.argmin(1)].T) * (1 - k) + level * k + .1
+    if i in ds and not steps(i) and len(q) > 2:                      # the river is drawn on the ground, which climbs towards the banks: the deck stays above it, right across
+        l, r, _ = sides(q, half); g = np.max([T(*e.T) for e in (q, l, r)], 0) + .45; g[[0, -1]] = zz[[0, -1]]; zz = np.maximum(zz, g)
     covered = t.get('covered') == 'yes'
     if steps(i) and zz.min() - T(*q[zz.argmin()]) < 1.5:                # some are mapped as far as the middle of the road: they end at its kerb
         g = shapely.LineString(q); r = shapely.union_all(KERB.geometries[KERB.query(g, predicate='intersects')]); foot = 0 if zz[0] < zz[-1] else -1

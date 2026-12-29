@@ -205,15 +205,26 @@ export class Traffic {
   private add(d: number, lane: number, s: number): boolean {
     const i = this.free.pop(); if (i === undefined) return false; const e = d >> 1, cls = this.net.cls[e]!; let k = this.pickKind(cls); if (lane > (this.ways(d) > 2 ? 1 : 0)) while (KINDS[k]!.top <= 70) k = this.pickKind(cls); const K = KINDS[k]!;
     this.link[i] = d; this.lane[i] = lane; this.s[i] = s; this.kind[i] = k; this.colour[i] = Math.floor(this.random() * K.colours); this.keen[i] = .82 + .2 * this.random(); this.side[i] = this.across(d, lane); this.still[i] = 0;
-    this.drift[i] = 0; this.v[i] = this.wish(i) * .9; const key = this.key(d, lane); this.ahead[i] = this.tail.get(key) ?? -1; this.tail.set(key, i); this.plan(i); this.place(i);
+    this.drift[i] = 0; this.v[i] = this.wish(i) * .9; this.join(i); this.plan(i); this.place(i);
     const p = this.p, o = i * 6; this.at(d, s, this.side[i]!); this.now[o] = p[0]!; this.now[o + 1] = p[1]!; this.now[o + 2] = p[2]!; this.now[o + 3] = p[0]! - p[3]! * K.base; this.now[o + 4] = p[1]! - p[4]! * K.base;
     this.at(d, s - K.base, this.side[i]!); this.now[o + 5] = p[2]!; this.state[i] = 2; this.count++; return true;
   }
   private remove(i: number) {
-    const key = this.key(this.link[i]!, this.lane[i]!); if (this.tail.get(key) === i) { const a = this.ahead[i]!; if (a >= 0 && this.follows(i, a)) this.tail.set(key, a); else this.tail.delete(key); }
-    this.state[i] = 0; this.link[i] = -1; this.free.push(i); this.count--;
+    this.drop(i); this.state[i] = 0; this.link[i] = -1; this.free.push(i); this.count--;
   }
-  private follows(i: number, a: number) { return this.state[a]! > 0 && this.link[a] === this.link[i] && this.lane[a] === this.lane[i] && this.s[a]! > this.s[i]!; }
+  private follows(i: number, a: number) { return this.mates(i, a) && this.s[a]! > this.s[i]!; }
+  private mates(i: number, a: number) { return a >= 0 && this.state[a]! > 0 && this.link[a] === this.link[i] && this.lane[a] === this.lane[i]; }
+  /** A lane's vehicles are chained from the rear one forwards, in order of place: one coming in may be ahead of some already there. */
+  private join(i: number) {
+    const key = this.key(this.link[i]!, this.lane[i]!); let b = -1, a = this.tail.get(key) ?? -1; while (this.mates(i, a) && this.s[a]! <= this.s[i]!) a = this.ahead[b = a]!;
+    this.ahead[i] = a; if (b < 0) this.tail.set(key, i); else this.ahead[b] = i;
+  }
+  /** Take vehicle i out of its lane's chain, so that the one behind it follows the one ahead of it. */
+  private drop(i: number) {
+    const key = this.key(this.link[i]!, this.lane[i]!), a = this.ahead[i]!; let b = this.tail.get(key) ?? -1;
+    if (b === i) { if (this.mates(i, a)) this.tail.set(key, a); else this.tail.delete(key); return; }
+    while (this.mates(i, b) && this.ahead[b] !== i) b = this.ahead[b]!; if (this.mates(i, b)) this.ahead[b] = a;
+  }
   private first = new Map<number, number>();
   /** Whether someone on another road into this junction is about to cross the way from d to q, or to take the same road out. */
   private taken(node: number, d: number, q: number) {
@@ -274,6 +285,7 @@ export class Traffic {
     for (let i = 0; i < this.most; i++) {
       if (!this.state[i]) continue; if (this.state[i] === 3) { this.remove(i); continue; }
       const K = KINDS[this.kind[i]!]!, d = this.link[i]!, len = n.length[d >> 1]!, line = len - n.stop[d]!, v = this.v[i]!, nx = this.next[i]!; let s = this.s[i]!, gap = 1e3, dv = 0;
+      if (this.mates(i, this.ahead[i]!) && this.s[this.ahead[i]!]! < s) { this.drop(i); this.join(i); }      // it has pulled past the one it was following: now that one follows it
       const crossing = s > line, a = this.ahead[i]!; let held = false;
       if (a >= 0 && this.follows(i, a)) { gap = this.s[a]! - s - KINDS[this.kind[a]!]!.long; dv = v - this.v[a]!; }
       else if (nx >= 0) { const b = this.tail.get(this.key(nx, this.nlane[i]!)); if (b !== undefined && b !== i) { gap = line + this.turn[i]! - s + this.s[b]! - n.start[nx]! - KINDS[this.kind[b]!]!.long; dv = v - this.v[b]!; } }
@@ -294,9 +306,9 @@ export class Traffic {
       }
       // where roads join, vehicles bound for the same lane go in turn: whoever is nearer goes first and the other falls in behind
       const rest = line + this.turn[i]! - s;
-      if (nx >= 0 && !held && rest < 15 + v * 4 && n.inAt[n.to[d]! + 1]! - n.inAt[n.to[d]!]! > 1) {
+      if (nx >= 0 && !held && rest < 15 + v * 4) {
         const k = this.key(nx, this.nlane[i]!), q = this.first.get(k), far = q === undefined || q === i || !this.state[q] || this.next[q] !== nx || this.nlane[q] !== this.nlane[i] ? -1 : n.length[this.link[q]! >> 1]! - n.stop[this.link[q]!]! + this.turn[q]! - this.s[q]!;
-        if (far < 0 || far >= rest) this.first.set(k, i); else if (this.link[q!] !== d && rest - far - KINDS[this.kind[q!]!]!.long < gap) { gap = rest - far - KINDS[this.kind[q!]!]!.long; dv = v - this.v[q!]!; }
+        if (far < 0 || far >= rest) this.first.set(k, i); else if ((this.link[q!] !== d || this.lane[q!] !== this.lane[i]) && rest - far - KINDS[this.kind[q!]!]!.long < gap) { gap = rest - far - KINDS[this.kind[q!]!]!.long; dv = v - this.v[q!]!; }
       }
       if (gap < 1e3) gap = Math.max(gap, .1);
       const keep = 2 + Math.max(0, v * 1.2 + v * dv / (2 * Math.sqrt(K.pull * 2.4))), pull = K.pull * (1 - (v / Math.max(want, .5)) ** 4 - (keep / gap) ** 2), nv = Math.max(0, v + Math.max(-7, pull) * dt);
@@ -307,8 +319,8 @@ export class Traffic {
       else if (s >= line + this.turn[i]!) {
         if (!this.active[nx >> 1]) this.state[i] = 3;
         else {
-          const over = s - line - this.turn[i]!, key = this.key(d, this.lane[i]!); if (this.tail.get(key) === i) this.tail.delete(key);
-          this.link[i] = nx; this.lane[i] = this.nlane[i]!; s = n.start[nx]! + over; const k2 = this.key(nx, this.lane[i]!); this.ahead[i] = this.tail.get(k2) ?? -1; this.tail.set(k2, i); this.side[i] = this.nside[i]!; this.s[i] = s; this.plan(i);
+          const over = s - line - this.turn[i]!; this.drop(i);
+          this.link[i] = nx; this.lane[i] = this.nlane[i]!; s = n.start[nx]! + over; this.side[i] = this.nside[i]!; this.s[i] = s; this.join(i); this.plan(i);
         }
         if (this.state[i] === 3) this.s[i] = line + this.turn[i]!;
       } else this.s[i] = s;

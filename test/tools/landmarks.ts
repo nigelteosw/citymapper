@@ -18,6 +18,7 @@ const L: Record<string, [number, number, number, number, number]> = {
   Henderson_Waves: [103.81546, 1.27623, 260, 20, 12], Henderson_Waves_North: [103.81546, 1.27623, 230, 215, 10], Alexandra_Arch: [103.8024, 1.2801, 150, 190, 10], Alexandra_Arch_South: [103.8024, 1.2801, 150, 20, 14],
   Forest_Walk: [103.8033, 1.2801, 230, 330, 35], Forest_Walk_Terraces: [103.8093, 1.2787, 220, 20, 35], Canopy_Walk: [103.79355, 1.2809, 220, 230, 25],
   SkyVille: [103.8099, 1.2956, 420, 328, 16], SkyVille_north: [103.8099, 1.2968, 420, 190, 12],
+  Stephen_Riady_Centre: [103.77255, 1.30462, 190, 240, 17], Stephen_Riady_Centre_Entrance: [103.77190, 1.30420, 90, 45, 22], Stephen_Riady_Centre_Above: [103.77245, 1.30455, 290, 0, 60],
   Pinnacle: [103.8413, 1.2771, 520, 60, 16], UOB_Plaza: [103.8505, 1.2855, 750, 200, 12],
 };
 const svy = (lon: number, lat: number) => execFileSync('.venv/bin/python', ['-c', `from pyproj import Transformer as T;print(*T.from_crs(4326,3414,always_xy=True).transform(${lon},${lat}))`], { encoding: 'utf8' }).trim().split(' ').map(Number);

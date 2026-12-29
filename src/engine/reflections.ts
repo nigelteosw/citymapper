@@ -93,7 +93,7 @@ export class Reflections implements Layer {
   prepare(cam: Camera, night: number) {
     const [ex, ey, ez] = cam.eye, [w, s, e, north] = BOX.map((v) => v + 30000) as [number, number, number, number];
     const corners = [[w, s], [e, s], [w, north], [e, north]].map(([x, y]) => [x! - ex, y! - ey, HEIGHT - ez]);
-    this.show = night > 0 && Math.hypot(Math.max(w - ex, 0, ex - e), Math.max(s - ey, 0, ey - north), ez) < FAR
+    this.show = night > 0 && ez > HEIGHT && Math.hypot(Math.max(w - ex, 0, ex - e), Math.max(s - ey, 0, ey - north), ez) < FAR
       && !cam.planes.some((p) => corners.every(([x, y, z]) => p[0]! * x! + p[1]! * y! + p[2]! * z! + p[3]! < 0));
   }
   draw(p: GPURenderPassEncoder, way: Way) {

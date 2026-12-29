@@ -79,7 +79,7 @@ HALF = dict(motorway=7, trunk=5.5, primary=5.3, secondary=4.5, tertiary=4, resid
 road = [i for i, t in enumerate(lt) if t.get('highway') in HALF and not buried(t)]
 flat = [i for i in road if not yes(lt[i], 'bridge')]
 crossed = [geo[i] for i in flat if lt[i]['highway'] != 'service'] + [g for g, t in zip(geo, lt) if t.get('railway') in ('rail', 'light_rail', 'subway') and not buried(t) and not yes(t, 'bridge')]
-XT = shapely.STRtree(crossed)
+XT = shapely.STRtree(crossed); XR = shapely.STRtree([g if t.get('railway') in ('rail', 'light_rail', 'subway') and not buried(t) else shapely.LineString() for g, t in zip(geo, lt)])
 KERB = pickle.load(open(f'{WORK}/ground.pkl', 'rb'))['polys']; KERB = shapely.STRtree(np.concatenate([KERB[k] for k in ('express', 'major', 'minor')]))      # carriageways as far as their real kerbs
 RAISED = [v for v in pickle.load(open(f'{WORK}/raised.pkl', 'rb')) if v[2] != 'rail']; RAT = shapely.STRtree([v[0] for v in RAISED])
 def road_top(p, reach):
@@ -89,6 +89,13 @@ def road_top(p, reach):
     d = shapely.distance(g[a], RAT.geometries[b]) - np.array([RAISED[k][1] for k in b])
     for k in np.argsort(-d):
         if d[k] < reach: v = RAT.geometries[b[k]]; out[a[k]] = shapely.get_coordinates(shapely.line_interpolate_point(v, shapely.line_locate_point(v, g[a[k]])), include_z=True)[0, 2]
+    return out
+NET = [w for w in pickle.load(open(f'{WORK}/network.pkl', 'rb')).values() if len(w['xy']) > 1 and w['cls'] in ('express', 'major', 'minor') and not w['roof']]; NT = shapely.STRtree([shapely.LineString(w['xy']) for w in NET])
+def passed(g):
+    """(distance along g, height of the road) for every road that g passes over."""
+    out = []
+    for b in NT.query(g, predicate='crosses'):
+        for x in shapely.points(shapely.get_coordinates(shapely.intersection(g, NT.geometries[b]))): out.append((shapely.line_locate_point(g, x), float(np.interp(shapely.line_locate_point(NT.geometries[b], x), NET[b]['d'], NET[b]['z']))))
     return out
 on_road = lambda x, y: len(KERB.query(shapely.Point(x, y), predicate='intersects')) > 0
 
@@ -104,7 +111,9 @@ fixed, climb, joined = {}, {}, set()
 for i in deck:
     q, u, _ = resample(pts[i], 6.); z = road_top(q, 4.)
     if title(i) or np.isfinite(z).mean() < .6: continue
-    k = np.isfinite(z); fixed[i] = (q, u, np.interp(u, u[k], z[k]) + .12)
+    k = np.isfinite(z); z = np.interp(u, u[k], z[k]) + .12
+    if any(.6 < np.interp(v, u, z) - h < 4.3 for v, h in passed(geo[i])): continue      # it crosses a road down there: a footbridge of its own, close to the other
+    fixed[i] = (q, u, z)
 for i, (q, u, z) in fixed.items():
     for n, h in ((nl[i][0], z[0]), (nl[i][-1], z[-1])): climb[n] = max(climb.get(n, -99), h)
 todo = [(-h, str(n), n) for n, h in climb.items()]; heapq.heapify(todo)
@@ -148,6 +157,9 @@ for i in use:
             for x in shapely.get_coordinates(shapely.intersection(geo[i], crossed[k])):
                 u = shapely.line_locate_point(geo[i], shapely.Point(x)); extra += [max(u - 6, 0), min(u + 6, d[-1])]
     over = np.array([[np.interp(u, d, p[:, k]) for k in (0, 1)] for u in extra]).reshape(-1, 2); top_ = np.nan_to_num(road_top(over, .5) - T(over[:, 0], over[:, 1])) if len(over) else np.zeros(0); H += max(top_.max(initial=0), 0)      # the road below may itself be on a ramp
+    if i in ds and (below := passed(geo[i])):                       # better still, the heights of the very roads it passes over
+        e = T(p[[0, -1], 0], p[[0, -1], 1]); need = max(h + 5.5 - np.interp(v, [0, d[-1]], e) for v, h in below); train = any(yes(lt[j], 'railway') for j in XR.query(geo[i], predicate='crosses'))
+        H = max(need, H if train else 4.5); extra += [w for v, _ in below for w in (max(v - 6, 0), min(v + 6, d[-1]))]
     s = np.r_[d, extra]; ids = n + [(i, k) for k in range(len(extra))]; o = np.argsort(s, kind='stable'); s = s[o]; ids = [ids[k] for k in o]
     for k in ids:
         if isinstance(k, tuple): high[k] = H
@@ -201,6 +213,8 @@ for i in [*use, *fixed]:
     if name and landmarks.BRIDGES[name][5]: rise = rise * 0
     base = np.interp(u, [0, u[-1]], e) if rise.max() > 1 or i in ds else T(q[:, 0], q[:, 1])
     if i not in fixed: zz = base + rise + .1
+    if i in ds and not name:                                        # clear of every road below, whatever joins it on the way
+        for v, h in passed(geo[i]): zz = zz + np.maximum(h + 5.3 - np.maximum(np.abs(u - v) - 5, 0) * .35 - zz, 0) * np.clip(np.minimum(u, u[-1] - u) / 3, 0, 1)
     half = np.clip(num(t, 'width', 2.8 if i in ds else 2.2), 1.2, 8) / 2
     if name:
         _, _, _, half, level, _ = landmarks.BRIDGES[name]; half /= 2

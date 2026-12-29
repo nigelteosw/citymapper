@@ -20,7 +20,7 @@ def match(P, V, one, reach, turn=.87):
     t = np.clip(((P[i] - A[k]) * U[k]).sum(1), 0, long[k]); off = np.hypot(*(A[k] + U[k] * t[:, None] - P[i]).T); return i, k, off, za[k] + (zb[k] - za[k]) * t / long[k], c > 0
 
 
-L = gpd.read_parquet(f'{WORK}/lines.parquet'); T = [json.loads(t) for t in L.tags]; use = [i for i, t in enumerate(T) if t.get('highway') in CLASS and t.get('area') != 'yes' and t.get('access') not in ('no', 'private')]
+L = gpd.read_parquet(f'{WORK}/lines.parquet'); T = [json.loads(t) for t in L.tags]; use = [i for i, t in enumerate(T) if t.get('highway') in CLASS and t.get('area') != 'yes' and t.get('access') not in ('no', 'private') and t.get('motor_vehicle') not in ('no', 'private')]
 G = {i: shapely.get_coordinates(L.geometry.iloc[i]) for i in use}; one = lambda t: t.get('oneway') in ('yes', '-1', '1', 'true') or t.get('junction') == 'roundabout' or t.get('highway') == 'motorway'
 faults = []; km = Counter(); said = lambda t: t.get('name') or t.get('ref') or t.get('destination') or ''
 def fault(kind, i, at, bad, **more): faults.append({'kind': kind, 'class': NAME[CLASS[T[i]['highway']]], 'at': [round(float(v), 1) for v in at], 'bad': round(float(bad), 2), 'way': int(L.osm.iloc[i]), 'name': said(T[i]), 'highway': T[i]['highway'], **more})

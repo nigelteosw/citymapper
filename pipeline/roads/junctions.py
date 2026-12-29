@@ -40,7 +40,8 @@ def find(NET, level):
 def shape(NET, polys, level):
     """Changes polys in place, and returns the junctions' areas."""
     J = find(NET, level); P = {c: np.asarray(polys[c], dtype=object) for c in ROAD}; T_ = {c: shapely.STRtree(P[c]) for c in ROAD}; a, b, lv = fetch(); kerb = shapely.linestrings(np.stack([a, b], 1))[lv == 0]; KT = shapely.STRtree(kerb)
-    mid = np.concatenate([[shapely.LineString(np.c_[[np.interp([u, v], NET.K.N.long[i], NET.xy[i][:, c]) for c in (0, 1)]].T) if len(NET.xy[i]) == 2 else shapely.ops.substring(shapely.LineString(NET.xy[i]), u, v) for u, v in level(i) if v - u > .5] for i in NET.K.ids if NET.cls[i] in ROAD and i not in NET.under]); MT = shapely.STRtree(mid)
+    bits = [(shapely.LineString(np.c_[[np.interp([u, v], NET.K.N.long[i], NET.xy[i][:, c]) for c in (0, 1)]].T) if len(NET.xy[i]) == 2 else shapely.ops.substring(shapely.LineString(NET.xy[i]), u, v), NET.half[i]) for i in NET.K.ids if NET.cls[i] in ROAD and i not in NET.under for u, v in level(i) if v - u > .5]
+    mid = np.array([l for l, _ in bits]); lane = shapely.buffer(mid, [max(h - .5, 1.3) for _, h in bits], cap_style='flat', join_style='round'); MT = shapely.STRtree(mid)      # where the survey's kerbs cut into a lane, the lane stays
     zones = np.array([shapely.union_all(shapely.buffer(shapely.points([q[:2] for q in g]), [q[2] + REACH for q in g], quad_segs=6)) for g in J]); inner = shapely.buffer(zones, -LAP); how = Counter(); new = {c: [] for c in ROAD}; cut = []
     for g, zone, core in zip(J, zones, inner):
         top = ROAD[max(q[3] for q in g)]; parts = [P[c][T_[c].query(zone, predicate='intersects')] for c in ROAD]; parts = np.concatenate(parts)
@@ -52,9 +53,12 @@ def shape(NET, polys, level):
             if on.any():
                 area = clean(shapely.intersection(whole(faces[on]), zone)); miss = shapely.difference(area, now).area
                 if miss > .3 * area.area or shapely.difference(now, area).area > .4 * now.area: area = None
+                else: area = clean(shapely.intersection(shapely.union_all([area, now.intersection(shapely.union_all(lane[MT.query(zone, predicate='intersects')]))], grid_size=.01).buffer(1.2, quad_segs=4).buffer(-1.2, quad_segs=4), zone))
         how['kerbs' if area is not None else 'joined'] += 1
         if area is None:                                                # rounded corners of 3 m, and nothing narrower than that left between two roads
             area = clean(shapely.intersection(now.buffer(3., quad_segs=4).buffer(-3., quad_segs=4).union(now), zone))
+        rest = solid(shapely.get_parts(shapely.make_valid(shapely.difference(now, area)))); rim = shapely.buffer(zone.boundary, .05); keep = shapely.length(shapely.intersection(shapely.boundary(rest), rim)) > 2.5 if len(rest) else []
+        if np.any(keep): area = clean(shapely.union_all([area, *rest[keep]], grid_size=.01))            # another road that only passes by the edge of the junction
         cut.append(core); new[top] += list(solid(shapely.simplify(area, .04)))
     use = np.array([c for c in cut if c is not None], dtype=object); tree = shapely.STRtree(use)
     for c in ROAD:

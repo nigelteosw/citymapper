@@ -1,3 +1,4 @@
+import { FACADES, SKIN_FIELDS } from './facades.ts';
 import { BAY } from './bay.ts';
 
 export const COMMON = /* wgsl */`
@@ -10,6 +11,7 @@ struct Scene {
   shadow: array<mat4x4f, 3>, radii: vec4f,
   sun: vec4f, sunCol: vec4f, skyTop: vec4f, skyLow: vec4f, ground: vec4f,
   inv0: vec4f, inv1: vec4f, inv2: vec4f, grid: vec4f, viewport: vec2f, mode: u32, selected: u32, night: f32, eyeZ: f32, selectedEnd: u32,
+  ${SKIN_FIELDS}
 }
 struct Cluster { first: u32, info: u32, lod: f32, bbase: u32, lo: vec3f, ox: f32, hi: vec3f, oy: f32 }
 struct Building { wall: u32, roof: u32, size: u32, extra: u32 }
@@ -407,9 +409,10 @@ fn hole(p: vec2f, c: vec2f, lo: vec2f, hi: vec2f, d: f32, ray: vec2f, sun: vec2f
   h.sun = mix(lit.x * lit.y, inbox(h.q + sun * d, lo, hi, w + 0.03), keep);
   return h;
 }
+${FACADES}
 fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   let kind = (b.wall >> 24u) & 15u; let rnd = hash(vec2f(f32(v.id % 4096u), f32(v.id / 4096u))); let rn2 = fract(rnd * 57.31);
-  let H = f32(b.size & 0xffffu) * 0.1; let n = f32(max(b.size >> 16u, 1u)); let year = b.extra & 0xffffu;
+  let H = f32(b.size & 0xffffu) * 0.1; let n = f32(max((b.size >> 16u) & 255u, 1u)); let year = b.extra & 0xffffu;
   let base = (f32(b.extra >> 16u) - 600.0) * 0.1; let y = max(v.uv.y - base, 0.0);
   var s: Surf; s.shade = 1.0;
   let tagged = (b.wall & 0x40000000u) != 0u;
@@ -424,7 +427,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   let e = vec2f(-v.normal.y, v.normal.x);
   let dn = max(-dot(v.rel, v.normal), 1e-3); let ray = clamp(vec2f(dot(v.rel.xy, e), v.rel.z) / dn, vec2f(-6.0), vec2f(6.0));
   let sn = max(dot(scene.sun.xyz, v.normal), 0.02); let sun = clamp(vec2f(dot(scene.sun.xy, e), scene.sun.z) / sn, vec2f(-8.0), vec2f(8.0));
-  let masonry = kind == 3u && ((b.wall >> 29u) & 1u) == 1u; let tower = kind == 3u && H > 45.0 && !masonry; let flats = kind == 1u || (kind == 0u && H > 14.0);
+  let masonry = kind == 3u && ((b.wall >> 29u) & 1u) == 1u; let skin = (b.size >> 24u) & 15u; let tower = kind == 3u && H > 45.0 && !masonry && skin == 0u; let flats = kind == 1u || (kind == 0u && H > 14.0);
   let ground = floor_ < 1.0; let edge = select(1.0, 0.0, L < 1.2);
 
   var bay = 3.0; var lo = vec2f(0.7, 0.95); var hi = vec2f(2.3, fh - 0.45); var d = 0.18;
@@ -458,6 +461,11 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
     if (kind == 1u && fh > 2.0) { bay = 6.6; lo = vec2f(0.45, -0.1); hi = vec2f(6.15, fh - 0.4); d = 4.5; glass = hex(0x8d877du); gloss = 0.0; frame = 0.0; split = 0.0; solid = 0.0; }   // void deck
     else if (kind == 3u || (kind == 5u && H > 12.0)) { shop = true; bay = 5.0; lo = vec2f(0.2, 0.25); hi = vec2f(4.8, fh - 0.75); d = 0.35; glass = hex(0x53626au); gloss = 0.7; frame = 0.05; split = 2.0; solid = 0.0; }
   }
+  var seam = select(0.0, 0.6, tower);
+  if (skin != 0u) {
+    let at = select(skin - 1u, 9u, ground) * 3u; let u = scene.skins[at]; let w = scene.skins[at + 1u]; let z = scene.skins[at + 2u];
+    lo = u.xy; hi = vec2f(u.z, fh - u.w); bay = w.x; d = w.y; gloss = w.z; frame = w.w; split = z.x; solid = z.y; seam = z.z; glass = scene.tints[b.size >> 28u].rgb; shop = false;
+  }
   hi.y = max(hi.y, lo.y + 0.4);
   let c = vec2f(L / max(round(L / bay), 1.0), fh); let k = c.x / bay; lo.x *= k; hi.x *= k;
   let p = vec2f(v.uv.x, y); let near = 1.0 - smoothstep(0.12, 0.4, max(fw.x / c.x, fw.y / c.y));
@@ -465,7 +473,8 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   let id = floor(p / c); let r3 = hash(id + vec2f(rnd * 311.0, rnd * 97.0));
   // what is seen at the back of the opening
   var inner = glass * mix(1.0, 0.75 + 0.5 * r3, near); var g = gloss;
-  if (gloss > 0.0 && !tower && !shop) { inner = mix(inner, hex(0xb9b2a6u), step(0.72, fract(r3 * 7.7)) * 0.55); }        // curtains
+  if (skin != 0u) { inner = skinGlass(skin, inner, fract(p / c) * c, id, rnd, fw.y, near); }
+  if (gloss > 0.0 && !tower && !shop && (skin == 0u || skin == 6u)) { inner = mix(inner, hex(0xb9b2a6u), step(0.72, fract(r3 * 7.7)) * 0.55); }        // curtains
   if (near > 0.0 && gloss == 0.0 && kind == 1u && !ground) {                                                                      // front doors along a corridor
     let u = fract(p.x / (c.x * 0.5)) * c.x * 0.5 + ray.x * d; let door = inbox(vec2f(u, h.q.y), vec2f(0.7, 0.0), vec2f(1.65, 2.1), fw); let win = inbox(vec2f(u, h.q.y), vec2f(2.1, 1.0), vec2f(3.2, 2.0), fw);
     inner = mix(mix(inner, hex(0x6b5646u), door * near), hex(0x4c5f6du), win * near);
@@ -492,14 +501,14 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   // slab lines, sills and signboards on the wall itself
   let q = fract(p / c) * c; let wall = (1.0 - m) * near;
   if (kind == 1u || flats) { s.col *= 1.0 - 0.13 * wall * inbox(q, vec2f(-1.0, 0.0), vec2f(99.0, 0.12), fw); }
-  else if (tower) { s.col = mix(s.col, inner * 0.8, 0.6 * (1.0 - m)); s.gloss = max(s.gloss, 0.45 * (1.0 - m)); }
+  else if (seam > 0.0) { s.col = mix(s.col, inner * 0.8, seam * (1.0 - m)); s.gloss = max(s.gloss, 0.75 * seam * (1.0 - m)); }
   else if (kind == 4u) { s.col *= 1.0 - 0.1 * wall * (1.0 - smoothstep(0.02, 0.05 + fw.x, abs(fract(p.x / 0.6) - 0.5) * 0.6)); }
   if (kind == 1u && !tagged) {
     var pal = array<u32, 6>(0xb8694au, 0x3f78b0u, 0xd0a24eu, 0x6f9a86u, 0x4f9aa3u, 0x8d8a86u);
     let trim = max(smoothstep(H - 1.5, H - 1.4, y), select(0.0, inbox(q, vec2f(-1.0, 0.0), vec2f(99.0, 0.42), fw), n > 9.0 && floor_ == floor(n * 0.4)));
     s.col = mix(s.col, hex(pal[u32(rnd * 5.99)]), 0.8 * trim * (1.0 - m));
   }
-  if (d < 0.3 && !tower && !shop) { s.col = mix(s.col, paint * 1.12, near * edge * inbox(q, vec2f(lo.x - 0.12, lo.y - 0.12), vec2f(hi.x + 0.12, lo.y), fw)); }
+  if (d < 0.3 && !tower && !shop && (skin == 0u || skin == 4u)) { s.col = mix(s.col, paint * 1.12, near * edge * inbox(q, vec2f(lo.x - 0.12, lo.y - 0.12), vec2f(hi.x + 0.12, lo.y), fw)); }
   if (shop) { var sg = array<u32, 5>(0x9c4a3cu, 0x3f5f7au, 0xc79a4au, 0x4d6b57u, 0x5a5560u); s.col = mix(s.col, hex(sg[u32(r3 * 4.99)]), 0.75 * near * edge * inbox(q, vec2f(lo.x, hi.y + 0.08), vec2f(hi.x, hi.y + 0.62), fw)); }
   if (near > 0.0) { s.col *= 1.0 - 0.07 * near * noise(vec2f(p.x * 0.9, p.y * 0.12) + rnd * 50.0) * (1.0 - s.gloss); }   // weathering
   let lit = step(0.62, r3);

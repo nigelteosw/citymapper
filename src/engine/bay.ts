@@ -54,7 +54,7 @@ fn washed(p: vec2f, y: f32, H: f32, rnd: f32, sheer: f32) -> vec3f {
     return hue * (0.7 * (1.0 - smoothstep(4.0, 6.5, down)) + step(0.45, fract(rnd * 91.7)) * 0.2 * exp(-max(down, 0.0) / 32.0) * (1.0 - 0.5 * sheer));
   }
   // the Fullerton Hotel, One Fullerton, Victoria Theatre, the Arts House, the Asian Civilisations Museum, old Parliament
-  let gold = gilt(p, 197.0, -150.0, 62.0) + gilt(p, 299.0, -198.0, 60.0) + gilt(p, 33.0, 84.0, 48.0) + gilt(p, -23.0, 118.0, 32.0) + gilt(p, 13.0, -19.0, 55.0);
+  let gold = gilt(p, 197.0, -150.0, 67.0) + gilt(p, 299.0, -198.0, 88.0) + gilt(p, 33.0, 84.0, 48.0) + gilt(p, -23.0, 118.0, 32.0) + gilt(p, 13.0, -19.0, 55.0);
   return vec3f(0.62, 0.38, 0.13) * (min(gold, 1.0) * mix(1.0, 0.45, clamp(y / 28.0, 0.0, 1.0)));
 }
 `;

@@ -18,6 +18,10 @@ Places of worship: 161 churches, mosques, temples and synagogues are modelled on
 
 Malls are modelled the same way in `buildings/malls/`, on the outlines of the pieces OpenStreetMap maps (`pipeline/sites.py` hands them over), with heights, colours and skins from photos. A tall shop or office building gets a glass front unless its mapped material is stone, concrete or the like, or its mapped colour is warm; then it keeps that colour, with small windows.
 
+Towers round Marina Bay and Raffles Place are modelled in `buildings/towers/`, one file each, with `Tower` from `buildings/kit/tower.py` for tapers, sloped tops, screens and masts. Shapes and colours follow photos; a few skins (MYP Centre, IOI Central Boulevard, Marina One) are guesses.
+
+Every tall building has one of ten facades (plain, bands, fins, curtain glass and so on) and one of ten glass tints. `CLADDING` in `buildings/catalogue.py` names them for known buildings; `pipeline/skins.py` picks one for the rest from use, age and mapped material, so those are plausible, not surveyed. A wall carries its height, storeys (8 bits, so 255 at most), facade and tint in one word. The proportions of each facade are in `src/engine/facades.ts`, which hands them to the shader in the scene uniforms: a lookup array or a switch in the shader slowed every frame. The tints there must match `TINT` in `buildings/kit/tower.py`.
+
 Height, first available:
 1. OSM `height`
 2. HDB official storey count
@@ -113,7 +117,7 @@ The Drive button puts you in a vehicle in the nearest left lane, with a view fro
 
 **Simulation.** `src/street/traffic.ts` knows nothing about drawing. It runs in a worker, five steps a second, on the lanes `pipeline/traffic.py` takes from the same solved road network as is drawn. Vehicles follow the one ahead (the intelligent driver model), keep left, slow for bends, stop at mapped traffic lights and give way to larger roads. Light timings are made up. Drivers look for lights beyond the road they are on (`src/street/ahead.ts`), since the last piece before a junction is often too short to stop in. Speed limits are OpenStreetMap's; vans are held to 70 km/h and heavy vehicles to 60. Only roads near the eye and in view have traffic, up to 5,000 vehicles, or 2,200 on touch screens and small processors. It carries on through the tunnels. An exit from an expressway is taken from the lane that leads to it, and a change of lanes at the join of two roads is spread over the next few seconds. Roads are cut every 250 m, because traffic comes and goes a whole road at a time. `test/tools/traffic.ts` reports speeds.
 
-**Drawing.** Each step hands the GPU both axles of every vehicle now and one step on, and the vertex shader moves them in between, so frames cost the processor next to nothing. All kinds share two draw calls: 106 triangles close by, 62 farther off. While the view is still, the city is drawn once and kept, with its depth; each frame then copies it and paints the vehicles over it, farthest first. `test/tools/cost.ts` measures this.
+**Drawing.** Each step hands the GPU both axles of every vehicle now and one step on, and the vertex shader moves them in between, so frames cost the processor next to nothing. All kinds share two draw calls: 106 triangles close by, 62 farther off. While the view is still, the city is drawn once and kept, with its depth; each frame then copies both and draws the vehicles over them, writing depth into the copy, so that a vehicle hides what is behind it. `test/tools/cost.ts` measures this.
 
 **Lamps** stand at LTA's 126,000 recorded posts. Height, arm and style are typical for the size of the nearest road, not surveyed. They belong to the still city, so they add nothing at rest. After dark they are drawn from any height.
 
@@ -127,7 +131,7 @@ The Drive button puts you in a vehicle in the nearest left lane, with a view fro
 
 **Movement** needs no simulation. `place` in `src/sea/ships.ts` gives where a vessel is at any moment, from the clock alone. A vessel is worked out again only once it would have shifted by 0.3 pixels, so near ones move every frame and far ones a few times a second, and a frame is drawn only if one of them moved.
 
-**Drawing.** There are 24 kinds, each at three levels of detail, chosen by length on the screen. Ships lying still belong to the still city and cost nothing at rest. Those under way are painted over the kept picture, farthest first, without writing depth; so each ship is built of slices along its length and kept in two orders, from ahead and from behind. Ships are fetched when switched on. Fish farms always show, and load after the first view. `test/browser/afloat.ts` checks and measures this, and `test/tools/sea.ts` takes pictures.
+**Drawing.** There are 24 kinds, each at three levels of detail, chosen by length on the screen. Ships lying still belong to the still city and cost nothing at rest. Those under way are drawn over the kept picture in the same way as vehicles. Simpler shapes use the colours that the detail blends into (`WALL`, `DECKS` and `BOXES` in `src/sea/fleet.ts`), so that a ship does not change colour as it gets farther away. Ships are fetched when switched on. Fish farms always show, and load after the first view. `test/browser/afloat.ts` checks and measures this, and `test/tools/sea.ts` takes pictures.
 
 ## Night lights
 

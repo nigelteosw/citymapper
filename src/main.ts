@@ -308,11 +308,11 @@ async function start() {
     } catch (e) { console.error(e); say('The Master Plan could not be loaded. Check your connection and try again.'); }
     planBtn.disabled = false; planBtn.setAttribute('aria-pressed', String(planOn)); showLegend(); invalidate();
   };
-  // --- streets. Lamps come once the first view is complete. Traffic, and the code for it, is fetched when switched on and all of it dropped when switched off.
+  // --- streets. Lamps come once the first view is complete: near the ground, or from any height after dark, when they light the whole island. Traffic, and the code for it, is fetched when switched on and all of it dropped when switched off.
   const carsBtn = $<HTMLButtonElement>('cars'), streets = m.streets; carsBtn.hidden = !streets;
   let lampsAsked = false;
   const lamps = async () => {
-    if (lampsAsked || !streets || !loader.settled || cam.cur.dist > 9000) return; lampsAsked = true;
+    if (lampsAsked || !streets || !loader.settled || cam.cur.dist > 9000 && r.sun[2] > .1) return; lampsAsked = true;
     try { const [{ Lamps }, raw] = await Promise.all([import('./street/lamps.ts'), fetchGz(cityUrl('lamps.bin', streets.lamps), (b) => b)]); r.scenery.push(new Lamps(r, raw, invalidate)); if (streets.signs?.length) r.scenery.push(new (await import('./street/signs.ts')).Signs(r, streets.signs, invalidate)); } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
   };
   const movers = () => r.setMoving(...[ships, cars].filter((l) => !!l));

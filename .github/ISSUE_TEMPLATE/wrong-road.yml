@@ -1,0 +1,40 @@
+name: Something is wrong with a road or route
+description: A missing road, wrong junction, bridge, tunnel, lane marking or sign. No code needed.
+labels: [accuracy]
+body:
+  - type: input
+    id: where
+    attributes:
+      label: Where?
+      placeholder: "The junction of Orchard Road and Paterson Road"
+    validations:
+      required: true
+  - type: input
+    id: name
+    attributes:
+      label: Road name, number or coordinates
+      placeholder: "Orchard Rd (or the map link / coordinates)"
+  - type: textarea
+    id: wrong
+    attributes:
+      label: What does the map show, and what is really there?
+    validations:
+      required: true
+  - type: dropdown
+    id: sure
+    attributes:
+      label: How do you know?
+      options:
+        - I use this road often
+        - I went and checked
+        - I remember it
+        - I saw it in a photo or video
+        - I compared it with an official figure or map
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Photo or link
+      description: "Only upload photos you took yourself, without faces. Link to anything else."

@@ -100,4 +100,4 @@ To measure, or to take pictures (`traffic.ts` and `roadtest.ts` need no browser)
 
 `npm run build` writes a static site to `dist`. `npm run deploy` builds it with the city data in `public/city` and publishes it to GitHub Pages (the `gh-pages` branch, replaced each time), so check first that the data there is the latest.
 
-Design notes are in `docs/design.md`; sources and licences are listed under **Sources** in the app.
+Design notes are in `docs/design.md`; sources and licences are listed under **Sources** in the app. Spotted a mistake? `CONTRIBUTING.md` shows where to look, and `docs/known-gaps.md` lists what is guessed.

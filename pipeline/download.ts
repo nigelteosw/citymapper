@@ -16,6 +16,7 @@ const GOV: Record<string, string> = {
   'sla_lines.geojson': 'd_10480c0b59e65663dfae1028ff4aa8bb',
   'sla_polygons.geojson': 'd_29f066d67df3eae91df8a42f443863c8',
   'lta_lamppost.geojson': 'd_ca109de3e83efdd9a10bc5f3dda70a98',
+  'lta_signal.geojson': 'd_44cc2bba6131f9057fb92f367eba69ed',
   'lta_kerb.geojson': 'd_45d62178079823aea49a2a7d3d7803c7',
   'lta_marking.geojson': 'd_fa71cc0c433275f4d2b0133358cc4fbf',
   'lta_flyover.geojson': 'd_97268dd70d5634bbed12c7845852ec4b',

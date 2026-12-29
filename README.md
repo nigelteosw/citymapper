@@ -7,7 +7,7 @@ All of Singapore in 3D in the browser: 142,000 building shapes, terrain, roads, 
 
 Drag to move, right-drag to turn, scroll to zoom, click a building for details. WASD, QE and RF also work. Buttons on the right zoom, turn, find you, show the whole island, or drop you at street level to walk. **Master Plan** colours the map by URA land use; click a building or any ground to see its zone and plot ratio. Click the overview map or a label to go there; the browser's Back button returns.
 
-**Vehicles** puts moving traffic on the roads: cars, SUVs, taxis, vans, lorries, trucks and buses. It is simulated, not live. Street lamps are always there, and lit after dark. **Ships** fills the ports, anchorages, marinas and ferry lines with vessels, also made up rather than live.
+**Vehicles** puts moving traffic on the roads: cars, SUVs, taxis, vans, lorries, trucks and buses. It is simulated, not live. Street lamps and traffic lights are always there; the lamps are lit after dark, and the lights change with the traffic. **Ships** fills the ports, anchorages, marinas and ferry lines with vessels, also made up rather than live.
 
 **Drive** puts you on the nearest road in one of eight vehicles, seen from the driver's seat or from behind, on the open road or down the expressway tunnels.
 
@@ -18,7 +18,7 @@ Drag to move, right-drag to turn, scroll to zoom, click a building for details. 
     src/view/          camera, mouse, keyboard and touch controls, walking
     src/ui/            map labels, search, overview map
     src/land/          terrain, surfaces to stand on, roads as a driver meets them, Master Plan, coordinates
-    src/street/        traffic, vehicles, street lamps, tunnel exit signs
+    src/street/        traffic, vehicles, street lamps, traffic lights, tunnel exit signs
     src/sea/           ships, boats and fish farms
     src/drive/         car mode and how the vehicles handle
     pipeline/          scripts that turn public data into the map, run in the order given by data:build
@@ -44,7 +44,7 @@ The baked city lives in `public/city` (about 170 MB, of which a visitor download
 
 To refresh only the Master Plan layer, delete `data/raw/masterplan.geojson`, then run `node pipeline/download.ts` and `(cd pipeline && ../.venv/bin/python masterplan.py)`.
 
-To refresh only the traffic lanes, street lamps and exit signs, run `(cd pipeline && ../.venv/bin/python traffic.py)` after `ground.py`. It also has to be run after `index.py`, which writes the manifest afresh. The same goes for ships and fish farms: run `ships.py` last.
+To refresh only the traffic lanes, street lamps, traffic lights and exit signs, run `(cd pipeline && ../.venv/bin/python traffic.py)` after `ground.py`. It also has to be run after `index.py`, which writes the manifest afresh. The same goes for ships and fish farms: run `ships.py` last.
 
 To refresh `buildings/outlines.json`, the outlines the models use without the map, run `(cd pipeline && ../.venv/bin/python outlines.py)` after `walkways.py`.
 
@@ -58,7 +58,7 @@ writes the buildings, land use, schools, coastline and terrain to `data/release`
 
 ## Checks
 
-    npm test                                                   # tile integrity, maths, search, car handling, tunnels, ships
+    npm test                                                   # tile integrity, maths, search, car handling, tunnels, ships, posts beside roads
 
 These open the app in Chrome. Start `npm run dev` first, and put its address in front: `URL=http://localhost:5173/ node test/browser/e2e.ts out.png`. `dir` is a folder for pictures.
 

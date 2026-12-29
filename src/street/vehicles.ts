@@ -164,6 +164,9 @@ export class Vehicles implements Layer {
   readonly reach = ASKED;
   /** Milliseconds the last step took in the worker. */
   ms = 0;
+  /** The traffic's own time (s) as of its last step, by which its lights change. */
+  private time = 0;
+  get clock() { return this.time + (this.at - 1) * TICK; }
   readonly triangles: [number, number];
   private r: Renderer; private worker: Worker; private most: number; private bind: GPUBindGroup; private cars: GPUBuffer; private move: GPUBuffer; private shapes: GPUBuffer; private pipes?: Record<Way, GPURenderPipeline[]>; private verts: [number, number];
   /** Place between the last step and the next, 0 to 1; the step to come, once the worker has it; and whether one has been asked for. */
@@ -189,7 +192,7 @@ export class Vehicles implements Layer {
   advance(now: number, eye: Eye, you?: You): boolean {
     this.at += Math.min(.1, Math.max(0, now - this.last) / 1000) / TICK; this.last = now;
     if ((this.at >= 1 || !this.count) && this.coming) {   // an empty road is not worth waiting on
-      const s = this.coming; this.coming = undefined; this.at = this.at < 2 ? this.at - 1 : 0; this.count = s.count; this.near = s.near; this.range = s.range; this.ms = s.ms;
+      const s = this.coming; this.coming = undefined; this.at = this.at < 2 ? this.at - 1 : 0; this.count = s.count; this.near = s.near; this.range = s.range; this.ms = s.ms; this.time = s.time;
       if (s.count) this.r.device.queue.writeBuffer(this.cars, 0, s.buffer, 0, s.count * WORDS * 4);
       const all = new Float32Array(s.buffer, 0, s.count * WORDS); this.seen = you ? all.slice((s.count - s.near) * WORDS) : new Float32Array(0);
       this.spare = s.buffer;

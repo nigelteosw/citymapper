@@ -39,6 +39,17 @@ fn landmark(part: u32, p: vec2f, up: f32, n: vec3f) -> vec3f {
     case 0xf1f2f0u: { return vec3f(0.50, 0.50, 0.48); }
     case 0xc3c9cdu: { return mix(vec3f(1.0, 0.10, 0.28), vec3f(0.50, 0.20, 1.10), smoothstep(0.35, 0.65, noise(p * 0.02))) * 0.8; }                             // the Helix
     case 0x8b7e70u: { return vec3f(0.35, 0.26, 0.16); }
+    case 0xf1ece2u: { return vec3f(0.72, 0.54, 0.28) * mix(0.85, 0.38, clamp(up / 42.0, 0.0, 1.0)) * (0.6 + 0.4 * abs(n.z)); }     // Victoria Theatre and Concert Hall: warm floodlit stone, dimmer up the tower
+    case 0xfbf9f3u: { return vec3f(0.9, 0.72, 0.42) * mix(0.9, 0.45, clamp(up / 50.0, 0.0, 1.0)) * (0.65 + 0.35 * abs(n.z)); }
+    case 0xaeb4b8u: { return vec3f(0.5, 0.36, 0.16) * mix(0.9, 0.45, clamp(up / 30.0, 0.0, 1.0)); }
+    case 0x8d9498u: { return vec3f(0.25, 0.18, 0.09); }
+    case 0xc25a38u: { return vec3f(0.16, 0.07, 0.035) * (0.7 + 0.3 * abs(n.z)); }
+    case 0x30454bu: { return vec3f(0.22, 0.18, 0.10) * (0.8 + 0.3 * noise(p * 0.5)); }
+    case 0x2c3033u: { return vec3f(0.04, 0.035, 0.03); }
+    case 0x83bca5u: { return vec3f(0.38, 0.62, 0.52) * (0.65 + 0.35 * abs(n.z)) * mix(0.9, 0.7, clamp(up / 54.0, 0.0, 1.0)); }
+    case 0x5e9984u: { return vec3f(0.20, 0.38, 0.32); }
+    case 0x23313bu: { return vec3f(0.45, 0.46, 0.36); }
+    case 0xd9b56cu: { return vec3f(1.0, 0.78, 0.35); }
     default: { return vec3f(0.0); }
   }
 }

@@ -125,7 +125,7 @@ The Drive button puts you in a vehicle in the nearest left lane, with a view fro
 
 After dark the city lights itself: `ambient()` in `src/engine/shaders.ts` adds a glow off the haze, so that nothing is black. Close up, light comes from windows, lanterns and the pools below them. From higher up the pools fade out and the roads themselves take over (`streetlight()`), and the lanterns stay as points of light at any height, each giving less once several share a pixel. Built-up land seen from above 1.5 km keeps a faint glow, uneven from block to block; that pattern is made up.
 
-LTA's lamps leave out roads it does not run: Sentosa, the ports, Jurong Island, the airfields, camps, campuses and private estates. `pipeline/nightlights.py` lights those from OpenStreetMap's roads, one lamp about every 35 m beside the road that is drawn, and puts masts in open yards and aprons. These places are guessed. Woods, reservoirs and roads mapped as unlit stay dark.
+LTA's lamps leave out roads it does not run: Sentosa, the ports, Jurong Island, the airfields, camps, campuses and private estates. `pipeline/nightlights.py` lights those from OpenStreetMap's roads, one lamp about every 35 m beside the road that is drawn, and puts masts in open yards and aprons, and a line of low lamps along the promenades round Marina Bay. These places are guessed. Woods, reservoirs and roads mapped as unlit stay dark.
 
 The Supertrees at Gardens by the Bay glow purple, magenta and blue over a pale bowl and a green trunk, as in photos from Wikimedia Commons. The shader knows them by the colours `landmarks.py` gives their parts, so change both together. Their light show is not animated.
 

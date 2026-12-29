@@ -10,7 +10,7 @@ SPARE = .5                                          # how far an island may reac
 
 
 def outlines():
-    a, b, level = fetch(); g = level == 0; p = np.array(shapely.get_parts(shapely.polygonize(shapely.linestrings(np.round(np.stack([a[g], b[g]], 1), 2)))), dtype=object)
+    a, b, level = fetch(); g = level == 0; p = shapely.make_valid(np.array(shapely.get_parts(shapely.polygonize(shapely.linestrings(np.round(np.stack([a[g], b[g]], 1), 2)))), dtype=object))      # an outline may cross itself
     area = shapely.area(p); wide = 2 * area / shapely.length(p); return p[(area > SMALL) & (area < LARGE) & (wide > THIN) & (wide < WIDE)]
 
 
@@ -35,6 +35,6 @@ def cut(NET, polys, level):
     for c in ROAD:
         p = shapely.make_valid(np.asarray(polys[c], dtype=object)); i, j = tree.query(p, predicate='intersects'); hit = np.unique(i); keep = np.ones(len(p), bool); keep[hit] = False; left = []
         for x, y in zip(hit, np.split(j, np.flatnonzero(np.diff(i)) + 1) if len(i) else ()):
-            q = shapely.difference(p[x], shapely.union_all(free[y])); gone += p[x].area - q.area; left += [g for g in shapely.get_parts(q) if g.geom_type == 'Polygon' and g.area > .02]
+            q = shapely.difference(p[x], shapely.union_all(free[y], grid_size=.01), grid_size=.01); gone += p[x].area - q.area; left += [g for g in shapely.get_parts(q) if g.geom_type == 'Polygon' and g.area > .02]
         polys[c] = [*p[keep], *left]
     print('islands', len(isle), 'cut out', len(free), 'left paved since a lane crosses them', len(isle) - len(free), 'm2 of paving taken off', round(gone)); return free, isle, share          # for looking at what was done

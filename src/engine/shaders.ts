@@ -325,6 +325,8 @@ export const LIT = DRAW + ENTRY + /* wgsl */`
 @group(0) @binding(8) var linSamp: sampler;
 // Master Plan overlay: zone numbers up close, averaged colours far away. Pipelines are built without it until it is switched on.
 override OVERLAY: bool = false;
+/** False in the set of pipelines used by day, which leaves all this out: see Renderer.byDay(). */
+override NIGHT: bool = true;
 struct Plan { origin: vec2f, cell: f32, half: f32, size: vec2f, coarse: f32, mute: f32, colours: array<vec4f, 64> }
 @group(0) @binding(9) var planZones: texture_2d_array<u32>;
 @group(0) @binding(10) var planFar: texture_2d<f32>;
@@ -501,8 +503,16 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   if (near > 0.0) { s.col *= 1.0 - 0.07 * near * noise(vec2f(p.x * 0.9, p.y * 0.12) + rnd * 50.0) * (1.0 - s.gloss); }   // weathering
   let lit = step(0.62, r3);
   let on = select(1.0, 0.0, kind == 11u) * select(1.0, 0.55, d > 1.0);
-  s.glow = mix(hex(0xffd29au), hex(0xe8f0ffu), f32((b.wall >> 28u) & 1u)) * m * h.back * mix(0.38, select(lit, 1.0, d > 1.0 || shop), near) * scene.night * 0.75 * on
-    * select(1.0, rooms(p.x, floor_, c, rnd, fw) * select(1.0, 0.68, ((b.wall >> 28u) & 1u) == 1u), H > 45.0 && byBay(placed(v.rel)));
+  if (NIGHT && scene.night > 0.0) {
+    // windows too small to draw leave one average light: less of it for walls that are nearly all glass, and on tall ones broken into storeys and runs (rooms() in bay.ts), so they are not one block
+    let open = (hi.x - lo.x) * (hi.y - lo.y) / (c.x * c.y); var one = 1.0; var many = 1.0;
+    if (H > 45.0) {
+      let bayside = byBay(placed(v.rel)); let tone = select(1.0, 0.68, bayside && ((b.wall >> 28u) & 1u) == 1u);
+      if (bayside) { one = rooms(id.x, floor_, c, rnd, fw, vec3f(0.45, 1.35, 0.55)) * tone; many = one; }
+      if (open > 0.6) { many = rooms(id.x, floor_, c, rnd, fw, vec3f(0.29, 2.67, 0.3)) / 0.924 * tone; }   // 0.924: what rooms() averages beyond its runs
+    }
+    s.glow = mix(hex(0xffd29au), hex(0xe8f0ffu), f32((b.wall >> 28u) & 1u)) * m * h.back * mix(mix(0.38, 0.15, smoothstep(0.6, 0.9, open)) * many, select(lit, 1.0, d > 1.0 || shop) * one, near) * scene.night * 0.75 * on;
+  }
   s.col *= mix(0.78, 1.0, smoothstep(0.0, 7.0, y));
   return s;
 }
@@ -519,7 +529,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   let dir = normalize(v.rel); let r = reflect(dir, v.normal);
   let fres = 0.12 + 0.88 * pow(1.0 - abs(dot(dir, v.normal)), 4.0);
   c = mix(c, sky(vec3f(r.xy, abs(r.z))), s.gloss * fres * 0.8);
-  if (scene.mode == 0u && v.id != 0u) { let p = placed(v.rel); if (byBay(p)) { let H = f32(b.size & 0xffffu) * 0.1; let y = v.uv.y - (f32(b.extra >> 16u) - 600.0) * 0.1; c += washed(p, y, H, hash(vec2f(f32(v.id % 4096u) + 7.0, f32(v.id / 4096u))), s.gloss) * scene.night; } }
+  if (NIGHT && scene.night > 0.0 && scene.mode == 0u && v.id != 0u) { let p = placed(v.rel); if (byBay(p)) { let H = f32(b.size & 0xffffu) * 0.1; let y = v.uv.y - (f32(b.extra >> 16u) - 600.0) * 0.1; c += washed(p, y, H, hash(vec2f(f32(v.id % 4096u) + 7.0, f32(v.id / 4096u))), s.gloss) * scene.night; } }
   return finish(c + s.glow, v.rel);
 }
 
@@ -559,8 +569,8 @@ fn supertree(b: Building, v: V, base: vec3f) -> Surf {
     let far = 1.0 - smoothstep(150.0, 900.0, length(v.rel));
     if (n.z > 0.98) { if (far > 0.0) { c *= 1.0 - 0.13 * far * noise(v.uv * 0.35) - 0.06 * far * noise(v.uv * 2.1); } }
     else if (kind != 13u && abs(n.z) > 0.2) { let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let t = abs(fract(dot(v.uv, e2) / 0.35) - 0.5) * 2.0; c *= 1.0 - 0.16 * far * far * t; }   // tile courses
-    if (scene.mode == 0u && (kind == 12u || kind == 13u)) { let s = supertree(b, v, c); c = s.col; glow = s.glow;
-      if (byBay(v.uv)) { glow += landmark(b.roof & 0xffffffu, v.uv, v.rel.z + scene.eyeZ - (f32(b.extra >> 16u) - 600.0) * 0.1, n) * scene.night; } }
+    if (scene.mode == 0u && (kind == 12u || kind == 13u)) { let s = supertree(b, v, c); c = s.col;
+      if (NIGHT) { glow = s.glow; if (byBay(v.uv)) { glow += landmark(b.roof & 0xffffffu, v.uv, v.rel.z + scene.eyeZ - (f32(b.extra >> 16u) - 600.0) * 0.1, n) * scene.night; } } }
     c = themed(b, c); if (scene.mode == 0u) { c = zoned(c, v.rel, vec2f(0.0), 0.6, false); }
     if (v.id >= scene.selected && v.id < scene.selectedEnd) { c = mix(c, hex(0xff7a1au), 0.65); }
   } else {
@@ -583,7 +593,7 @@ fn noise(p: vec2f) -> f32 {
   return mix(mix(hash(i), hash(i + vec2f(1, 0)), u.x), mix(hash(i + vec2f(0, 1)), hash(i + vec2f(1, 1)), u.x), u.y);
 }
 /** Lamplight on a road. It takes over from the separate pools of light as those grow too small to see. */
-fn streetlight(rel: vec3f) -> f32 { return mix(0.055, 0.2, smoothstep(600.0, 3500.0, length(rel))) * scene.night; }
+fn streetlight(rel: vec3f) -> f32 { if (!NIGHT) { return 0.0; } return mix(0.055, 0.2, smoothstep(600.0, 3500.0, length(rel))) * scene.night; }
 fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
   var t = array<u32, 51>(0u, 0xcfcabdu, 0xb9bdaeu, 0x869e60u, 0x7a985au, 0x44633au, 0xe3d6b2u, 0x93b56cu, 0x8fa07au, 0xc3c1bbu, 0x7fae84u, 0x5f93a8u, 0x7cc7d8u, 0x77797bu, 0x8c8e8eu, 0xd9d4c8u, 0x8f9091u, 0x74767au, 0x65686cu, 0x5a5d62u, 0x8f8a84u,
     0x80985bu, 0u, 0x4f8a80u, 0x8b8a66u, 0x65686cu, 0x65686cu, 0x74767au, 0x65686cu, 0x5a5d62u, 0u, 0u, 0x5a5d62u, 0x65686cu, 0x74767au, 0xd3cfc5u, 0x9a958eu, 0xb5b2aau, 0xc9d0cdu, 0x5e6468u, 0xd6d3cbu, 0x7fa3b8u, 0x7d8a86u, 0xb3aea4u, 0x5a7f96u, 0xd6d3ccu, 0x9c9a94u, 0xc9c6bcu, 0x5d6064u, 0xfff6e4u, 0x9b9b97u);
@@ -595,7 +605,7 @@ fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
   if (m == 5u && far > 0.2) { s.col *= mix(1.0, 0.45 + 0.6 * noise(p * 0.07) * (0.6 + 0.8 * noise(p * 0.017)), smoothstep(0.2, 0.5, far)); }        // the canopy, once single trees are too small to draw
   if ((m >= 3u && m <= 8u) || m == 21u) { var g = 0.5; if (far < 1.0) { g = mix(noise(p * 0.11), 0.5, far); } s.col *= 0.86 + 0.28 * g; }
   if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }
-  if (scene.night > 0.0) {
+  if (NIGHT && scene.night > 0.0) {
     let k = select(0.0, 1.0, m == 19u || m == 32u) + select(0.0, 0.7, m == 18u || m == 33u) + select(0.0, 0.35, m == 17u || m == 34u);
     s.glow = hex(0xffb46au) * k * streetlight(rel);
     // from afar, where windows and lanes are too small to draw, built-up land keeps their light: brighter in some blocks than in others
@@ -617,7 +627,7 @@ fn paint(base: Surf, v: V, fw: vec2f) -> Surf {
     if (d.x < d.y) { on *= band(run / d.y, 0.0, d.x / d.y, fy / d.y); }
     s.col = mix(s.col, select(white, yellow, ((q >> 24u) & 1u) != 0u), on * 0.88);
     if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }
-    s.glow = hex(0xffb46au) * 0.045 * scene.night; return s;
+    if (NIGHT) { s.glow = hex(0xffb46au) * 0.045 * scene.night; } return s;
   }
   // guessed lines give way to surveyed ones as far out as those are drawn: see LAYER_LOD in pipeline/bake.py and limits in the culling above
   let guess = select(1.0, smoothstep(0.75, 1.1, 0.6 / max(0.15 * view.px / max(length(v.rel), 1.0), 1e-4)), v.mat < 32u && (q & 0x8000000u) != 0u);
@@ -643,7 +653,7 @@ fn paint(base: Surf, v: V, fw: vec2f) -> Surf {
   }
   s.col = mix(mix(s.col, yellow, ye * 0.85 * guess), white, w * 0.9 * guess);
   if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }
-  if (style < 4u) { s.glow = hex(0xffb46au) * select(0.7, 1.0, style == 2u) * streetlight(v.rel); }
+  if (NIGHT && style < 4u) { s.glow = hex(0xffb46au) * select(0.7, 1.0, style == 2u) * streetlight(v.rel); }
   return s;
 }
 /** Coverage of a line w wide centred on c. */
@@ -653,9 +663,8 @@ fn water(rel: vec3f, p: vec2f, tint: vec3f) -> vec3f {
   let a = exp(-d / 2500.0) * 0.05;
   let n = normalize(vec3f((noise(p * 0.21) - 0.5) * a + (noise(p * 0.9 + 7.0) - 0.5) * a, (noise(p * 0.24 + 31.0) - 0.5) * a + (noise(p * 0.8 + 3.0) - 0.5) * a, 1.0));
   let r = reflect(dir, n); let f = 0.03 + 0.97 * pow(1.0 - max(dot(-dir, n), 0.0), 5.0);
-  var town = vec3f(0.0); var dim = 1.0; if (byBay(p)) { let w = bayWeight(p); town = mirrored(p, rel) * w; dim = 1.0 - 0.4 * w * scene.night; }
   let deep = tint * (ambient(vec3f(0, 0, 1)) + scene.sunCol.rgb * max(scene.sun.z, 0.0) * 0.8);
-  return mix(deep, sky(vec3f(r.xy, abs(r.z))), min(f, 0.75)) * dim + town * (1.0 - min(f, 0.75)) + scene.sunCol.rgb * pow(max(dot(r, scene.sun.xyz), 0.0), 350.0) * 0.5;
+  return mix(deep, sky(vec3f(r.xy, abs(r.z))), min(f, 0.75)) + scene.sunCol.rgb * pow(max(dot(r, scene.sun.xyz), 0.0), 350.0) * 0.5;
 }
 @fragment fn fsGround(f: FaceV) -> @location(0) vec4f {
   let v = faceIn(f);

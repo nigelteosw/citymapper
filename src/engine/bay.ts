@@ -1,34 +1,22 @@
 /**
- * Marina Bay after dark: landmarks lit in their own colours, tower tops, and the skyline mirrored in the water. Colours follow night photos; the real ones change
+ * Marina Bay after dark: landmarks lit in their own colours and tower tops (reflections.ts puts the skyline in the water). Colours follow night photos; the real ones change
  * from night to night. Which tower has which colour is made up. Landmarks are known by the colours pipeline/models gives their parts, so change both together.
  */
 const palette = [[1.0, .82, .55], [.62, .78, 1.0], [.95, .95, 1.0], [.55, .35, 1.0], [.3, .85, .8], [1.0, .62, .25], [.95, .35, .7]] as const;
-/** What the water mirrors: metres east and north of (30000, 30000), height, half width, palette entry. */
-const MIRRORED: [number, number, number, number, number][] = [
-  [990, -543, 200, 38, 0], [1046, -442, 200, 38, 0], [1078, -344, 200, 34, 0], [886, -168, 60, 42, 6], [853, -394, 28, 150, 2], [699, -470, 16, 18, 0],
-  [1317, 202, 165, 60, 3], [433, 198, 36, 50, 5], [473, 291, 36, 50, 5], [1488, -338, 38, 60, 0], [1640, -412, 58, 45, 0], [1420, -610, 48, 55, 3],
-  [197, -150, 30, 50, 5], [299, -198, 14, 45, 0], [-28, -315, 283, 24, 2], [-120, -233, 280, 24, 0], [-46, -500, 280, 26, 1], [71, -481, 242, 28, 4],
-  [93, -673, 245, 26, 2], [177, -699, 245, 24, 1], [325, -819, 245, 28, 4], [283, -885, 245, 28, 1], [393, -872, 245, 24, 2], [433, -876, 245, 22, 0],
-  [161, -688, 240, 24, 5], [7, -948, 230, 28, 1], [236, 632, 226, 24, 0], [1003, 558, 223, 28, 1], [-132, -400, 280, 26, 4], [656, 170, 22, 40, 5],
-];
 const n = (v: number) => v.toFixed(4);
-
-/** Needs `view`, `scene`, hash(), noise() and noise3(). */
+/** Needs `view`, `scene`, hash() and noise(). */
 export const BAY = /* wgsl */`
 const GLOWS = array<vec3f, ${palette.length}>(${palette.map((c) => `vec3f(${c.map(n).join(', ')})`).join(', ')});
-const MIRRORED = array<vec4f, ${MIRRORED.length}>(${MIRRORED.map((m) => `vec4f(${m.slice(0, 4).map((v) => n(v)).join(', ')})`).join(', ')});
-const MIRROR_HUE = array<u32, ${MIRRORED.length}>(${MIRRORED.map((m) => m[4] + 'u').join(', ')});
 /** Metres from (30000, 30000), as v.uv has it for roofs and ground. */
 fn placed(rel: vec3f) -> vec2f { return rel.xy + view.camFrac.xy + (view.camFloor.xy - 30000.0); }
 fn byBay(p: vec2f) -> bool { return scene.night > 0.0 && p.x > -900.0 && p.x < 2100.0 && p.y > -1500.0 && p.y < 1000.0; }
-/** 1 well inside the box, easing to 0 at its edges, so the water shows no line there. */
-fn bayWeight(p: vec2f) -> f32 { return smoothstep(0.0, 350.0, min(min(p.x + 900.0, 2100.0 - p.x), min(p.y + 1500.0, 1000.0 - p.y))); }
-/** How lit this part of a tower is: whole floors dark, and runs of a few bays on or off. Each step eases to its average before it is about two pixels. */
-fn rooms(x: f32, floor_: f32, cell: vec2f, rnd: f32, fw: vec2f) -> f32 {
+/** How lit this part of a tower is: whole storeys dark, and runs of three to six windows on or off. col: which window along the wall. k: how bright a run is when off, when on, and the share that are on.
+ * Each step eases to its average before it is about two pixels. */
+fn rooms(col: f32, floor_: f32, cell: vec2f, rnd: f32, fw: vec2f, k: vec3f) -> f32 {
   let px = cell.y / max(fw.y, 1e-4); let seed = floor(rnd * 289.0);
   let dark = mix(0.84, select(1.0, 0.12, hash(vec2f(floor_, seed)) < 0.18), smoothstep(1.5, 3.0, px));
-  let run = floor(x / (cell.x * 4.0) + hash(vec2f(seed, floor_ + 41.0)) * 4.0);
-  let patch_ = mix(0.95, select(0.45, 1.35, hash(vec2f(run + seed * 7.0, floor(floor_ * 0.5))) > 0.45), smoothstep(1.5, 3.0, min(px, cell.x * 4.0 / max(fw.x, 1e-4))));
+  let len = 3.0 + floor(hash(vec2f(floor_, seed + 5.0)) * 4.0); let run = floor((col + floor(hash(vec2f(seed, floor_ + 41.0)) * len)) / len);
+  let patch_ = mix(mix(k.x, k.y, k.z), select(k.x, k.y, hash(vec2f(run + seed * 7.0, floor_)) < k.z), smoothstep(1.5, 3.0, min(px, cell.x * len / max(fw.x, 1e-4))));
   let block = mix(1.0, 0.6 + 0.8 * hash(vec2f(seed + 17.0, floor(floor_ / 7.0))), smoothstep(1.5, 3.0, px * 7.0));
   return dark * patch_ * block * 1.1;
 }
@@ -70,22 +58,5 @@ fn washed(p: vec2f, y: f32, H: f32, rnd: f32, sheer: f32) -> vec3f {
     c = hue * (0.7 * (1.0 - smoothstep(4.0, 6.5, down)) + step(0.45, fract(rnd * 91.7)) * 0.2 * exp(-max(down, 0.0) / 32.0) * (1.0 - 0.5 * sheer));
   }
   return c;
-}
-/** The skyline in the water: each light a narrow streak towards the eye, brightest near its own shore, broken into level dashes by ripples. */
-fn mirrored(p: vec2f, rel: vec3f) -> vec3f {
-  let flat = length(rel.xy); let ahead = rel.xy / max(flat, 0.1); let steep = -rel.z / max(flat, 0.1); let across = vec2f(-ahead.y, ahead.x);
-  // ripples are laid out by bearing and distance from the eye, so their crests lie level on the screen; px: metres of water in one pixel, along the view
-  let px = length(rel) * 0.0006 / max(steep, 0.05);
-  let small = 1.0 - smoothstep(0.7, 1.8, px); let big = 1.0 - smoothstep(3.0, 8.0, px);
-  let n1 = noise3(vec3f(ahead * 45.0, flat * 0.4)); let n2 = noise3(vec3f(ahead * 22.0 + 50.0, flat * 0.11));
-  let wob = (n2 - 0.5) * 0.022 * big + (n1 - 0.5) * 0.012 * small;
-  var sum = vec3f(0.0);
-  for (var i = 0; i < ${MIRRORED.length}; i++) {
-    let m = MIRRORED[i]; let to = m.xy - p; let on = dot(to, ahead); if (on <= 0.0) { continue; }
-    let miss = abs(dot(to, across) / on + wob); let wide = 0.6 * m.w / on + 0.007; let high = m.z / on;
-    sum += mix(GLOWS[MIRROR_HUE[i]], vec3f(1.0, 0.70, 0.38), 0.3) * exp(-miss * miss / (wide * wide)) * (1.0 - smoothstep(high * 0.6, high * 2.8, steep)) * (0.4 + 1.5 * exp(-on / 320.0));
-  }
-  let chop = mix(1.0, 0.25 + 1.5 * smoothstep(0.3, 0.7, n2), 0.8 * big) * mix(1.0, 0.35 + 1.3 * smoothstep(0.3, 0.7, n1), small);
-  return sum * chop * 0.17 * scene.night;
 }
 `;

@@ -85,7 +85,7 @@ async function start() {
     if (must || live && !r.smooth) {
       dirty = false; frames++; let again = more;
       if (cam.walk && !cam.mount) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
-      if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); }
+      if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); void settled(); }
       if (moving) { idle = 0; if (resting) { resting = false; pace.begin(); } else pace.frame(gap, r.took); r.scale = pace.scale; r.smooth = pace.sharp; }
       r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
@@ -96,7 +96,7 @@ async function start() {
     else if (++idle === 8) { resting = true; if (!r.smooth) { r.scale = 1; r.smooth = true; dirty = true; } }
     const on = moving || dirty || fading || idle < 10; if (on || live) requestAnimationFrame(frame); else running = false;
     if (!on && idle < 99) { idle = 99;   // just come to rest
-      fps = 0; loader.look(); void lamps(); void farms(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
+      fps = 0; loader.look(); void lamps(); void farms(); void settled(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
   }
   /** Moving traffic, while it is switched on. At rest it is drawn at most 60 times a second, or 30 on a phone, to spare the battery. */
   let cars: Vehicles | undefined, ships: Sailing | undefined, moored: Moored | undefined, shown = 0; const calmly = matchMedia('(pointer: coarse)').matches ? 30 : 12;
@@ -321,6 +321,12 @@ async function start() {
       if (m.nightlights) get('nightlights.bin', m.nightlights).then((b) => { r.scenery.push(new Lamps(r, b, invalidate)); invalidate(); }).catch(console.error);
       if (lights) { signals = new lights.Signals(r, heads!, () => cars?.count ? cars.clock : performance.now() / 1000, invalidate); r.scenery.push(signals); movers(); }
     } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
+  };
+  /** Once the first view is complete: the pipelines that save a little by day, and after dark the bay's reflections, painted first so that lamps and boats go over them. */
+  let mirrorAsked = false;
+  const settled = async () => {
+    if (!loader.settled) return; r.byDay(); if (mirrorAsked || r.sun[2] > .1) return; mirrorAsked = true;
+    try { const { Reflections } = await import('./engine/reflections.ts'); r.scenery.unshift(new Reflections(r, invalidate)); invalidate(); } catch (e) { console.error(e); setTimeout(() => { mirrorAsked = false; }, 30_000); }
   };
   /** What moves, in the order it is painted. The traffic lights' lamps come first, so that vehicles in front of them cover them. */
   const movers = () => { if (signals) signals.apart = !!cars; r.setMoving(...[cars && signals?.lamps, ships, cars].filter((l) => !!l)); };

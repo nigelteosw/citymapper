@@ -181,7 +181,8 @@ export class Renderer {
   /** What a layer drawn over the kept picture needs to put the city's depth back: draw the same corners again with this. The cost is only the pixels it covers. */
   mendPipe(module: GPUShaderModule, layout: GPUBindGroupLayout, entryPoint: string, cull: boolean): Promise<GPURenderPipeline> {
     const fs = this.device.createShaderModule({ code: `@group(1) @binding(0) var kept: texture_depth_multisampled_2d;
-      @fragment fn fs(@builtin(position) p: vec4f, @builtin(sample_index) s: u32) -> @builtin(frag_depth) f32 { return textureLoad(kept, vec2u(p.xy), s); }` });
+      struct F { @location(0) none: vec4f, @builtin(frag_depth) depth: f32 }   // Safari refuses a shader that leaves the colour out, though none is written
+      @fragment fn fs(@builtin(position) p: vec4f, @builtin(sample_index) s: u32) -> F { return F(vec4f(0.0), textureLoad(kept, vec2u(p.xy), s)); }` });
     return this.device.createRenderPipelineAsync({
       layout: this.device.createPipelineLayout({ bindGroupLayouts: [layout, this.mendLayout] }), vertex: { module, entryPoint }, fragment: { module: fs, entryPoint: 'fs', targets: [{ format: this.fmt, writeMask: 0 }] },
       primitive: { cullMode: cull ? 'back' : 'none' }, multisample: { count: SAMPLES }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' } });
@@ -349,7 +350,7 @@ export class Renderer {
     if (!alone) this.copied = false;
     if (!this.copied && this.moving.some((l) => l.deep)) {                  // the city's depth, to be put back where such a layer has written over it
       const { width, height } = this.depth!; if (this.spare?.width !== width || this.spare.height !== height) {
-        this.spare?.destroy(); this.spare = this.device.createTexture({ label: 'spare depth', size: [width, height], sampleCount: SAMPLES, format: DEPTH, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+        this.spare?.destroy(); this.spare = this.device.createTexture({ label: 'spare depth', size: [width, height], sampleCount: SAMPLES, format: DEPTH, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });   // the last is asked of every texture with several samples
         this.mendBind = this.device.createBindGroup({ layout: this.mendLayout, entries: [{ binding: 0, resource: this.spare.createView() }] });
       }
       enc.copyTextureToTexture({ texture: this.depth! }, { texture: this.spare }, [width, height]); this.copied = true;

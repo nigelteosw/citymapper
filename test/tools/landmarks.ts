@@ -11,6 +11,9 @@ const L: Record<string, [number, number, number, number, number]> = {
   Raffles_City: [103.8532, 1.2935, 650, 20, 14], Reflections: [103.8115, 1.2670, 520, 320, 10], Republic_Plaza: [103.8510, 1.2832, 700, 270, 14], Singapore_Flyer: [103.8632, 1.2893, 420, 310, 6],
   Fullerton: [103.8530, 1.2862, 330, 270, 20], The_Gateway: [103.8590, 1.2996, 420, 20, 12], Golden_Mile: [103.8656, 1.3027, 380, 330, 14], Interlace: [103.8030, 1.2826, 560, 330, 26],
   Victoria_Theatre: [103.8516, 1.2883, 190, 304, 6],
+  Hill_Street_Police: [103.84817, 1.29071, 180, 200, 22], Old_City_Hall: [103.85168, 1.29061, 300, 299, 10], Old_Supreme_Court: [103.85124, 1.28977, 240, 299, 8],
+  Fort_Canning_Centre: [103.84679, 1.29521, 180, 250, 22], Fort_Canning_Gate: [103.84585, 1.29497, 130, 14, 12], CHIJMES: [103.85187, 1.29527, 150, 60, 28],
+  Bugis_Junction: [103.85593, 1.29985, 190, 300, 14], Chinese_Cultural_Centre: [103.84952, 1.27583, 190, 300, 12],
   Pinnacle: [103.8413, 1.2771, 520, 60, 16], UOB_Plaza: [103.8505, 1.2855, 750, 200, 12],
 };
 const svy = (lon: number, lat: number) => execFileSync('.venv/bin/python', ['-c', `from pyproj import Transformer as T;print(*T.from_crs(4326,3414,always_xy=True).transform(${lon},${lat}))`], { encoding: 'utf8' }).trim().split(' ').map(Number);

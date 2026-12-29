@@ -24,7 +24,8 @@ const worst = await p.evaluate(async () => {
   let worst = { share: -1, kind: 0, yaw: 0 }; for (const kind of new Set<number>(ships.all.map((s: any) => s.m.kind))) for (const yaw of [.4, 1.6, 4.7]) {
     const s = ships.all.find((s: any) => s.m.kind === kind), aim = async (ms: number) => { const o = { x: s.at.x, y: s.at.y, dist: Math.max(30, s.long * 1.6), yaw: Math.atan2(s.at.sin, s.at.cos) + yaw, pitch: .5 }; Object.assign(cam.goal, o); Object.assign(cam.cur, o); c.invalidate(); await wait(ms); };
     await aim(100); loader.look(); await wait(150); while (loader.remaining) await wait(30); await aim(250); r.smooth = true;
-    r.render(cam); const rest = shot(), moving = r.moving; r.moving = []; r.render(cam); const without = shot(); r.scenery.push(ships); r.render(cam); const afresh = shot(); r.scenery.pop(); r.moving = moving; r.fresh = false;
+    r.render(cam); for (let i = 1; i < 9; i++) { ships.advance(Date.now() / 1000 + i * 3, cam); r.animate(cam); } const rest = shot(), moving = r.moving;   // some frames on, so that depth left behind by an earlier one would show
+    r.moving = []; r.render(cam); const without = shot(); r.scenery.push(ships); r.render(cam); const afresh = shot(); r.scenery.pop(); r.moving = moving; r.fresh = false;
     const share = far(rest, afresh) / Math.max(1, far(afresh, without)); if (share > worst.share) worst = { share, kind, yaw };
   } return worst;
 });

@@ -203,11 +203,11 @@ fn spot(s: Vessel, p: vec3f) -> vec3f { let q = p * s.size; return s.mid + vec3f
 
 /** The shapes and pipelines that ships, boats and fish farms share. Made once, when the first of them is to be drawn. */
 export class Yard {
-  readonly parts: Part[][]; readonly corners: number; pipes?: Record<Way, GPURenderPipeline[]>; private shapes: GPUBuffer; private layout: GPUBindGroupLayout; readonly r: Renderer;
+  readonly parts: Part[][]; readonly corners: number; pipes?: Record<Way, GPURenderPipeline[]>; mend?: GPURenderPipeline; private shapes: GPUBuffer; private layout: GPUBindGroupLayout; readonly r: Renderer;
   constructor(r: Renderer, wake: () => void) {
     this.r = r; const [v, parts] = table(), U = GPUBufferUsage; this.parts = parts; this.corners = v.length / 4; this.shapes = r.device.createBuffer({ label: 'ship shapes', size: v.byteLength, usage: U.STORAGE | U.COPY_DST }); r.device.queue.writeBuffer(this.shapes, 0, v);
     this.layout = r.layerLayout([{ type: 'read-only-storage' }, { type: 'read-only-storage' }]);
-    void r.layerPipes(r.device.createShaderModule({ code: SHADER }), this.layout, ['vsShip', 'vsCard'], true, 1).then((p) => { this.pipes = p; wake(); }).catch(console.error);
+    const module = r.device.createShaderModule({ code: SHADER }); void Promise.all([r.layerPipes(module, this.layout, ['vsShip', 'vsCard'], true, 1), r.mendPipe(module, this.layout, 'vsShip', true)]).then(([p, m]) => { this.pipes = p; this.mend = m; wake(); }).catch(console.error);
   }
   bind(b: GPUBuffer) { return this.r.layerBind(this.layout, [b, this.shapes]); }
 }
@@ -265,6 +265,7 @@ export class Sailing implements Layer {
     this.yard = yard; this.wake = wake; this.all = movers.map((m) => ({ m, at: { x: 0, y: 0, z: 0, cos: 1, sin: 0, way: 0, size: 1 }, long: KINDS[m.kind]![1] * m.size, next: 0, level: -1 }));
     this.data = new Float32Array(movers.length * WORDS); this.bits = new Uint32Array(this.data.buffer); this.buffer = yard.r.device.createBuffer({ label: 'under way', size: this.data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); this.group = yard.bind(this.buffer);
   }
+  get deep() { return this.drawn > 0 && !!this.yard.pipes; }
   /** Move on to a time in seconds. True while there is anything to see; if there is not, it wakes the map itself now and then to look again. */
   advance(time: number, cam: Camera): boolean {
     const px = scaleOf(cam); let any = false; this.moved = 0;
@@ -285,10 +286,11 @@ export class Sailing implements Layer {
     if (this.drawn) this.yard.r.device.queue.writeBuffer(this.buffer, 0, data, 0, this.drawn * WORDS);
   }
   draw(p: GPURenderPassEncoder, way: Way) {
-    if (!this.drawn || !this.yard.pipes) return; const [ship, card] = this.yard.pipes[way], part = (s: Sail) => this.yard.parts[s.m.kind]![s.level]!; p.setBindGroup(0, this.group);
+    if (!this.drawn || !this.yard.pipes) return; const [ship] = this.yard.pipes[way === 'over' ? 'smooth' : way], [, card] = this.yard.pipes[way], part = (s: Sail) => this.yard.parts[s.m.kind]![s.level]!; p.setBindGroup(0, this.group);
     p.setPipeline(card!); this.seen.forEach((s, i) => { const [a, n] = part(s).under; if (n) p.draw(n, 1, a, i); });
     p.setPipeline(ship!); this.seen.forEach((s, i) => { const [a, n] = part(s).solid; p.draw(n, 1, a, i); this.triangles += n / 3; });
     if (this.lit) { p.setPipeline(card!); this.seen.forEach((s, i) => { const [a, n] = part(s).lights; if (n) p.draw(n, 1, a, i); }); }
+    if (way === 'over') { this.yard.r.mend(p, this.yard.mend!); this.seen.forEach((s, i) => { const [a, n] = part(s).solid; p.draw(n, 1, a, i); }); }   // so that the next frame finds the city's depth again
   }
   destroy() { clearTimeout(this.timer); this.drawn = 0; this.seen = []; this.all = []; void this.yard.r.device.queue.onSubmittedWorkDone().then(() => this.buffer.destroy()); }
 }

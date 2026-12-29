@@ -50,6 +50,30 @@ fn landmark(part: u32, p: vec2f, up: f32, n: vec3f) -> vec3f {
     case 0x5e9984u: { return vec3f(0.20, 0.38, 0.32); }
     case 0x23313bu: { return vec3f(0.45, 0.46, 0.36); }
     case 0xd9b56cu: { return vec3f(1.0, 0.78, 0.35); }
+    case 0xf2eadbu: { return vec3f(0.78, 0.62, 0.38) * mix(0.85, 0.42, clamp(up / 45.0, 0.0, 1.0)) * (0.65 + 0.35 * abs(n.z)); }
+    case 0xfaf5eau: { return vec3f(0.95, 0.82, 0.58) * mix(0.9, 0.48, clamp(up / 50.0, 0.0, 1.0)) * (0.7 + 0.3 * abs(n.z)); }
+    case 0xd9d2c4u: { return vec3f(0.62, 0.50, 0.30) * mix(0.85, 0.42, clamp(up / 40.0, 0.0, 1.0)); }
+    case 0xb9b8b2u: { return vec3f(0.45, 0.38, 0.24) * mix(0.85, 0.5, clamp(up / 35.0, 0.0, 1.0)); }
+    case 0x94a68cu, 0xb65b3fu: { return vec3f(0.22, 0.11, 0.06) * (0.7 + 0.3 * abs(n.z)); }
+    case 0x2f3236u, 0x3f4247u: { return vec3f(0.03, 0.03, 0.03); }
+    case 0x3c535bu, 0x55606au: { return vec3f(0.20, 0.20, 0.16) * (0.8 + 0.3 * noise(p * 0.4)); }
+    case 0xc8877au: { return vec3f(0.70, 0.42, 0.30) * mix(0.85, 0.5, clamp(up / 12.0, 0.0, 1.0)); }
+    case 0xb46f63u: { return vec3f(0.55, 0.32, 0.23); }
+    case 0x9b3f32u: { return vec3f(0.85, 0.22, 0.14) * (0.55 + 0.45 * abs(n.z)); }
+    case 0x7a2f27u: { return vec3f(0.55, 0.13, 0.08); }
+    case 0xad5546u: { return vec3f(0.95, 0.34, 0.22); }
+    case 0x6f93aau: { return vec3f(0.28, 0.42, 0.60) * (0.8 + 0.3 * noise(p * 0.3)); }
+    case 0x7c8288u: { return vec3f(0.22, 0.24, 0.27); }
+    case 0xefede6u: { return vec3f(0.9, 0.8, 0.6) * mix(0.85, 0.45, clamp(up / 36.0, 0.0, 1.0)); }
+    case 0xc6c9cau: { return vec3f(0.42, 0.48, 0.50); }
+    case 0xd94b3fu: { return vec3f(0.6, 0.18, 0.12); }
+    case 0xef9c3au: { return vec3f(0.65, 0.35, 0.14); }
+    case 0xf2cd4au: { return vec3f(0.65, 0.55, 0.20); }
+    case 0x45a86au: { return vec3f(0.20, 0.50, 0.25); }
+    case 0x2f8f9du: { return vec3f(0.15, 0.45, 0.45); }
+    case 0x3f6fc4u: { return vec3f(0.20, 0.32, 0.65); }
+    case 0x7353b8u: { return vec3f(0.35, 0.25, 0.60); }
+    case 0xc44f9au: { return vec3f(0.60, 0.22, 0.45); }
     default: { return vec3f(0.0); }
   }
 }

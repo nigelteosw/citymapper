@@ -551,12 +551,12 @@ fn treelight(part: u32, p: vec2f, up: f32, z: f32) -> vec3f {
   var v = triangle(vi, view.base[1] + ii, false);
   if (v.mat == 0u) {
     var glow = vec3f(0.0);
-    if (scene.night > 0.0 && scene.mode == 0u && v.pos.z >= 0.0) {
+    if (byBay(v.uv) && scene.mode == 0u) {                                       // the Supertrees stand by the bay too
       let b = buildings[v.id]; let kind = (b.wall >> 24u) & 15u;
       if (kind == 12u || kind == 13u) {
         let part = b.roof & 0xffffffu; let up = v.rel.z + scene.eyeZ - (f32(b.extra >> 16u) - 600.0) * 0.1; let n = select(v.normal, -v.normal, dot(v.normal, v.rel) > 0.0);
         if (part == TRUNK || part == BOWL || part == BRANCH) { glow = treelight(part, v.uv, clamp(up / (f32(b.size & 0xffffu) * 0.1), 0.0, 1.0), v.rel.z + scene.eyeZ); }
-        else if (byBay(v.uv)) { glow = landmark(part, v.uv, up, n); }
+        else { glow = landmark(part, v.uv, up, n); }
       }
     }
     v.soft = vec3f(glow.rg, 0.0) * scene.night; v.len = glow.b * scene.night;

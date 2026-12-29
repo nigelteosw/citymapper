@@ -41,8 +41,8 @@ def layer(t):
 
 def width(t, c, w):
     try:
-        n = float(t['lanes']); h = t.get('highway', ''); one = t.get('oneway') in ('yes', '-1') or h in ('motorway', 'motorway_link') or t.get('junction') == 'roundabout'
-        if one and (c == 'major' or h.endswith('_link')): w = min(w, n * 3.5 + 1)        # a class is no wider than its lanes, or a one-lane slip spills past its kerbs
+        n = float(t['lanes'])
+        if Kerbs.oneway(t) and (c == 'major' or t.get('highway', '').endswith('_link')): w = min(w, n * 3.5 + 1)        # a class is no wider than its lanes, or a one-lane slip spills past its kerbs
         w = max(w, n * 3.4 + .6) if c not in ('path', 'rail') else w
     except (KeyError, ValueError): pass
     try: w = float(t['width']) if 1 < float(t['width']) < 60 and c != 'rail' else w

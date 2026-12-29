@@ -9,6 +9,14 @@ ROAD = 'service', 'minor', 'major', 'express'
 SPARE = .5                                          # how far an island may reach into the lanes: the survey and the lines of the map differ by this much
 
 
+def flat(g):
+    """Only the areas of a shape: cutting can leave lines and points behind, and the next cut refuses a mixture."""
+    return shapely.MultiPolygon([p for p in shapely.get_parts(shapely.get_parts(shapely.make_valid(g))) if p.geom_type == 'Polygon' and p.area > 1e-4])
+
+
+def join(shapes): return flat(shapely.union_all([flat(g) for g in shapes], grid_size=.01))
+
+
 def outlines():
     a, b, level = fetch(); g = level == 0; p = shapely.make_valid(np.array(shapely.get_parts(shapely.polygonize(shapely.linestrings(np.round(np.stack([a[g], b[g]], 1), 2)))), dtype=object))      # an outline may cross itself
     area = shapely.area(p); wide = 2 * area / shapely.length(p); return p[(area > SMALL) & (area < LARGE) & (wide > THIN) & (wide < WIDE)]
@@ -35,9 +43,9 @@ def loops(NET, level):
         if NET.cls[i] == 'service' and i not in NET.under and i in NET.ways and NET.nodes[i][0] != NET.nodes[i][-1]: pair.setdefault(frozenset((NET.nodes[i][0], NET.nodes[i][-1])), []).append(i)
     for v in pair.values():
         if len(v) != 2 or sum(NET.long[i][-1] for i in v) > 150: continue
-        road = shapely.union_all([p for i in v for p in NET.K.strips(i, level(i))], grid_size=.01); full = shapely.buffer(shapely.buffer(road, 2.5, quad_segs=4), -2.5, quad_segs=4)
+        road = join([p for i in v for p in NET.K.strips(i, level(i))]); full = shapely.buffer(shapely.buffer(road, 2.5, quad_segs=4), -2.5, quad_segs=4)
         holes = [shapely.Polygon(h) for p in shapely.get_parts(full) if p.geom_type == 'Polygon' for h in p.interiors]
-        full = shapely.union_all([full, *[h for h in holes if h.area < 40]]); add = shapely.difference(full, road)
+        full = join([full, *[h for h in holes if h.area < 40]]); add = flat(shapely.difference(full, road))
         if not add.is_empty and not len(tree.query(add, predicate='intersects')): out += [p for p in shapely.get_parts(add) if p.geom_type == 'Polygon' and p.area > .05]
     print('turning loops closed', len(out)); return out
 
@@ -53,9 +61,9 @@ def mend(NET, polys):
     if not at: return
     P = np.concatenate([np.asarray(polys[c], dtype=object) for c in ROAD if len(polys[c])]); tree = shapely.STRtree(P); isle = outlines(); I = shapely.STRtree(isle); disc = shapely.buffer(shapely.points(np.array(at)), 14, quad_segs=6); wide = shapely.buffer(disc, 4); new = []
     for d, w in zip(disc, wide):
-        now = shapely.union_all(shapely.intersection(shapely.make_valid(P[tree.query(w, predicate='intersects')]), w), grid_size=.01); add = shapely.difference(shapely.buffer(shapely.buffer(now, 2., quad_segs=4), -2., quad_segs=4), now).intersection(d)
+        now = join(shapely.intersection(shapely.make_valid(P[tree.query(w, predicate='intersects')]), w)); add = flat(shapely.intersection(flat(shapely.difference(shapely.buffer(shapely.buffer(now, 2., quad_segs=4), -2., quad_segs=4), now)), d))
         k = I.query(d, predicate='intersects')
-        if len(k): add = shapely.difference(add, shapely.union_all(isle[k], grid_size=.01))
+        if len(k): add = flat(shapely.difference(add, join(isle[k])))
         new += [p for p in shapely.get_parts(add) if p.geom_type == 'Polygon' and p.area > .3]
     polys['service'] = [*polys['service'], *new]; print('joins looked at', len(at), 'breaks in the paving closed', len(new), 'm2', round(sum(p.area for p in new)))
 
@@ -68,11 +76,11 @@ def cut(NET, polys, level, junctions=()):
     for keep in (drive, np.asarray(junctions, dtype=object)):
         if not len(keep): continue
         i, j = shapely.STRtree(keep).query(free, predicate='intersects')
-        for x, y in zip(np.unique(i), np.split(j, np.flatnonzero(np.diff(i)) + 1) if len(i) else ()): free[x] = shapely.make_valid(shapely.difference(free[x], shapely.union_all(keep[y], grid_size=.01), grid_size=.01))
+        for x, y in zip(np.unique(i), np.split(j, np.flatnonzero(np.diff(i)) + 1) if len(i) else ()): free[x] = flat(shapely.difference(flat(free[x]), join(keep[y]), grid_size=.01))
     parts = shapely.get_parts(free); parts = parts[(shapely.get_type_id(parts) == 3) & (shapely.area(parts) > SMALL)]; free = parts[2 * shapely.area(parts) / shapely.length(parts) > THIN]; tree = shapely.STRtree(free)
     for c in ROAD:
         p = shapely.make_valid(np.asarray(polys[c], dtype=object)); i, j = tree.query(p, predicate='intersects'); hit = np.unique(i); keep = np.ones(len(p), bool); keep[hit] = False; left = []
         for x, y in zip(hit, np.split(j, np.flatnonzero(np.diff(i)) + 1) if len(i) else ()):
-            q = shapely.difference(p[x], shapely.union_all(free[y], grid_size=.01), grid_size=.01); gone += p[x].area - q.area; left += [g for g in shapely.get_parts(q) if g.geom_type == 'Polygon' and g.area > .02]
+            q = flat(shapely.difference(flat(p[x]), join(free[y]), grid_size=.01)); gone += p[x].area - q.area; left += [g for g in shapely.get_parts(q) if g.geom_type == 'Polygon' and g.area > .02]
         polys[c] = [*p[keep], *left]
     print('islands', len(isle), 'left paved since a lane crosses them', int((share >= .12).sum()), 'pieces cut out', len(free), 'm2 of paving taken off', round(gone)); return free, isle, share          # for looking at what was done

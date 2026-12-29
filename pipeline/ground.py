@@ -227,7 +227,7 @@ tr = nd_[is_tree][['x', 'y']].values; palm = np.array([('palm' in json.dumps(t).
 rows = [shapely.get_coordinates(shapely.line_interpolate_point(g, np.arange(0, g.length, 9.))) for g, t in zip(L.geometry, lt) if t.get('natural') == 'tree_row']
 B = gpd.read_parquet(f'{WORK}/buildings.parquet'); BT = shapely.STRtree(B.geometry.values[B.keep.values])
 HARD = shapely.STRtree(np.concatenate([np.array(polys[k], dtype=object) for k in ('water', 'pond', 'express', 'major', 'minor', 'service', 'pave', 'rail', 'runway', 'taxi', 'pitch', 'pool')] + [shapely.buffer(np.array([g for g, *_ in prints], dtype=object), np.array([w for _, w, _ in prints]) + 2), shapely.buffer(np.array(holes, dtype=object), 2)]
-                                     + [np.array([g.buffer(16 if t.get('name') in sites.BRIDGES else 3) for g, t in zip(L.geometry, lt) if isbridge(t) and RC.get(t.get('highway'), '')[:1] == ('path',)], dtype=object)]))
+                                     + [np.array([g.buffer(sites.BRIDGES[t['name']].clear if t.get('name') in sites.BRIDGES else 3) for g, t in zip(L.geometry, lt) if isbridge(t) and RC.get(t.get('highway'), '')[:1] == ('path',)], dtype=object)]))
 def clear(p, keep_off=1.2):
     """Points on open ground: not in the road, in water, under a viaduct or in a building."""
     g = shapely.points(p); bad = np.zeros(len(p), bool)

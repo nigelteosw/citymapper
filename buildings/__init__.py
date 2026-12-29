@@ -18,7 +18,7 @@ def build(id, z=0.):
     import numpy as np
     import shapely
     o = catalogue.outlines()[id]
-    if id in BRIDGES: return BRIDGES[id].build(np.array(o['line']), lambda x, y: z)
+    if id in BRIDGES: return BRIDGES[id].build([np.array(v) for v in o['line']] if BRIDGES[id].ways else np.array(o['line']), lambda x, y: z)
     if 'canopy' in o:
         from .landmarks.supertrees import supertree
         return supertree(*o['canopy'], z)

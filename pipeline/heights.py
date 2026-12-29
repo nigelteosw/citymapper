@@ -62,7 +62,7 @@ h_hdb = np.where(B.carpark, hl * 2.9 + 1.2, from_lev(hl, 2.8, kv) + hdb_extra)
 # calibrate the raster on non-HDB buildings with known heights, 5-fold held out
 mh, big = B.mh.values, B.area.values > 60
 known = np.where(np.isnan(tag), h_lev, tag)
-fit = (B.src == 'osm').values & big & (B.mp.values > .3) & ~np.isnan(mh) & ~np.isnan(known) & (mh < 85) & ~np.isin(kv, ['roof', 'construction', 'tank'])
+fit = (B.src == 'osm').values & ~B.doubt.values.astype(bool) & big & (B.mp.values > .3) & ~np.isnan(mh) & ~np.isnan(known) & (mh < 85) & ~np.isin(kv, ['roof', 'construction', 'tank'])
 x, y = mh[fit], known[fit]
 fold = np.random.default_rng(1).integers(0, 5, len(x)); pred = np.zeros(len(x))
 iso = lambda: IsotonicRegression(out_of_bounds='clip')

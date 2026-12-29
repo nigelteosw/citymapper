@@ -5,7 +5,7 @@ import numpy as np
 import shapely
 from ..catalogue import tower
 from ..kit.mall import clean, grow
-from ..kit.shapes import _cap, _edges, _lathe, _quad
+from ..kit.shapes import _edges, _lathe, _quad
 from ..kit.tower import DARK, PUNCHED
 
 

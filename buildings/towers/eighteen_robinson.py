@@ -1,6 +1,5 @@
 """18 Robinson, 180 m, 2019: a faceted silver glass tower held clear of its sloping glass base on a few struts, with a garden of
-trees in the gap and a slanting underside.
-At night the garden gap glows warm."""
+trees in the gap and a slanting underside."""
 import numpy as np
 import shapely
 from ..catalogue import tower

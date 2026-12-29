@@ -1,6 +1,5 @@
 """Oasia Hotel Downtown, 193 m, 2016: a red mesh tower overgrown with creepers. Green rounded corners, red screens between them,
-great open sky terraces one can see into, and a red open cap that curves in at the top.
-At night the terraces and the cap glow warm."""
+great open sky terraces one can see into, and a red open cap that curves in at the top."""
 import numpy as np
 import shapely
 from ..catalogue import tower

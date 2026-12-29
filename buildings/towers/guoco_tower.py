@@ -1,6 +1,5 @@
 """Guoco Tower, 290 m, 2016: Singapore's tallest, navy blue glass. A broad office tower that leans in as it rises to a sloping shoulder
-at about 190 m, a slim slab of flats over its north half, and a crown of upright fins that steps up to one end. A hotel block to the west.
-At night the fins of the crown are lit."""
+at about 190 m, a slim slab of flats over its north half, and a crown of upright fins that steps up to one end. A hotel block to the west."""
 import numpy as np
 import shapely
 from ..catalogue import tower

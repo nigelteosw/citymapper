@@ -1,6 +1,5 @@
 """OUE Downtown Tower 1 (the old DBS Tower One), 201 m, 1975, re-clad 2016: a square dark glass tower cut into four stacked boxes by
-deep open slots, with dark upright fins running through them, over a long glass shopping gallery.
-At night the slots and the top are lit."""
+deep open slots, with dark upright fins running through them, over a long glass shopping gallery."""
 import numpy as np
 import shapely
 from ..catalogue import tower

@@ -1,6 +1,6 @@
 """Capital Tower, 254 m, 2000: a grey granite shaft striped with dark glass, cornices at 163 and 190 m, a curved dark glass top that
 draws inwards and an open louvred cap. A round canopy sticks out half-way up the banded face.
-At night the louvred cap is lit from inside."""
+At night the top is lit warm, with a red patch high up."""
 import numpy as np
 import shapely
 from ..catalogue import tower

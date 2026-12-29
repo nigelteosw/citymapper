@@ -1,6 +1,6 @@
 """Customs House, 1960s: two low white decks with long dark windows on a pier of dark piles. The harbour control tower beside it,
 a slim white shaft with an eight-sided glass cab, is what one notices.
-At night the decks and the cab are lit."""
+At night the decks glow warm."""
 from ..catalogue import tower
 from ..kit.mall import clean
 from ..kit.tower import BANDS, DARK

@@ -30,7 +30,7 @@ def openings(g, near, z0, z1, ground, light):
     level = []
     for line, half, p, hid, mapped in near:
         on = shapely.intersection(shapely.buffer(line, half - .4, cap_style='flat'), g)
-        if on.area < 4: continue                                         # the lanes only touch it
+        if on.area < 2.5: continue                                         # the lanes only touch it
         across = shapely.intersection(line, g).length > 3
         c = shapely.get_coordinates(shapely.segmentize(on, 5)); lo, hi = float(p[:, 2].min()), float(p[:, 2].max()); land = ground(c[:, 0], c[:, 1]); low = lo - float(land.max()) < 2.5
         hid = hid and hi < float(land.min()) - CLEAR                       # a tunnel this near the surface is at its mouth, and needs its full headroom
@@ -80,7 +80,7 @@ def find(B, rows, ground):
         z0, z1 = g0 + b.base if b.base > 0 else float(z.min()) - .5, g0 + b.h; holes = openings(g, near, z0, z1, ground, roof or b.base > 0)
         if not holes: continue
         if roof or b.base > 0:                                            # it hangs over the ground already: lift it clear, whole
-            under = z1 - .5 if roof and b.base <= 0 else z0; low = [h for _, _, h, land in holes if land and h - under < 9]; up = max([0., *[h - under for h in low]])
+            under = z1 - .5 if roof and b.base <= 0 else z0; low = [h for _, _, h, land in holes if (land or roof) and h - under < 9]; up = max([0., *[h - under for h in low]])
             if up > .05: out[row] = (up, z1 + up, None)
             continue
         over = [h + 3. for _, _, h, land in holes if land]; top = max([z1, *over]) if over and max(over) - 3 > z1 - 1.5 else z1; blocks = split(g, z0, top, holes)      # a low one gets a storey above the road

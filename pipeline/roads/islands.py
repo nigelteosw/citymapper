@@ -28,13 +28,19 @@ def lanes(NET, level):
     return np.array(out, dtype=object)
 
 
-def cut(NET, polys, level):
-    """Takes the islands out of the paving. One that a lane runs over stays paved, since cars would drive across it."""
+def cut(NET, polys, level, junctions=()):
+    """Takes the islands out of the paving between junctions, which are already fitted to the kerbs. One that a lane runs over stays paved, since cars would
+    drive across it, and of the others what lies under a lane does."""
     isle = outlines(); drive = lanes(NET, level); D = shapely.STRtree(drive); i, j = D.query(isle, predicate='intersects'); over = np.zeros(len(isle))
-    np.add.at(over, i, shapely.area(shapely.intersection(isle[i], drive[j]))); share = over / shapely.area(isle); free = isle[share < .12]; tree = shapely.STRtree(free); gone = 0.
+    np.add.at(over, i, shapely.area(shapely.intersection(isle[i], drive[j]))); share = over / shapely.area(isle); free = isle[share < .12]; gone = 0.
+    for keep in (drive, np.asarray(junctions, dtype=object)):
+        if not len(keep): continue
+        i, j = shapely.STRtree(keep).query(free, predicate='intersects')
+        for x, y in zip(np.unique(i), np.split(j, np.flatnonzero(np.diff(i)) + 1) if len(i) else ()): free[x] = shapely.make_valid(shapely.difference(free[x], shapely.union_all(keep[y], grid_size=.01), grid_size=.01))
+    parts = shapely.get_parts(free); parts = parts[(shapely.get_type_id(parts) == 3) & (shapely.area(parts) > SMALL)]; free = parts[2 * shapely.area(parts) / shapely.length(parts) > THIN]; tree = shapely.STRtree(free)
     for c in ROAD:
         p = shapely.make_valid(np.asarray(polys[c], dtype=object)); i, j = tree.query(p, predicate='intersects'); hit = np.unique(i); keep = np.ones(len(p), bool); keep[hit] = False; left = []
         for x, y in zip(hit, np.split(j, np.flatnonzero(np.diff(i)) + 1) if len(i) else ()):
             q = shapely.difference(p[x], shapely.union_all(free[y], grid_size=.01), grid_size=.01); gone += p[x].area - q.area; left += [g for g in shapely.get_parts(q) if g.geom_type == 'Polygon' and g.area > .02]
         polys[c] = [*p[keep], *left]
-    print('islands', len(isle), 'cut out', len(free), 'left paved since a lane crosses them', len(isle) - len(free), 'm2 of paving taken off', round(gone)); return free, isle, share          # for looking at what was done
+    print('islands', len(isle), 'left paved since a lane crosses them', int((share >= .12).sum()), 'pieces cut out', len(free), 'm2 of paving taken off', round(gone)); return free, isle, share          # for looking at what was done

@@ -15,6 +15,8 @@ STEP, SPARE = 2.5, 7.5           # metres between rays, and how far past the gue
 EASE = 8.                       # metres along for each metre an edge moves sideways where one way hands on to the next
 SPILL = 1.                      # metres the smoothed paving may lie outside the edge found
 LANE = 2.8                      # metres: no lane is squeezed narrower than this unless the kerbs themselves are closer
+STEER = 12.
+CROSS = 6                       # samples along a way within which a kerb is seen to change sides
 ISLAND = 15.                    # metres: a kerb close to the line of a one-way road for longer than this is its edge, not an island
 EDGE = .9                       # paint() and the traffic keep the outer lines of an expressway this far inside its sides
 OPEN, JOIN = .45, 170.           # roads that join within so many metres, and are no farther apart in height, have no wall between them
@@ -50,6 +52,11 @@ def taper(u, e, slope=.2):
     for k in range(1, len(e)): e[k] = min(e[k], e[k - 1] + slope * (u[k] - u[k - 1]))
     for k in range(len(e) - 2, -1, -1): e[k] = min(e[k], e[k + 1] + slope * (u[k + 1] - u[k]))
     return e
+
+
+def steer(u, m):
+    """The middle of a lane, held to moving sideways by no more than 1 in STEER: a line that crosses a kerb would throw it from one side to the other."""
+    far = np.abs(u[:, None] - u[None]) / STEER; return ((m[None] + far).min(1) + (m[None] - far).max(1)) / 2
 
 
 class Kerbs:
@@ -212,16 +219,21 @@ class Kerbs:
         ends = defaultdict(list)
         for i, x, y in zip(s.ids, end[:-1], end[1:]):
             if own[x] >= 0: ends[s.N.nodes[i][0]].append((s.heading(i, 0), x, 0)); ends[s.N.nodes[i][-1]].append((s.heading(i, 1), y - 1, 1))
+        flips = []                                                      # a kerb on the left that is next on the right crosses the line, which then runs over an island or a divider: no edge
+        for d in range(-CROSS, CROSS + 1):
+            x = np.arange(max(0, -d), min(n, n - d)); k = x[cand[x] & cand[x + d + n] & (own[x] == own[x + d])]; flips += zip(k, k + d + n)
         for v in ends.values():
             for k, (t, a, e) in enumerate(v):
                 for u, b, f in v[k + 1:]:
                     if -float(t @ u) < .9: continue
                     for q in (0, 1):
                         x, y = a + q * n, b + (1 - q if e == f else q) * n                     # two ways that face each other swap left and right
+                        if cand[x] and cand[(y + n) % (2 * n)]: flips.append((x, (y + n) % (2 * n)))
                         if cand[x] and cand[y] and abs(near[x] - near[y]) < .8:
                             x, y = find(run[x]), find(run[y])
                             if x != y: root[y] = x; long[x] += long[y]
-        cand &= long[[find(k) for k in range(len(long))]][run] > ISLAND / STEP; runs = cand[:n], cand[n:]
+        group = np.array([find(k) for k in range(len(long))]); cand &= long[group][run] > ISLAND / STEP; group = group[run]
+        cand &= ~np.isin(group, [g for x, y in flips if cand[x] and cand[y] for g in (group[x], group[y])]); runs = cand[:n], cand[n:]
         across = [np.where(k, v[0], v[1]) for k, v in zip(runs, sides)]; out = []
         for k, (near, far, what, _, close), other in zip(runs, sides, across[::-1]):
             k = k & (near + other >= room); far, what = np.where(k, near, far), np.where(k, close, what); out.append((np.where(near == far, np.inf, near), far, what))
@@ -267,6 +279,7 @@ class Kerbs:
                 if want.max() > 0:
                     a, b = [np.maximum(raw - e, 0) for raw, e in zip((l, r), s.calm[i][1:])]; short = np.clip(want, 0, a + b) / np.maximum(a + b, 1e-6)
                     s.calm[i] = u, *[e + gaussian_filter1d(short * d, 1.5, mode='nearest') for e, d in zip(s.calm[i][1:], (a, b))]
+                    l, r = s.calm[i][1:]; m = steer(u, (l - r) / 2); s.calm[i] = u, (l + r) / 2 + m, (l + r) / 2 - m
         return s.calm[i]
 
 

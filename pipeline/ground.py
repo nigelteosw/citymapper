@@ -92,7 +92,7 @@ for i, (g, t) in enumerate(zip(L.geometry, lt)):
     ribbons[(c, round(w, 1))] += [g] if whole else [shapely.ops.substring(g, a, b) for a, b in parts]
 for (c, w), gs in ribbons.items():
     polys[c] += list(shapely.buffer(np.array(gs), w / 2, quad_segs=2, cap_style='round'))
-junctions.shape(NET, polys, level_parts); islands.cut(NET, polys, level_parts)
+islands.cut(NET, polys, level_parts, junctions.shape(NET, polys, level_parts))
 
 # --- lane lines. Each quad runs along one stretch of carriageway and carries what the shader needs to paint it:
 # phase of the dashes (12 m cycle), lanes, half width, style, and stop lines at either end.

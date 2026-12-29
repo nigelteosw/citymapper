@@ -257,6 +257,7 @@ def bake(ij):
         v = shapely.get_coordinates(ref); gz = TERR(v[:, 0], v[:, 1]); g0, gmin = float(np.median(gz)), float(gz.min())
         top = g0 + b.h; bot = g0 + b.base if b.base > 0 else gmin - .5
         up, tall, blocks = PASS.get(r, (0, top, None)); top = tall; bot += up      # a main road runs through
+        if blocks == []: continue
         if blocks: parts = [p for p in shapely.get_parts(shapely.union_all([p for p, _, z in blocks if z > top - .01], grid_size=.01)) if p.geom_type == 'Polygon' and p.area > 2]
         if b.kind == 'roof' and b.base <= 0: bot = top - .5      # open-sided canopy
         shape = t.get('roof:shape', 'flat'); pitched = 'roof:shape' not in t and HOUSE[r] and b.base <= 0

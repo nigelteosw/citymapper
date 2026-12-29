@@ -9,9 +9,8 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 import geopandas as gpd
 import mapbox_earcut as earcut
-from models import icons
-from models import landmarks
 import lights
+import sites
 from roads import passages
 from split import BAKED, pack
 import numpy as np
@@ -186,14 +185,14 @@ def ll(g):
 
 def init():
     global TERR, B, BT, G, PT, DT, DM, PI, TR, TM
-    TERR = Terrain(); landmarks.load()
+    TERR = Terrain(); sites.load()
     B = gpd.read_parquet(f'{WORK}/buildings.parquet').reset_index(drop=True)
     G = pickle.load(open(f'{WORK}/ground.pkl', 'rb'))
     c = shapely.get_coordinates(shapely.centroid(B.geometry.values)); BT = np.floor((c - [X0, Y0]) / TILE).astype(int)
     PT = {k: shapely.STRtree(v) for k, v in G['polys'].items() if len(v)}
     global HOUSE, PARENTS; PARENTS = set(B.parent[B.keep].tolist()); SX = pickle.load(open(f'{WORK}/street.pkl', 'rb')); HOUSE = SX['house']; global COOL; COOL = np.load(f'{WORK}/lights.npy')
     DM = np.r_[[d[0] for d in G['decks']], SX['mat']]; global DI, MT, SP; DI = np.r_[np.array([d[2] for d in G['decks']], 'u4'), np.zeros(len(SX['mat']), 'u4')]
-    MT = np.floor((G['marks'][0].mean(1) - [X0, Y0]) / TILE).astype(int); SP = list(landmarks.bridges(SX['named'], TERR)); D = np.concatenate([np.array([d[1] for d in G['decks']]), SX['tris']]); G['D'] = D
+    MT = np.floor((G['marks'][0].mean(1) - [X0, Y0]) / TILE).astype(int); SP = list(sites.bridges(SX['named'], TERR)); D = np.concatenate([np.array([d[1] for d in G['decks']]), SX['tris']]); G['D'] = D
     DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
     PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
     shapely.prepare(G['SG'])
@@ -235,20 +234,20 @@ def bake(ij):
     bl.append((0x8f8d88 | KIND.index('infra') << 24, 0x8f8d88 | 4 << 24, 0, 0)); meta.append(0)
     for r in rows:
         b = B.iloc[r]; t = json.loads(b.t)
-        own = landmarks.key(b.osm, b.geometry)
-        if own in landmarks.OWNED:
+        own = sites.key(b.osm, b.geometry)
+        if own in sites.OWNED:
             gz = float(TERR(b.geometry.centroid.x, b.geometry.centroid.y))
-            core = landmarks.core(own, b.geometry); floors, year = landmarks.FACTS.get(own, (0, 0))
+            core = sites.core(own, b.geometry); floors, year = sites.FACTS.get(own, (0, 0))
             for p in shapely.get_parts(core) if core is not None else ():
-                for q in rings(p): n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]]); low = float(TERR(q[:, 0], q[:, 1]).min()); WZ0 += [(low if own in landmarks.malls.SLOPING else gz) - 1] * n; WZ1 += [gz + 4.6] * n; WB += [0] * n; WL += [1.] * n
-            for piece in landmarks.build(own, b.geometry, b.h, gz):
-                name = [landmarks.name(own, t), t.get('addr:street', ''), '', b.osm, *ll(b.geometry)]
-                if isinstance(piece, icons.Walls):          # the renderer draws windows on these
+                for q in rings(p): n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]]); low = float(TERR(q[:, 0], q[:, 1]).min()); WZ0 += [(low if sites.sloping(own) else gz) - 1] * n; WZ1 += [gz + 4.6] * n; WB += [0] * n; WL += [1.] * n
+            for piece in sites.build(own, b.geometry, gz):
+                name = [sites.name(own, t), t.get('addr:street', ''), '', b.osm, *ll(b.geometry)]
+                if isinstance(piece, sites.Walls):          # the renderer draws windows on these
                     n = len(piece.seg); W.append(piece.seg); WZ0 += list(piece.z0); WZ1 += list(piece.z1); WB += [len(bl)] * n; WL += list(piece.z1 - piece.z0)
-                    bl.append((piece.rgb | KIND.index(b.kind) << 24 | 1 << 30 | int(COOL[r]) << 28, landmarks.source(own, b.s) << 24, int(round(b.h * 10)) | piece.floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16)); meta.append(name); continue
+                    bl.append((piece.rgb | KIND.index(b.kind) << 24 | 1 << 30 | int(COOL[r]) << 28, sites.source(own, b.s) << 24, int(round(b.h * 10)) | piece.floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16)); meta.append(name); continue
                 rgb, tr, *lod = piece
                 RT.append(tr); RB += [len(bl)] * len(tr); RL += (lod or [30.]) * len(tr)
-                bl.append((rgb | KIND.index('other') << 24 | 3 << 30, rgb | landmarks.source(own, b.s) << 24 | 1 << 30, int(round(b.h * 10)) | floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16))
+                bl.append((rgb | KIND.index('other') << 24 | 3 << 30, rgb | sites.source(own, b.s) << 24 | 1 << 30, int(round(b.h * 10)) | floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16))
                 meta.append(name)
             continue
         geom = shapely.simplify(b.geometry, .12)

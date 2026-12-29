@@ -192,7 +192,7 @@ def init():
     c = shapely.get_coordinates(shapely.centroid(B.geometry.values)); BT = np.floor((c - [X0, Y0]) / TILE).astype(int)
     PT = {k: shapely.STRtree(v) for k, v in G['polys'].items() if len(v)}
     global HOUSE, PARENTS; PARENTS = set(B.parent[B.keep].tolist()); SX = pickle.load(open(f'{WORK}/street.pkl', 'rb')); HOUSE = SX['house']; global COOL; COOL = np.load(f'{WORK}/lights.npy')
-    DM = np.r_[[d[0] for d in G['decks']], SX['mat']]; global DI, MT, SP; DI = np.r_[np.array([d[2] for d in G['decks']], 'u4'), np.zeros(len(SX['mat']), 'u4')]
+    DM = np.r_[[d[0] for d in G['decks']], SX['mat']]; global DI, MT, SP; DI = np.r_[np.array([d[2] for d in G['decks']], 'u4'), np.zeros(len(SX['mat']), 'u4')]; global FAR; FAR = np.r_[np.zeros(len(G['decks']), bool), SX['far']]
     MT = np.floor((G['marks'][0].mean(1) - [X0, Y0]) / TILE).astype(int); SP = list(sites.bridges(SX['named'], TERR)); D = np.concatenate([np.array([d[1] for d in G['decks']]), SX['tris']]); G['D'] = D
     DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
     PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
@@ -331,7 +331,7 @@ def bake(ij):
         s.tris(ROOF, np.concatenate(RT), np.zeros(len(RB), int), np.array(RB), np.array(RL))
     k = np.nonzero((DT[:, 0] == i) & (DT[:, 1] == j))[0]
     if len(k):
-        lod = np.array([{3: 6, 16: 5, 32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6, 46: 4, 47: 3, 48: 4, 49: 1, 50: 1.5}[m] for m in DM[k]], float); lod[DI[k] >> 27 & 1 > 0] = 4
+        lod = np.array([{3: 6, 16: 5, 32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6, 46: 4, 47: 3, 48: 4, 49: 1, 50: 1.5}[m] for m in DM[k]], float); lod[DI[k] >> 27 & 1 > 0] = 4; lod[FAR[k]] = 10
         s.tris(ROOF, G['D'][k], DM[k], DI[k], lod)
     pk = np.floor((PI[:, :2] - [X0, Y0]) / TILE).astype(int); k = PI[(pk[:, 0] == i) & (pk[:, 1] == j)]
     if len(k):

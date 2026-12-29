@@ -206,6 +206,7 @@ nd = nb = astray = 0; named, tips = defaultdict(list), defaultdict(list)        
 for i in ds:
     if title(i): tips[title(i)] += [pts[i][0], pts[i][-1]]
 for n, v in tips.items(): v = np.array(v); far = np.hypot(*(v[:, None] - v[None]).transpose(2, 0, 1)); tips[n] = v[list(np.unravel_index(far.argmax(), far.shape))]
+beside = [shapely.LineString(pts[i]).buffer(18) for i in ds if title(i)]; shown = []             # the decks of those bridges, and the footways along them, are drawn from as far away as their steel
 for i in [*use, *fixed]:
     p = pts[i]; t = lt[i]
     if i in fixed: q, u, zz = fixed[i]; z = np.zeros(2); ids, s = nl[i][:2], u[[0, -1]]
@@ -237,7 +238,9 @@ for i in [*use, *fixed]:
             quad(TREAD, (*r[a], hi), (*r[a + 1], hi), (*l[a + 1], hi), (*l[a], hi)); quad(SIDE, (*r[e], lo), (*l[e], lo), (*l[e], hi), (*r[e], hi))
         for e in (l, r): strip(SIDE, e, h - .35, e, h + .12)
         strip(SIDE, l, h - .35, r, h - .35); nb += 1
-    else: slab(DECK, q, zz, half, np.maximum(zz - T(q[:, 0], q[:, 1]) + .4, .3) if i in fixed and not yes(t, 'bridge') else .55 if rise.max() > 1 or i in fixed else .3, SIDE); nd += 1
+    else:
+        k = len(tris); slab(DECK, q, zz, half, np.maximum(zz - T(q[:, 0], q[:, 1]) + .4, .3) if i in fixed and not yes(t, 'bridge') else .55 if rise.max() > 1 or i in fixed else .3, SIDE); nd += 1
+        if i in ds and any(shapely.LineString(q).within(z) for z in beside): shown += [k, len(tris)]
     if name: named[name].append(np.c_[q, zz]); continue
     if i in joined:
         k = np.nonzero(zz - T(q[:, 0], q[:, 1]) > .6)[0]
@@ -295,4 +298,7 @@ house = B.kind.values == 'landed'; house[small[np.unique(shapely.STRtree(R).quer
 print('houses', int(house.sum()))
 D = np.round(np.array(tris, 'f8'), 3); print('triangles', len(D), 'posts', len(posts))
 posts = np.array(posts, 'f8'); stand = passages.clear(posts); print('posts taken out of the road', (~stand).sum(), 'of', len(stand)); posts = posts[stand]
-pickle.dump(dict(tris=D, mat=np.array(tm), posts=posts, house=house, named=dict(named)), open(f'{WORK}/street.pkl', 'wb'))
+mark = np.zeros(len(D), bool)
+for a, b in zip(shown[::2], shown[1::2]): mark[a:b] = True
+print('landmark bridge decks', len(shown) // 2, 'triangles', mark.sum())
+pickle.dump(dict(tris=D, mat=np.array(tm), far=mark, posts=posts, house=house, named=dict(named)), open(f'{WORK}/street.pkl', 'wb'))

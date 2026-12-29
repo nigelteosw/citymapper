@@ -33,6 +33,9 @@ for i in use:
 P, V, W, S = map(np.concatenate, (P, V, W, S)); single = np.array([one(T[i]) for i in W]); i, k, off, z, _ = match(P, V, single, 15); best = np.full(len(P), 99.); order = np.argsort(-off); best[i[order]] = off[order]; piece = np.full(len(P), -1); piece[i[order]] = k[order]
 for c in range(3):
     m = np.array([CLASS[T[w]['highway']] == c for w in W]); v = best[m]; print(f'{NAME[c]:8} {km[NAME[c]]:6.0f} km of OpenStreetMap | off by half {np.median(v):.2f} m, 90% {np.percentile(v, 90):.2f} | per cent of length: within 2 m {100 * np.average(v < 2, weights=S[m]):.1f}, over 4 m {100 * np.average((v > 4) & (v < 99), weights=S[m]):.2f}, none within 15 m {100 * np.average(v == 99, weights=S[m]):.2f}')
+close = defaultdict(list)      # every finished road beside each point, since two may run together
+for p, q, o in zip(i, k, off):
+    if o < 5: close[p].append(q)
 cut = np.r_[0, np.nonzero(np.diff(W))[0] + 1, len(W)]
 for x, y in zip(cut[:-1], cut[1:]):
     w = W[x]; c = CLASS[T[w]['highway']]; v = best[x:y]
@@ -43,7 +46,7 @@ for x, y in zip(cut[:-1], cut[1:]):
     seen = piece[x:y][(v < 5)]
     if len(seen) and S[x:y].sum() > 25:
         h = Counter(lanes[own[seen]].tolist()); have, n = h.most_common(1)[0]
-        if have != want: fault('lanes', w, P[(x + y) // 2], abs(have - want), want=want, have=int(have), metres=round(float(S[x:y].sum())))
+        if have != want and np.mean([any(lanes[own[q]] == want for q in close[p]) for p in range(x, y)]) < .5: fault('lanes', w, P[(x + y) // 2], abs(have - want), want=want, have=int(have), metres=round(float(S[x:y].sum())))
 
 # 2. which passes over which
 def level(t):
@@ -65,7 +68,7 @@ for s in (0, 1):
 gap = []
 for n, (hi, lo) in enumerate(who):
     if n not in found[0] or n not in found[1]: continue
-    a_, b_ = [[h for o, h in f[n] if o < min(x[0] for x in f[n]) + 1.5] for f in found]; g = max(a_) - min(b_); gap.append(g)
+    a_, b_ = [[h for o, h in f[n]] for f in found]; g = max(a_) - min(b_); gap.append(g)
     if g < 4.6: fault('order' if g < 1 else 'low', hi, Q[n], 4.6 - g, over=round(float(max(a_)), 1), under=round(float(min(b_)), 1), other=int(L.osm.iloc[lo]), other_name=said(T[lo]), other_highway=T[lo]['highway'])
 gap = np.array(gap); print('crossings at two levels', len(who), 'compared', len(gap), '| under 1 m apart', int((gap < 1).sum()), '| 1 to 4.6 m', int(((gap >= 1) & (gap < 4.6)).sum()), '| median', round(float(np.median(gap)), 1))
 

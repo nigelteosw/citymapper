@@ -36,6 +36,7 @@ class Bores:
         good = lambda i: len(s.xy[i]) == len(nodes[i]) and (k := kind(tags[i])) and k[0] in ('express', 'major', 'minor')
         s.under = {i for i, t in enumerate(tags) if tunnel(t) and good(i)}; s.fast = {i for i in range(len(tags)) if good(i) and kind(tags[i])[0] == 'express' and tags[i].get('oneway') != '-1'}
         s.lanes_beside(); near = s.under | {j for n in {n for i in s.under for n in (nodes[i][0], nodes[i][-1])} for j in s.start[n] + s.stop[n]}
+        s.slow = {i for i in near if not s.tags[i]['highway'].startswith('motorway') and i not in s.slips}; s.smooth(s.slow, {}); near = near - s.slow      # slow roads keep to the map: the long curves of an expressway, taken again and again, pull a small loop into a point
         main = {i for i in near if i not in s.slips}; s.smooth(main, {}); s.part(); s.smooth(near - main, s.want)
         for turn in range(8): s.smooth(near, {}, s.apart()); print('apart', (lambda q: (np.percentile(q[q > .1], [50, 90, 100]).round(1), int((q > .5).sum() * STEP)))(np.concatenate([np.hypot(*m.T) for m in s.left_over.values()])))
         s.part(); s.ends(); tips = {s.nodes[i][-1 if s.beside[i][0] else 0] for i in s.slips}      # the main roads have moved, so their slip roads are laid beside them anew, and what these lead on to follows
@@ -220,14 +221,14 @@ class Bores:
             own[i] = row, [s.nodes[i][c] if c >= 0 else None for c in own_n]
         P, W = np.array(P), np.array(W); runs = [r for r, _ in own.values()]; a, b = defaultdict(list), defaultdict(list)
         for r in runs: a[r[0]].append(r); b[r[-1]].append(r)
-        D3, G = [], []; big = {id(own[i][0]) for i in own if s.tags[i]['highway'] == 'motorway'}
-        def bend(c, g): v = [tuple(c[k:k + 4]) for k in range(len(c) - 3) if len(set(c[k:k + 4])) == 4]; D3.extend(v); G.extend([s.STIFF * (30 if g else 1)] * len(v))       # the faster a road, the longer its curves
-        for r in runs: bend(r, id(r) in big)
+        D3, G = [], []; stiff = {id(own[i][0]): 30 if s.tags[i]['highway'] == 'motorway' else s.GENTLE if i in s.slow else 1 for i in own}
+        def bend(c, g): v = [tuple(c[k:k + 4]) for k in range(len(c) - 3) if len(set(c[k:k + 4])) == 4]; D3.extend(v); G.extend([s.STIFF * g] * len(v))       # the faster a road, the longer its curves
+        for r in runs: bend(r, stiff[id(r)])
         dirn = lambda r, e: (lambda v: v / max(np.hypot(*v), 1e-9))(P[r[min(3, len(r) - 1)]] - P[r[0]] if e == 0 else P[r[-1]] - P[r[max(-4, -len(r))]])
         for n in set(a) & set(b):
             for r in b[n]:
                 for q in a[n]:
-                    if r is not q and dirn(r, 1) @ dirn(q, 0) > .8: bend(r[-3:] + q[1:3], id(r) in big and id(q) in big)
+                    if r is not q and dirn(r, 1) @ dirn(q, 0) > .8: bend(r[-3:] + q[1:3], min(stiff[id(r)], stiff[id(q)]))
         x = P.copy(); n = len(P); T = np.array(D3) if D3 else np.zeros((0, 4), int); l = [np.maximum(np.hypot(*(P[T[:, k + 1]] - P[T[:, k]]).T), .3) for k in range(3)]
         # change of curvature: difference of the two second derivatives over uneven steps
         c0 = 2 / (l[0] * (l[0] + l[1])); c1 = -2 / (l[0] * l[1]); c2 = 2 / (l[1] * (l[0] + l[1])); e0 = 2 / (l[1] * (l[1] + l[2])); e1 = -2 / (l[1] * l[2]); e2 = 2 / (l[2] * (l[1] + l[2])); r = np.arange(len(T))
@@ -236,7 +237,7 @@ class Bores:
             f = splu((K + diags(W)).tocsc()); x = np.c_[f.solve(W * P[:, 0]), f.solve(W * P[:, 1])]; far = np.hypot(*(x - P).T); W = W * np.where((W >= .3) & (far > 1.2), (far / 1.2) ** 2, 1.)
         s.moved = getattr(s, 'moved', []) + [far[W >= .3]]
         for i, (row, names) in own.items(): s.xy[i] = x[row]; s.nodes[i] = [m if m is not None else s.fresh() for m in names]
-    STIFF = 3e6
+    STIFF, GENTLE = 3e6, 1e-3
 
     def off(s, i, u):
         """How far points of an open way are from the tunnel it leads to."""

@@ -15,6 +15,7 @@ import osmium
 import pandas as pd
 import shapely
 from scipy import sparse
+from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import splu
 from roads import bores, signs
 from roads.posts import Roadside
@@ -159,6 +160,8 @@ def junctions(E):
         if o.tags['highway'] == 'traffic_signals' or o.tags.get('crossing') == 'traffic_signals': sig.append(to_svy.transform(o.lon, o.lat))
     tree = shapely.STRtree(shapely.points(np.array(sig))); real = [n for n, es in ends.items() if len(es) > 2 and max(E[j][3][0] for j, *_ in es) < 2 or len(es) > 2 and any(E[j][3][0] < 2 for j, *_ in es)]
     near = tree.query(shapely.points(np.array([xy[n][:2] for n in real])), predicate='dwithin', distance=28)[0]; lit = {real[k] for k in near}
+    was = shapely.STRtree(shapely.points(np.array([xy[n][:2] for n in lit]))); more = lit_too(); more = more[np.setdiff1d(np.arange(len(more)), was.query(shapely.points(more), predicate='dwithin', distance=60)[0])]
+    lit |= {real[k] for k in shapely.STRtree(shapely.points(more)).query(shapely.points(np.array([xy[n][:2] for n in real])), predicate='dwithin', distance=28)[0]}; print('junctions lit from LTA alone', len(more))
     # one junction of dual carriageways is several nodes joined by short stubs
     up = {n: n for n in lit}
     def root(n):
@@ -304,6 +307,17 @@ def vias(E, trim, routes):
     print('ways through big junctions', len(routes), 'by points they must pass', dict(sorted(count.items()))); return out
 
 
+def approaches(E, trim, phase, light, still):
+    """Where traffic stops for lights: x, y, z, which way it is heading, which junction's lights (0 to n), and its turn there, as in traffic.bin; then half the road's width."""
+    out = []
+    for j, (a, b, p, w) in enumerate(E):
+        for e in (0, 1):
+            if j in still or not phase[j, e] or not e and w[3]: continue
+            q = p if e else p[::-1]; s = np.r_[0, np.cumsum(np.hypot(*np.diff(q[:, :2], axis=0).T))]; at = lambda u: np.array([np.interp(u, s, q[:, c]) for c in range(3)]); c = max(s[-1] - trim[j, e], 0); d = at(c)[:2] - at(max(c - 8, 0))[:2] if c > 1 else q[-1, :2] - q[0, :2]
+            out.append((*at(c), math.atan2(d[1], d[0]), light.get(b if e else a, 0), phase[j, e], w[4] / 8))
+    return np.array(out)
+
+
 def cols(*parts):
     """Integer columns, delta coded, low bytes then high bytes of all of them. Undone by `columns` in src/street/traffic.ts."""
     v = np.concatenate([np.diff(np.asarray(p, 'i8'), prepend=0) for p in parts]).astype('<i4').view('<u4'); z = (v << np.uint32(1)) ^ np.where(v >> np.uint32(31), np.uint32(0xffffffff), np.uint32(0))
@@ -316,7 +330,9 @@ def write(name, head, body):
 
 
 def traffic(E):
+    """Writes the roads. Returns their checksum, and where traffic stops for lights."""
     trim, phase, light, inner = junctions(E); E, light, still, bans, routes = knit(E, trim, phase, light, inner); trim = ease(E, trim, phase, still); via = vias(E, trim, routes)
+    stops = approaches(E, trim, phase, light, still)
     key = lambda q: (int(q[2][0, 1] // 500), int(q[2][0, 0] // 500)); order = sorted(range(len(E)), key=lambda j: key(E[j])); E = [E[j] for j in order]; trim, phase = trim[order], phase[order]; inner = {k for k, j in enumerate(order) if j in inner}; still = {k for k, j in enumerate(order) if j in still}
     ids = {}; pts = []
     for a, b, p, _ in E:
@@ -332,7 +348,7 @@ def traffic(E):
                 V[:, 0], V[:, 1], q4(V[:, 2]), q4(V[:, 3]), q10(V[:, 4]), np.round(V[:, 5] * 1000), q4(V[:, 6]), q4(V[:, 7]))
     km = np.array([np.hypot(*np.diff(p[:, :2], axis=0).T).sum() for _, _, p, _ in E]) / 1000
     print('roads', len(E), 'km', km.sum().round(), 'by class', [round(km[A[:, 0] == c].sum()) for c in range(3)], 'junctions with lights', len(set(light.values())))
-    return write('traffic.bin', [0x33524654, len(pts), len(E), len(m), len(bans), len(V)], body)
+    return write('traffic.bin', [0x33524654, len(pts), len(E), len(m), len(bans), len(V)], body), stops
 
 
 def feet(p, N, lines, tree):
@@ -352,12 +368,15 @@ def feet(p, N, lines, tree):
 PARAPET, TALL = 1., [6., 8.5, 10.2, 12.]              # TALL: lamps by class of road, as in src/street/lamps.ts
 
 
-def lamps(side):
+def network():
+    N = [w for w in pickle.load(open(f'{WORK}/network.pkl', 'rb')).values() if w['cls'] != 'rail' and not w['roof']]; lines = np.array([shapely.linestrings(w['xy']) for w in N]); return N, lines, shapely.STRtree(lines)
+
+
+def lamps(side, NET):
     """Lamps stand where LTA says, unless the road drawn there is in the way: then at its nearest edge. Each leans over its nearest road, and takes that road's height if it is on a bridge."""
     g = json.load(open(f'{RAW}/lta_lamppost.geojson'))['features']; c = np.array([f['geometry']['coordinates'][:2] for f in g]); x, y = to_svy.transform(c[:, 0], c[:, 1]); p = np.unique(np.round(np.c_[x, y], 2), axis=0)
-    N = [w for w in pickle.load(open(f'{WORK}/network.pkl', 'rb')).values() if w['cls'] != 'rail' and not w['roof']]; lines = np.array([shapely.linestrings(w['xy']) for w in N]); tree = shapely.STRtree(lines)
-    z, turn, size, on = feet(p, N, lines, tree); q, far = side.place(p, z, np.where(on, .15, .4)); m = np.nonzero(far > 0)[0]; keep = ~np.isnan(far)
-    z1, turn1, size1, on1 = feet(q[m], N, lines, tree); deck = on[m]; z[m] = np.where(deck, np.where(on1, np.maximum(z1, z[m]), z[m]), T(*q[m].T) + .1);      # one on the ground stays there, though a bridge may be near
+    z, turn, size, on = feet(p, *NET); q, far = side.place(p, z, np.where(on, .15, .4)); m = np.nonzero(far > 0)[0]; keep = ~np.isnan(far)
+    z1, turn1, size1, on1 = feet(q[m], *NET); deck = on[m]; z[m] = np.where(deck, np.where(on1, np.maximum(z1, z[m]), z[m]), T(*q[m].T) + .1);      # one on the ground stays there, though a bridge may be near
     turn[m] = turn1; size[m] = np.where(size1 < 0, size[m], size1); p = q
     # a lamp that had to move is left out where another already lights the spot
     P = shapely.STRtree(shapely.points(p)); a, b = P.query(shapely.points(p[m]), predicate='dwithin', distance=9.); a = m[a]
@@ -375,9 +394,62 @@ def lamps(side):
     return write('lamps.bin', [0x31504d4c, len(p)], cols(q(p[:, 0] * 8), q(p[:, 1] * 8), q((z + 60) * 20), q(turn / math.pi * 128) & 255, size[k]))
 
 
+HEADS = {'Ground Signal': (0, 180), 'Ground Signal (with Green Man +)': (0, 180), 'Miniature Ground Signal': (0, 180), 'Overhead Signal': (1, 90), 'Ovelhead Signal Centre Median': (1, -90), 'Pedestrian Signal': (2, 180), 'Pedestrian Signal with Intergrated Count Down Timer': (2, 180),
+         'Bicycle Crossing Signal': (2, 180), 'RAG': (3, 0), 'Green Filter Arrow Signal': (4, 0)}
+"""LTA's names, as spelt there -> which kind of head, and how far left of its bearing the people it is for are going. LTA does not say what a bearing means. Beside
+the stop lines, those of posts and walkers' signals turn out to be the way they face, overhead ones the way their arm reaches, and arrows the way traffic goes."""
+
+
+def serve(p, way, kind, A):
+    """Which of the places where traffic stops (A, from approaches) each signal is for, or -1. `way` is where the people it is for are going: drivers see it
+    at the line or across the junction, and walkers see it across the road, where it goes with the traffic alongside them."""
+    out = np.full(len(p), -1); T_ = shapely.STRtree(shapely.points(A[:, :2])); i, j = T_.query(shapely.points(p), predicate='dwithin', distance=75); d = (way[i] - A[j, 3] + math.pi) % (2 * math.pi) - math.pi
+    v = p[i] - A[j, :2]; c, s = np.cos(A[j, 3]), np.sin(A[j, 3]); on = v[:, 0] * c + v[:, 1] * s; off = np.abs(v[:, 1] * c - v[:, 0] * s)
+    walk = kind[i] == 2; near = np.hypot(*v.T); ok = ~walk & (np.abs(d) < 1.) & (on > -8) & (off < A[j, 6] + 16); cost = np.abs(on) * .5 + np.maximum(off - A[j, 6], 0) + np.abs(d) * 25
+    o = np.nonzero(ok)[0]; o = o[np.lexsort((cost[o], i[o]))]; k, first = np.unique(i[o], return_index=True); out[k] = j[o[first]]
+    by = defaultdict(list)
+    for a, b, r, q in zip(i[walk], j[walk], near[walk], d[walk]): by[a].append((r, b, q))
+    for a, L in by.items():
+        r, b, _ = min(L)
+        if r > 45: continue
+        crossed = [(r, b, q) for r, b, q in L if abs(math.cos(q)) < .5 and r < 30]; no = A[min(crossed)[1], 5] if crossed else -1; L = [(-abs(math.cos(q)), r, b) for r, b, q in L if A[b, 4] == A[min(L)[1], 4] and A[b, 5] != no]
+        if L: out[a] = min(L)[2]
+    for a in np.nonzero((out < 0) & (kind != 2))[0]:                       # a head for a way in that the map lacks goes with whoever drives along the same line
+        m = np.nonzero((i == a) & (near < 45))[0] if a in i else []
+        if len(m): b = j[m]; g = A[b[near[m].argmin()], 4]; m = m[A[b, 4] == g]; w = np.abs(np.cos(d[m])); out[a] = j[m[w.argmax()]] if w.max() > .5 else -1
+    return out
+
+
+def lit_too():
+    """Junctions that LTA has traffic lights at and OpenStreetMap does not: the middle of each cluster of signals that face more than one road."""
+    g = [f for f in json.load(open(f'{RAW}/lta_signal.geojson'))['features'] if f['geometry'] and HEADS.get(f['properties']['TYP_NAM'], (2,))[0] < 2]; c = np.array([f['geometry']['coordinates'][:2] for f in g]); p = np.c_[to_svy.transform(c[:, 0], c[:, 1])]
+    h = np.radians([(f['properties']['BEARG_NUM'] or 0) + HEADS[f['properties']['TYP_NAM']][1] for f in g]) * 2; a, b = shapely.STRtree(shapely.points(p)).query(shapely.points(p), predicate='dwithin', distance=28); n, k = connected_components(sparse.coo_matrix((np.ones(len(a)), (a, b)), (len(p),) * 2), False)
+    m = np.bincount(k); one = np.hypot(np.bincount(k, np.cos(h)), np.bincount(k, np.sin(h))) / m; return np.c_[np.bincount(k, p[:, 0]), np.bincount(k, p[:, 1])][(one < .7) & (m > 2)] / m[(one < .7) & (m > 2)][:, None]
+
+
+def signals(side, NET, A):
+    """Traffic lights where LTA has them, each with its turn at the junction, so that what it shows is what the traffic does."""
+    g = [f for f in json.load(open(f'{RAW}/lta_signal.geojson'))['features'] if f['geometry'] and f['properties']['TYP_NAM'] in HEADS]; c = np.array([f['geometry']['coordinates'][:2] for f in g]); x, y = to_svy.transform(c[:, 0], c[:, 1]); p = np.c_[x, y]
+    kind, more = np.array([HEADS[f['properties']['TYP_NAM']] for f in g]).T; way = math.pi / 2 - np.radians([f['properties']['BEARG_NUM'] or 0 for f in g]) + np.radians(more); ap = serve(p, way, kind, A)
+    # heads a step apart share a post, which stands where most of them are
+    a, b = shapely.STRtree(shapely.points(p)).query(shapely.points(p), predicate='dwithin', distance=1.); n, post = connected_components(sparse.coo_matrix((np.ones(len(a)), (a, b)), (len(p),) * 2), False); at = np.array([np.bincount(post, p[:, c]) / np.bincount(post) for c in (0, 1)]).T
+    z, turn, _, on = feet(at, *NET); q, far = side.place(at, z, np.where(on, .15, .5), (4., 8.)); z = np.where(on, z, side.T(*q.T) + .05); keep = ~np.isnan(far); up = side.roof(q, z)
+    arm = np.zeros(len(p)); over = np.nonzero(kind == 1)[0]                 # how far an arm reaches over the road, to the left of the way traffic is going
+    for i in over:
+        v = q[post[i]]; arm[i] = 4. * np.sign(more[i]) * -1
+        if ap[i] >= 0: c = A[ap[i]]; off = -math.sin(c[3]) * (c[0] - v[0]) + math.cos(c[3]) * (c[1] - v[1]); arm[i] *= min(max(abs(off), 2.5), 6.5) / 4
+        if up[post[i]] < 7.2: kind[i] = 0; arm[i] = 0
+    use = keep[post] & (up[post] > 4.2); set_ = ap >= 0; lamp = np.where(set_, A[ap, 4], 0).astype(int); go = np.where(set_, A[ap, 5], 0).astype(int)
+    _, one = np.unique(np.c_[post, kind, np.round(way / .3)], axis=0, return_index=True); use &= np.isin(np.arange(len(p)), one)                      # twin heads side by side are drawn as one
+    print('signals', len(p), 'on posts', n, 'moved off the road', int((far > 0).sum()), 'no place', int((~keep).sum()), 'drawn', int(use.sum()), 'by kind', np.bincount(kind[use]), 'with a turn', [round(float(set_[use & (kind == k)].mean()), 2) for k in range(5)])
+    r = np.nonzero(use)[0]; r = r[np.lexsort((q[post[r], 0] // 250, q[post[r], 1] // 250))]; w = post[r]; v = lambda t: np.round(t).astype(int)
+    return write('signals.bin', [0x31474953, len(r)], cols(v(q[w, 0] * 8), v(q[w, 1] * 8), v((z[w] + 60) * 20), v(way[r] / math.pi * 128) & 255, kind[r], v(arm[r] * 4), lamp[r], go[r]))
+
+
 if __name__ == '__main__':
-    side = Roadside(); E = build(); side.drive(E); v = dict(traffic=traffic(E), lamps=lamps(side), signs=signs.build()); f = f'{OUT}/manifest.json'
+    side = Roadside(); E = build(); side.drive(E); NET = network(); roads, stops = traffic(E); v = dict(traffic=roads, lamps=lamps(side, NET), signals=signals(side, NET, stops), signs=signs.build()); f = f'{OUT}/manifest.json'
     if os.path.exists(f):
         m = json.load(open(f)); m['streets'] = v; raw = json.load(open(f'{RAW}/manifest.json')).get('lta_lamppost.geojson', {}); date = pd.to_datetime(raw.get('updated') or raw.get('fetched') or os.path.getmtime(f'{RAW}/lta_lamppost.geojson') * 1e9).strftime('%-d %b %Y')
         m['sources'] = [s for s in m['sources'] if s[0] != 'LTA lamp posts']; m['sources'].insert(1, ['LTA lamp posts', date])
+        m['sources'] = [s for s in m['sources'] if s[0] != 'LTA traffic signals']; m['sources'].insert(2, ['LTA traffic signals', pd.to_datetime(json.load(open(f'{RAW}/manifest.json'))['lta_signal.geojson']['updated']).strftime('%-d %b %Y')])
         json.dump(m, open(f + '.next', 'w'), separators=(',', ':')); os.replace(f + '.next', f)

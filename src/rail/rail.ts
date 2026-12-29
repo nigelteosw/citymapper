@@ -57,6 +57,22 @@ const CORNER = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-
 }
 `;
 
+const SIGN_SHADER = SIMPLE + /* wgsl */`
+@group(1) @binding(0) var signs: texture_2d<f32>;
+@group(1) @binding(1) var soft: sampler;
+struct SG { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) rel: vec3f, @location(2) @interpolate(flat) shade: vec3f }
+@vertex fn vsSign(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f) -> SG {
+  let rel = p - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz;
+  let lit = sunlight(rel, n) / max(scene.sun.z, 0.02);
+  let shade = ambient(n) + scene.sunCol.rgb * max(dot(n, scene.sun.xyz), 0.0) * lit;
+  return SG(view.vp * vec4f(rel, 1.0), uv, rel, shade);
+}
+@fragment fn fsSign(v: SG) -> @location(0) vec4f {
+  let c = pow(textureSample(signs, soft, v.uv).rgb, vec3f(2.2));
+  return finish(c * mix(v.shade, vec3f(1.0), 0.45) * mix(1.0, 1.15, scene.night), v.rel);
+}
+`;
+
 const STATIC_SHADER = SIMPLE + /* wgsl */`
 struct SIn { @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) col: vec4f }
 @vertex fn vsStatic(v: SIn) -> O {
@@ -101,6 +117,33 @@ class Pile {
 
 const rgba = (hex: string, alpha = 1): [number, number, number, number] => { const c = lin(hex); return [c[0], c[1], c[2], alpha]; };
 
+/** Quads that carry a cell of the station sign atlas (position, normal, atlas uv). */
+class SignPile {
+  a: number[] = [];
+  private v(x: number, y: number, z: number, nx: number, ny: number, nz: number, u: number, v: number) { this.a.push(x, y, z, nx, ny, nz, u, v); }
+  private tri(p: [number, number, number], q: [number, number, number], r: [number, number, number], up: [number, number], uq: [number, number], ur: [number, number], n: [number, number, number]) {
+    this.v(p[0], p[1], p[2], n[0], n[1], n[2], up[0], up[1]); this.v(q[0], q[1], q[2], n[0], n[1], n[2], uq[0], uq[1]); this.v(r[0], r[1], r[2], n[0], n[1], n[2], ur[0], ur[1]);
+  }
+  /** A two-sided sign facing along yaw, shifted offset metres along that direction, width in metres, atlas cell by station index. */
+  sign(cx: number, cy: number, z0: number, z1: number, yaw: number, offset: number, width: number, cell: number) {
+    const cols = 16, rows = 12; if (cell < 0 || cell >= cols * rows) return;
+    const col = cell % cols, row = Math.floor(cell / cols), u0 = col / cols, u1 = (col + 1) / cols, v0 = row / rows, v1 = (row + 1) / rows;
+    const fx = Math.cos(yaw), fy = Math.sin(yaw), lx = -fy, ly = fx, ox = cx + fx * offset, oy = cy + fy * offset, w = width / 2;
+    const BL: [number, number, number] = [ox - lx * w, oy - ly * w, z0];
+    const BR: [number, number, number] = [ox + lx * w, oy + ly * w, z0];
+    const TR: [number, number, number] = [ox + lx * w, oy + ly * w, z1];
+    const TL: [number, number, number] = [ox - lx * w, oy - ly * w, z1];
+    const uvBL: [number, number] = [u0, v1];
+    const uvBR: [number, number] = [u1, v1];
+    const uvTR: [number, number] = [u1, v0];
+    const uvTL: [number, number] = [u0, v0];
+    this.tri(BL, BR, TR, uvBL, uvBR, uvTR, [fx, fy, 0]); this.tri(BL, TR, TL, uvBL, uvTR, uvTL, [fx, fy, 0]);
+    // the same words readable from behind
+    this.tri(BR, BL, TL, uvBR, uvBL, uvTL, [-fx, -fy, 0]); this.tri(BR, TL, TR, uvBR, uvTL, uvTR, [-fx, -fy, 0]);
+  }
+  done(): Float32Array { return new Float32Array(this.a); }
+}
+
 /** Where a route point lies, looking forwards, at a distance in metres (wrapping on a loop, extending at the ends otherwise). */
 function sample(r: Route, s: number, out: { x: number; y: number; z: number; yaw: number; above: boolean }) {
   const L = r.len, P = r.pts, n = P.length; let d = s;
@@ -119,12 +162,13 @@ interface Train { route: Route; stock: Stock; layout: { offset: number; kind: Ki
 export class Rail implements Layer {
   due = false; drawn = 0;
   private r: Renderer; private data: RailData; private table: ShapeTable; private trains: Train[] = [];
-  private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private xrayBuf: GPUBuffer; private staticBuf: GPUBuffer; private pinBuf: GPUBuffer;
-  private normalBind!: GPUBindGroup; private xrayBind!: GPUBindGroup; private staticBind!: GPUBindGroup; private pinBind!: GPUBindGroup;
-  private normalData: Float32Array; private xrayData: Float32Array; private pinData: Float32Array; private stationPins = 0; private pinCount = 0;
+  private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private xrayBuf: GPUBuffer; private staticBuf: GPUBuffer; private pinBuf: GPUBuffer; private signBuf!: GPUBuffer;
+  private normalBind!: GPUBindGroup; private xrayBind!: GPUBindGroup; private staticBind!: GPUBindGroup; private pinBind!: GPUBindGroup; private signBaseBind!: GPUBindGroup; private signOwnBind!: GPUBindGroup;
+  private normalData: Float32Array; private xrayData: Float32Array; private pinData: Float32Array; private stationPins = 0; private pinCount = 0; private signVerts = 0;
   private normalCount = 0; private xrayCount = 0; private normalStat = 0; private xrayStat = 0;
   private lineRgb: Record<string, [number, number, number]> = {};
   private carPipes?: { normal: Record<Way, GPURenderPipeline[]>; xray: Record<Way, GPURenderPipeline>; statNormal: Record<Way, GPURenderPipeline>; statXray: Record<Way, GPURenderPipeline>; pins: Record<Way, GPURenderPipeline> };
+  private signPipes?: Record<Way, GPURenderPipeline>;
   /** Height the tunnel layer and station markers are built for. */
   private defaultLine = '#708270';
 
@@ -166,9 +210,10 @@ export class Rail implements Layer {
     this.pinData = new Float32Array(stationPins.length + Math.max(1, maxCars) * 8); this.pinData.set(stationPins);
     this.pinBuf = device.createBuffer({ label: 'rail pins', size: Math.max(16, this.pinData.byteLength), usage: U.STORAGE | U.COPY_DST });
 
-    // Static geometry: station entrance markers and tunnel portals are drawn normally; tunnel tubes are drawn as a cutaway.
-    const normal = new Pile(), xray = new Pile();
-    this.stationMarkers(normal);
+    // Static geometry: station shells, entrances, signs and tunnel portals are drawn normally; tunnel tubes are drawn as a cutaway.
+    const normal = new Pile(), xray = new Pile(), signPile = new SignPile();
+    this.stationShells(normal, signPile);
+    this.stationMarkers(normal, signPile);
     this.tunnelTubes(xray);
     this.portals(normal);
     const nv = normal.a.length / 10, xv = xray.a.length / 10;
@@ -177,6 +222,9 @@ export class Rail implements Layer {
     both.set(normal.a, 0); both.set(xray.a, normal.a.length);
     this.staticBuf = device.createBuffer({ label: 'rail static', size: Math.max(40, both.byteLength), usage: U.VERTEX | U.COPY_DST });
     device.queue.writeBuffer(this.staticBuf, 0, both);
+    const sd = signPile.done(); this.signVerts = sd.length / 8;
+    this.signBuf = device.createBuffer({ label: 'rail signs', size: Math.max(32, sd.byteLength), usage: U.VERTEX | U.COPY_DST });
+    device.queue.writeBuffer(this.signBuf, 0, sd);
 
     const carLayoutG = r.layerLayout([{ type: 'read-only-storage' }, { type: 'read-only-storage' }], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT);
     this.normalBind = r.layerBind(carLayoutG, [this.shapesBuf, this.normalBuf]);
@@ -185,8 +233,18 @@ export class Rail implements Layer {
     this.staticBind = r.layerBind(statLayout, []);
     const pinLayout = r.layerLayout([{ type: 'read-only-storage' }], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT);
     this.pinBind = r.layerBind(pinLayout, [this.pinBuf]);
+    const signLayout = r.layerLayout([], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT);
+    this.signBaseBind = r.layerBind(signLayout, []);
+    const signTex = this.signTexture();
+    const signOwnLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} }] });
+    this.signOwnBind = device.createBindGroup({ layout: signOwnLayout, entries: [{ binding: 0, resource: signTex.createView() }, { binding: 1, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 }) }] });
+    const signPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [signLayout, signOwnLayout] });
 
     const carModule = device.createShaderModule({ code: CAR_SHADER }), statModule = device.createShaderModule({ code: STATIC_SHADER }), pinModule = device.createShaderModule({ code: PIN_SHADER });
+    const signModule = device.createShaderModule({ code: SIGN_SHADER });
+    const signAttr: GPUVertexBufferLayout = { arrayStride: 32, stepMode: 'vertex', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32x2' }] };
+    const makeSign = (count: number, write: boolean) => device.createRenderPipelineAsync({ layout: signPipeLayout, vertex: { module: signModule, entryPoint: 'vsSign', buffers: [signAttr] },
+      fragment: { module: signModule, entryPoint: 'fsSign', targets: [{ format: r.fmt }] }, primitive: { cullMode: 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: write, depthCompare: 'greater-equal' } });
     const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
     const attr: GPUVertexBufferLayout = { arrayStride: 40, stepMode: 'vertex', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32x4' }] };
     const make = (module: GPUShaderModule, layout: GPUBindGroupLayout, vs: string, fs: string, count: number, depth: GPUCompareFunction, write: boolean, buffers: GPUVertexBufferLayout[]) =>
@@ -200,22 +258,107 @@ export class Rail implements Layer {
       const sn = { quick: await make(statModule, statLayout, 'vsStatic', 'fs', 1, 'greater-equal', true, [attr]), smooth: await make(statModule, statLayout, 'vsStatic', 'fs', SAMPLES, 'greater-equal', true, [attr]), over: await make(statModule, statLayout, 'vsStatic', 'fs', SAMPLES, 'greater-equal', false, [attr]) };
       const sx = { quick: await make(statModule, statLayout, 'vsXray', 'fsXrayStatic', 1, 'always', false, [attr]), smooth: await make(statModule, statLayout, 'vsXray', 'fsXrayStatic', SAMPLES, 'always', false, [attr]), over: await make(statModule, statLayout, 'vsXray', 'fsXrayStatic', SAMPLES, 'always', false, [attr]) };
       const pp = { quick: await make(pinModule, pinLayout, 'vsPin', 'fsPin', 1, 'always', false, []), smooth: await make(pinModule, pinLayout, 'vsPin', 'fsPin', SAMPLES, 'always', false, []), over: await make(pinModule, pinLayout, 'vsPin', 'fsPin', SAMPLES, 'always', false, []) };
-      this.carPipes = { normal: normalCarPipes, xray: { quick: nq, smooth: ns, over: no }, statNormal: sn, statXray: sx, pins: pp }; wake();
+      const sp = { quick: await makeSign(1, true), smooth: await makeSign(SAMPLES, true), over: await makeSign(SAMPLES, false) };
+      this.carPipes = { normal: normalCarPipes, xray: { quick: nq, smooth: ns, over: no }, statNormal: sn, statXray: sx, pins: pp }; this.signPipes = sp; wake();
     })().catch(console.error);
   }
 
-  /** Station exit markers: a grey post, a white sign panel and a band in the line's colour. */
-  private stationMarkers(p: Pile) {
-    const grey = rgba('#8e9496'), white = rgba('#f2f1ec'), dark = rgba('#25282a');
-    for (const s of this.data.stations) {
-      if (!s.lines.length || !s.exits.length) continue;
+  /** An atlas of station name boards: line-code capsules, the station name, and a line-colour stripe. */
+  private signTexture(): GPUTexture {
+    const W = 4096, H = 1152, CW = 256, CH = 96, COLS = 16, ROWS = 12, LEVELS = 6;
+    const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d')!;
+    g.fillStyle = '#17191a'; g.fillRect(0, 0, W, H);
+    const PREFIX: Record<string, string> = { NS: 'NS', EW: 'EW', NE: 'NE', CC: 'CC', CE: 'CC', DT: 'DT', TE: 'TE', BP: 'BP', SW: 'SK', SE: 'SK', ST: 'SK', PW: 'PG', PE: 'PG', PT: 'PG' };
+    this.data.stations.forEach((s, i) => {
+      if (i >= COLS * ROWS) return; const x = (i % COLS) * CW, y = Math.floor(i / COLS) * CH;
+      g.save(); g.beginPath(); g.rect(x, y, CW, CH); g.clip();
+      g.fillStyle = '#24251f'; g.fillRect(x, y, CW, CH);
+      g.strokeStyle = '#d8d8cf'; g.lineWidth = 2; g.strokeRect(x + 3, y + 3, CW - 6, CH - 6);
+      let tx = x + 10;
+      for (const code of s.codes.slice(0, 2)) {
+        const pre = (code.match(/^[A-Z]+/) || [''])[0], line = PREFIX[pre] ?? s.lines[0] ?? 'SK', col = this.data.lines[line]?.colour ?? this.defaultLine;
+        const n = parseInt(col.slice(1), 16), lum = (((n >> 16) & 255) * .299 + ((n >> 8) & 255) * .587 + (n & 255) * .114) / 255;
+        g.font = "700 17px 'Hanken Grotesk', Arial, sans-serif"; const tw = Math.ceil(g.measureText(code).width), w = Math.min(70, tw + 16);
+        if (tx + w > x + CW - 8) break;
+        g.fillStyle = col; g.beginPath(); g.roundRect(tx, y + 9, w, 24, 12); g.fill();
+        g.fillStyle = lum > .62 ? '#24251f' : '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(code, tx + w / 2, y + 22); tx += w + 5;
+      }
+      let px = 29; g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.fillStyle = '#f5f3ec';
+      const name = s.name.length > 26 ? s.name.slice(0, 25) + '…' : s.name;
+      do { g.font = `700 ${px}px 'Hanken Grotesk', Arial, sans-serif`; px--; } while (g.measureText(name).width > CW - 20 && px > 14);
+      g.fillText(name, x + 10, y + 72);
+      const col = this.data.lines[s.lines[0] ?? '']?.colour ?? this.defaultLine; g.fillStyle = col; g.fillRect(x + 4, y + CH - 8, CW - 8, 4);
+      g.restore();
+    });
+    const tex = this.r.device.createTexture({ size: [W, H], format: 'rgba8unorm', mipLevelCount: LEVELS, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+    let src: HTMLCanvasElement = c;
+    for (let k = 0; k < LEVELS; k++) {
+      const w = Math.max(1, W >> k), h = Math.max(1, H >> k);
+      if (k) { const q = document.createElement('canvas'); q.width = w; q.height = h; const qg = q.getContext('2d')!; qg.imageSmoothingQuality = 'high'; qg.drawImage(src, 0, 0, w, h); src = q; }
+      this.r.device.queue.copyExternalImageToTexture({ source: src }, { texture: tex, mipLevel: k }, [w, h]);
+    }
+    return tex;
+  }
+
+  /** Platform, canopy and station name boards at stations whose line runs above ground. */
+  private stationShells(p: Pile, signs: SignPile) {
+    const shell = new Map<number, { x: number; y: number; z: number; yaw: number; line: string }>();
+    const pos = { x: 0, y: 0, z: 0, yaw: 0, above: false };
+    for (const route of this.data.routes) for (const st of route.stops) {
+      if (shell.has(st[1])) continue; sample(route, st[0], pos); if (!pos.above) continue;
+      shell.set(st[1], { x: pos.x, y: pos.y, z: pos.z, yaw: pos.yaw, line: route.line });
+    }
+    const concrete = rgba('#b7bab6'), yellow = rgba('#e2b52a'), roofCol = rgba('#d8dde0'), ridge = rgba('#a9b4ba'), steel = rgba('#8d9497'), edge = rgba('#e9e7de');
+    for (const [si, sh] of shell) {
+      const s = this.data.stations[si]; if (!s) continue;
+      const { x, y, z, yaw, line } = sh, lrt = ['BP', 'SK', 'PG', 'SE'].includes(line), L = line === 'SE' ? 26 : lrt ? 52 : 138;
+      const fx = Math.cos(yaw), fy = Math.sin(yaw), lx = -fy, ly = fx, col = rgba(this.data.lines[line]?.colour ?? this.defaultLine);
+      const at = (al: number, ac: number): [number, number] => [x + fx * al + lx * ac, y + fy * al + ly * ac];
+      const box = (al: number, ac: number, z0: number, z1: number, along: number, across: number, c: [number, number, number, number]) => { const [bx, by] = at(al, ac); p.box(bx, by, z0, z1, yaw, along, across, c); };
+      const top = z + 1.1, inner = lrt ? 1.75 : 2.15, slabW = lrt ? 2.2 : 3.2, roofW = lrt ? 9.6 : 14.4, roofZ = top + 4.6;
+      for (const side of [-1, 1]) {
+        const lat = side * (inner + slabW / 2);
+        box(0, lat, top - .55, top, L - 5, slabW, concrete);
+        box(0, side * (inner + .13), top, top + .03, L - 11, .24, yellow);
+      }
+      box(0, 0, roofZ, roofZ + .32, L, roofW, roofCol);
+      box(0, 0, roofZ + .32, roofZ + .52, L * .92, roofW * .38, ridge);
+      for (const side of [-1, 1]) box(0, side * (roofW / 2 - .1), roofZ - .06, roofZ + .44, L + .5, .22, col);
+      const cols = Math.max(3, Math.round((L - 8) / 14) + 1);
+      for (let i = 0; i < cols; i++) {
+        const al = -L / 2 + 4 + i * (L - 8) / Math.max(1, cols - 1);
+        for (const side of [-1, 1]) box(al, side * (inner + slabW * .55), top, roofZ, .42, .42, steel);
+      }
+      for (const side of [-1, 1]) {
+        const syaw = yaw + side * Math.PI / 2;
+        signs.sign(x, y, roofZ - 1.42, roofZ - .12, syaw, roofW / 2 + .14, 3.45, si);
+      }
+      box(0, 0, top - .6, top - .55, L - 8, .35, edge);
+    }
+  }
+
+  /** Station entrances at every LTA exit: a small canopy, line-colour fascia, posts, railings and a name board. */
+  private stationMarkers(p: Pile, signs: SignPile) {
+    const grey = rgba('#8e9496'), roofCol = rgba('#dfe3e4'), rail = rgba('#8d9a9f'), dark = rgba('#25282a');
+    for (let si = 0; si < this.data.stations.length; si++) {
+      const s = this.data.stations[si]!; if (!s.lines.length || !s.exits.length) continue;
       const bands = s.lines.slice(0, 2).map((l) => rgba(this.data.lines[l]?.colour ?? this.defaultLine));
       for (const [, x, y, z] of s.exits) {
-        const yaw = Math.atan2(y - s.y, x - s.x);
-        p.box(x, y, z, z + 2.0, yaw, .15, .15, grey);
-        p.box(x, y, z + 2.0, z + 3.25, yaw, .18, .95, white);
-        for (let i = 0; i < bands.length; i++) p.box(x, y, z + 1.55 + i * .23, z + 1.76 + i * .23, yaw, .19, .95, bands[i]!);
-        p.box(x, y, z + 3.25, z + 3.36, yaw, .21, 1.0, dark);
+        const yaw = Math.atan2(y - s.y, x - s.x), fx = Math.cos(yaw), fy = Math.sin(yaw), lx = -fy, ly = fx;
+        const at = (al: number, ac: number): [number, number] => [x + fx * al + lx * ac, y + fy * al + ly * ac];
+        const box = (al: number, ac: number, z0: number, z1: number, along: number, across: number, c: [number, number, number, number]) => { const [bx, by] = at(al, ac); p.box(bx, by, z0, z1, yaw, along, across, c); };
+        // canopy roof, fascia and posts
+        box(1.1, 0, z + 3.0, z + 3.22, 3.6, 3.0, roofCol);
+        for (const side of [-1, 1]) box(1.1, side * 1.46, z + 2.78, z + 3.02, 3.7, .16, bands[0]!);
+        for (const al of [-.55, 2.75]) for (const side of [-1, 1]) box(al, side * 1.35, z, z + 3.0, .14, .14, grey);
+        for (const side of [-1, 1]) box(1.1, side * 1.42, z + .85, z + 1.25, 2.7, .07, rail);
+        // station name board across the outer end
+        signs.sign(x, y, z + 1.86, z + 2.88, yaw, 2.96, 2.72, si);
+        // small line-colour post to the side of the entrance
+        const [px, py] = at(.3, -1.9);
+        p.box(px, py, z, z + 2.1, yaw, .15, .15, grey);
+        for (let i = 0; i < bands.length; i++) p.box(px, py, z + 1.62 + i * .23, z + 1.83 + i * .23, yaw, .19, .95, bands[i]!);
+        p.box(px, py, z + 2.1, z + 2.22, yaw, .21, 1.0, dark);
       }
     }
   }
@@ -333,6 +476,7 @@ export class Rail implements Layer {
     p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.staticBuf);
     p.setPipeline(pipes.statNormal[way]!);
     if (this.normalStat) p.draw(this.normalStat, 1, 0, 0);
+    if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); p.draw(this.signVerts, 1, 0, 0); }
     if (this.normalCount) { p.setBindGroup(0, this.normalBind); p.setPipeline(pipes.normal[way]![0]!); p.draw(this.table.maxVerts, this.normalCount, 0, 0); }
     // cutaway: tunnel tubes, then trains inside them
     p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.staticBuf);
@@ -343,7 +487,7 @@ export class Rail implements Layer {
   }
 
   destroy() {
-    for (const b of [this.shapesBuf, this.normalBuf, this.xrayBuf, this.staticBuf, this.pinBuf]) b.destroy();
+    for (const b of [this.shapesBuf, this.normalBuf, this.xrayBuf, this.staticBuf, this.pinBuf, this.signBuf]) b.destroy();
     this.trains = [];
   }
 }

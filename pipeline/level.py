@@ -9,6 +9,7 @@ from collections import defaultdict
 
 import geopandas as gpd
 import numpy as np
+import osmium
 import rasterio
 import shapely
 from rasterio.features import rasterize
@@ -26,7 +27,12 @@ A = gpd.read_parquet(f'{WORK}/lines.parquet'); kind = A.tags.str.extract('"highw
 flat = ~A.tags.str.contains('"(?:bridge|tunnel)": "(?!no)').values; tree = lambda g: far(rasterize(g, (H, W), transform=rasterio.Affine(res, 0, X0 - res / 2, 0, res, Y0 - res / 2), all_touched=True) > 0)
 low = np.abs(tin - np.round(tin / 20) * 20) >= 1e-3
 seen = nd.binary_opening((nd.median_filter(dsm, 3) > np.floor(tin / 20 + 1e-3) * 20 + 21) & (tin < 17) & low & land)
-false = (far(seen) < REACH) & (tree(A.geometry.values) < NEAR) & land & (far((tin >= 20 - 1e-3) | (g > 21)) > HILL)
+tops = np.zeros((H, W), bool)                         # hills that people have named are real, however low
+for o in osmium.FileProcessor(f'{RAW}/osm.pbf', osmium.osm.NODE).with_filter(osmium.filter.TagFilter(('natural', 'peak'), ('natural', 'hill'))):
+    x, y = to_svy.transform(o.lon, o.lat); j, i = int((y - Y0) / res), int((x - X0) / res)
+    if 0 <= j < H and 0 <= i < W: tops[j, i] = True
+named = np.clip((450 - far(tops)) / 200, 0, 1)
+false = (far(seen) < REACH) & (tree(A.geometry.values) < NEAR) & land & (far((tin >= 20 - 1e-3) | (g > 21)) > HILL) & (named <= 0)
 step, n = np.where(false, SLOPE, .5) * res, g.copy()
 for _ in range(80):                                   # from every cell outwards, no higher than its neighbour and the climb between them
     m = n.copy()
@@ -47,7 +53,7 @@ for v in arms.values():
     if len(v) > 2: meet[min(max(a[0] for a in v), 2)].append(shapely.Point(v[0][1:]))
 most = np.full((H, W), 3.)
 seen = np.load(f'{WORK}/terrain_seen.npy') - cut[::4, ::4]; j, i = np.mgrid[0:H, 0:W] / 4; f = nd.map_coordinates(seen.astype('f8'), [j, i], order=1)
-hill = np.clip((nd.zoom(nd.maximum_filter(f[::4, ::4], 11) - nd.minimum_filter(f[::4, ::4], 11), 4, order=1, grid_mode=True, mode='nearest')[:H, :W] - 25) / 25, 0, 1)      # roads up a real hill are steep, and their junctions may lean a little
+hill = np.clip((nd.zoom(nd.maximum_filter(f[::4, ::4], 11) - nd.minimum_filter(f[::4, ::4], 11), 4, order=1, grid_mode=True, mode='nearest')[:H, :W] - 25) / 25, 0, 1); hill = np.maximum(hill, named)      # roads up a real hill are steep, and their junctions may lean a little
 for near, v, wide, up in [(A.geometry.values[flat & (kind == k)], v, WIDE, 3.) for k, v in MOST.items()] + [(meet[k], v, ROUND, .08) for k, v in MEET.items()]:
     m = tree(near) < wide; most[m] = np.minimum(most[m], (v + (up - v) * hill)[m])
 under, over = f.copy(), f.copy()                      # the highest ground below it, and the lowest above it, that are nowhere too steep: midway between them is not either

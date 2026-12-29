@@ -11,6 +11,7 @@ import geopandas as gpd
 import mapbox_earcut as earcut
 import lights
 import sites
+import skins
 from roads import passages
 from split import BAKED, pack
 import numpy as np
@@ -196,6 +197,7 @@ def init():
     DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
     PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
     shapely.prepare(G['SG'])
+    global ROOT_, TOP; ROOT_ = np.where(B.parent.values >= 0, B.parent.values, np.arange(len(B))); TOP = np.zeros(len(B)); np.maximum.at(TOP, ROOT_, np.where(B.keep.values, B.h.values, 0))      # the building each part belongs to, and how high that is
     global HO; HO = shapely.STRtree(G['holes'])
     global PASS; PASS = pickle.load(open(f'{WORK}/passages.pkl', 'rb'))
     global SCHOOL, SCHOOLS; SCHOOLS = gpd.read_file(f'{WORK}/schools.gpkg'); SCHOOLS = SCHOOLS.iloc[np.argsort(SCHOOLS.area)].reset_index(drop=True); SCHOOL = shapely.STRtree(SCHOOLS.geometry.values)   # smallest grounds first
@@ -244,7 +246,7 @@ def bake(ij):
                 name = [sites.name(own, t), t.get('addr:street', ''), '', b.osm, *ll(b.geometry)]
                 if isinstance(piece, sites.Walls):          # the renderer draws windows on these
                     n = len(piece.seg); W.append(piece.seg); WZ0 += list(piece.z0); WZ1 += list(piece.z1); WB += [len(bl)] * n; WL += list(piece.z1 - piece.z0)
-                    bl.append((piece.rgb | KIND.index(b.kind) << 24 | 1 << 30 | int(COOL[r]) << 28, sites.source(own, b.s) << 24, int(round(b.h * 10)) | piece.floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16)); meta.append(name); continue
+                    bl.append((piece.rgb | KIND.index(b.kind) << 24 | 1 << 30 | int(COOL[r]) << 28, sites.source(own, b.s) << 24, int(round(b.h * 10)) | piece.floors << 16 | piece.facade << 24 | piece.glass << 28, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16)); meta.append(name); continue
                 rgb, tr, *lod = piece
                 RT.append(tr); RB += [len(bl)] * len(tr); RL += (lod or [30.]) * len(tr)
                 bl.append((rgb | KIND.index('other') << 24 | 3 << 30, rgb | sites.source(own, b.s) << 24 | 1 << 30, int(round(b.h * 10)) | floors << 16, (int(b.year) or year) | int(round(gz * 10 + 600)) << 16))
@@ -302,9 +304,12 @@ def bake(ij):
         if t.get('building:material') in ('grass', 'metal', 'steel') and b.kind == 'other' and not high or t.get('building') == 'stadium' or 'man_made' in t or 'artwork_type' in t or (b.h - b.base) < 2.2 or b.geometry.area < 9: flag |= 1 << 31   # no windows
         if wc is not None and solid(t.get('building:material'), wc): flag |= 1 << 29
         pt = json.loads(B.t.iloc[b.parent]) if b.parent >= 0 else {}
+        whole = B.iloc[ROOT_[r]]; mid = whole.geometry.centroid; facade, paint, glass = skins.skin((b.osm, whole.osm), b.kind if b.kind != 'other' or whole.kind in ('other', 'construction') else whole.kind, TOP[ROOT_[r]], t.get('building:material') or pt.get('building:material'), wc, int(b.year or whole.year), mid.x, mid.y) if not flag >> 31 or whole.osm in skins.CLADDING or b.osm in skins.CLADDING else (0, None, 0)
+        if paint is not None: wc = paint; flag |= 1 << 30
+        if facade: flag &= ~(1 << 31 | 1 << 29)
         if pt.get('leisure') == 'stadium' or pt.get('building') == 'stadium': flag |= 1 << 31                      # stepped rings of a dome, not storeys
         bl.append(((wc or 0) | KIND.index('commercial' if high else b.kind) << 24 | flag, (rc or 0) | int(b.s) << 24 | (1 << 30 if rc is not None else 0),
-                   int(round(b.h * 10)) | int(b.nlev) << 16, int(b.year) | int(np.clip(round((g0 + b.base) * 10 + 600), 0, 65535)) << 16))
+                   int(round(b.h * 10)) | int(b.nlev) << 16 | facade << 24 | glass << 28, int(b.year) | int(np.clip(round((g0 + b.base) * 10 + 600), 0, 65535)) << 16))
         nm = t.get('name:en') or t.get('name') or pt.get('name:en') or pt.get('name') or ''
         no = b.blk or t.get('addr:housenumber') or pt.get('addr:housenumber') or ''
         st = b.street or t.get('addr:street') or pt.get('addr:street') or ''

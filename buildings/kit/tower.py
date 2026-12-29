@@ -30,7 +30,7 @@ class Tower(Mall):
         s.lit(poly, h0, h1, rgb, floors, roof); s.walls[-1] = (*s.walls[-1], facade, glass)
     def taper(s, shape, h0, h1, rgb, floors, facade=CURTAIN, glass=CLEAR, step=1, roof=0xb8b6b0):
         """A tower whose outline changes with height: shape(h) gives the outline. It is built of upright rings, step storeys each."""
-        fh = h1 / floors; n = max(1, round((h1 - h0) / (fh * step))); hs = np.linspace(h0, h1, n + 1)
+        fh = h1 / floors; n = max(1, round((h1 - h0) / (fh * step))); hs = np.linspace(h0, h1, n + 1).tolist()
         for a, b in zip(hs[:-1], hs[1:]): s.clad(shape((a + b) / 2), a, b, rgb, max(1, round(b / fh)), facade, glass, roof)
     def slope(s, poly, top, rgb, base=0., roof=None):
         """Plain walls up to a sloping top: top(x, y) is the height there. For crowns; windows are only drawn on clad()."""
@@ -42,7 +42,39 @@ class Tower(Mall):
         for p in pts: s.add(rgb, _beam((*p, s.z + h0), (*p, s.z + h1), thick), 8.)
         for h in np.linspace(h0, h1, rails + 1)[1:]:
             for a, b in _edges(poly): s.add(rgb, _beam((*a, s.z + h), (*b, s.z + h), thick), 8.)
+    def banded(s, lo, hi, za, zb, wall, glass, storey=3.5, share=.45):
+        """A leaning skin striped like storeys: from ring lo at heights za to ring hi at heights zb, both with the same number of points. A height is one
+        number or one for each point. Each storey is wall colour below (share of it) and glass colour above. It carries no windows."""
+        lo, hi = np.asarray(lo), np.asarray(hi); za, zb = np.broadcast_to(za, len(lo)).astype(float), np.broadcast_to(zb, len(lo)).astype(float)
+        k = max(1, int(np.ceil((zb - za).max() / storey)))
+        for j in range(k):
+            for m0, m1, rgb in ((j / k, (j + share) / k, wall), ((j + share) / k, (j + 1) / k, glass)):
+                p, q = lo + (hi - lo) * m0, lo + (hi - lo) * m1; u, v = s.z + za + (zb - za) * m0, s.z + za + (zb - za) * m1
+                for i in range(len(lo)):
+                    n = (i + 1) % len(lo); t = _quad((*p[i], u[i]), (*p[n], u[n]), (*q[n], v[n]), (*q[i], v[i]))
+                    s.add(rgb, [x for x in t if len(set(x)) == 3])
     def mast(s, p, h0, h1, r=.35, rgb=0xd5d8d9): s.lathe(p, [(r, 0), (r * .4, h1 - h0), (0, h1 - h0 + .1)], h0, rgb, 6, 12.)
 
 
 def scaled(poly, kx, ky=None, about=None): return shapely.affinity.scale(poly, kx, ky or kx, origin=about or 'centroid')
+
+
+def strip(g, d, lo, hi):
+    """The part of g between lo and hi metres along the unit direction d, metres being x * d[0] + y * d[1]."""
+    n = np.array((-d[1], d[0])); m = np.array(g.centroid.coords[0]) @ n
+    cut = shapely.intersection(g, shapely.Polygon([d * u + n * (m + v) for u, v in ((lo, -300), (hi, -300), (hi, 300), (lo, 300))]))
+    return shapely.simplify(max(shapely.get_parts(shapely.make_valid(cut)), key=shapely.area), .1)
+
+
+def stations(g, d, count=8):
+    """For an outline that changes with height and keeps its number of points, to loft between: ring(lo, hi, wide) is g between lo and hi along
+    the unit direction d, its width across scaled by wide, as 2 * count points anticlockwise. When lo is hi the ring closes to a ridge or point."""
+    d = np.asarray(d, float); n = np.array((-d[1], d[0])); v = shapely.get_coordinates(g); u0, u1 = (v @ d).min(), (v @ d).max(); m = np.array(g.centroid.coords[0]) @ n
+    def side(u):
+        u = min(max(u, u0 + .3), u1 - .3); hit = shapely.get_coordinates(shapely.LineString([d * u + n * (m - 300), d * u + n * (m + 300)]).intersection(g)) @ n
+        return hit.min(), hit.max()
+    def ring(lo, hi, wide=1.):
+        us = np.linspace(lo, hi, count); e = [side(u) for u in us]
+        at = lambda u, t, c: d * u + n * (c + (t - c) * wide)
+        return np.array([at(u, a, (a + b) / 2) for u, (a, b) in zip(us, e)] + [at(u, b, (a + b) / 2) for u, (a, b) in list(zip(us, e))[::-1]])
+    return ring

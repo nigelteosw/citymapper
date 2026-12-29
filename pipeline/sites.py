@@ -10,19 +10,20 @@ import shapely
 from common import WORK
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from buildings import BRIDGES, LANDMARKS, MALLS, WORSHIP      # noqa: E402
+from buildings import BRIDGES, LANDMARKS, MALLS, TOWERS, WORSHIP      # noqa: E402
 from buildings.catalogue import _solid, typical      # noqa: E402
 from buildings.kit.religions import KINDS      # noqa: E402
 from buildings.kit.shapes import Walls      # noqa: E402
 from buildings.landmarks.supertrees import supertree      # noqa: E402
 
 FLYER, ARTSCI = 'w230082125', 'w261191086'
-OWNED = {*LANDMARKS, *MALLS}                             # and, after load(), the places of worship and Supertrees
+BUILT = {**MALLS, **TOWERS}                              # drawn on the mapped pieces
+OWNED = {*LANDMARKS, *BUILT}                             # and, after load(), the places of worship and Supertrees
 TREES = {}                                               # Supertree -> x, y, canopy radius, height
 WORSHIPPED = {}                                          # place of worship -> [model, bearing its front faces, height, name]: 'photo' or a key of KINDS
-PIECES = {}                                              # mall -> outlines of its mapped pieces
+PIECES = {}                                              # mall or tower -> outlines of its mapped pieces
 #: storeys and year opened, for the card. Structures without floors carry none.
-FACTS = {k: (m.floors, m.year) for k, m in (*LANDMARKS.items(), *MALLS.items())}
+FACTS = {k: (m.floors, m.year) for k, m in (*LANDMARKS.items(), *BUILT.items())}
 
 # --- how the map differs from what the models need
 EXTRA = {'w694006765', 'w1085584272', 'w594800323', 'w594800322', 'w703371057', 'w703371058', 'w703371059', 'w703371060', 'auto:Google Open Buildings@29082,36380', 'w117041970', 'w592074807', 'auto:Google Open Buildings@17781,35731'}      # mapped pieces that belong to a modelled building beside or under them, or are its open courtyard
@@ -90,16 +91,16 @@ def find_worship(B, T, keep, base, h, src):
     json.dump(out, open(f'{WORK}/worship.json', 'w')); c = [v[0] for v in out.values()]; print('places of worship:', {k: c.count(k) for k in ('photo', *KINDS)}, 'not found:', [o for o in WORSHIP if o not in at and o != 'auto:temenggong'])
 
 
-def find_malls(B, parent, keep, base, h, s):
+def find_pieces(B, parent, keep, base, h, s):
     """Take over the mapped pieces, and write down their outlines for the baking step."""
     ids = B.osm.values; out = {}
-    for osm, m in MALLS.items():
+    for osm, m in BUILT.items():
         for i in np.nonzero(ids == osm)[0]:
             kids = [k for k in np.nonzero(parent == i)[0] if ids[k] not in LEAVE and not m.facts.get('whole')]; out[osm] = {ids[k]: shapely.to_wkt(B.geometry.values[k], rounding_precision=2) for k in kids}
             keep[kids] = False; keep[i] = True
             if not m.facts.get('mapped'): base[i] = 0; h[i] = m.high; s[i] = 4
     for osm, up in LIFT.items(): base[ids == osm] += up; h[ids == osm] += up
-    keep[np.isin(ids, list(DROP))] = False; json.dump(out, open(f'{WORK}/malls.json', 'w')); print('malls', len(out), 'not found:', [o for o in MALLS if o not in out])
+    keep[np.isin(ids, list(DROP))] = False; json.dump(out, open(f'{WORK}/malls.json', 'w')); print('malls and towers', len(out), 'not found:', [o for o in BUILT if o not in out])
 
 
 def claim(B, T, parent, keep, base, h, s):
@@ -121,7 +122,7 @@ def claim(B, T, parent, keep, base, h, s):
             h[f] = m.high; keep[f] = True; base[f] = m.facts.get('base', 0)
             if 'pieces' in m.facts:                       # pieces OSM stacks up to suggest the same shape
                 for i in np.nonzero((B.src == 'part').values & (base >= m.facts['pieces']) & shapely.contains(G[f], shapely.centroid(G)))[0]: keep[i] = False
-    find_worship(B, T, keep, base, h, s); find_malls(B, parent, keep, base, h, s)
+    find_worship(B, T, keep, base, h, s); find_pieces(B, parent, keep, base, h, s)
     # grove pieces: tagged with grass walls; group concentric rings
     g = [i for i, t in enumerate(T) if t.get('building:material') == 'grass' and t.get('building:colour') == '#76c82e']
     c = shapely.get_coordinates(shapely.centroid(G[g])); left = set(range(len(g))); trees = {}
@@ -146,8 +147,8 @@ def worship(osm):
     return WORSHIP.get(osm) or WORSHIP['auto:temenggong']
 
 
-def by_eye(osm): return osm in MALLS or WORSHIPPED.get(osm, ' ')[0] == 'photo'
-def sloping(osm): return osm in MALLS and bool(MALLS[osm].facts.get('sloping'))
+def by_eye(osm): return osm in BUILT or WORSHIPPED.get(osm, ' ')[0] == 'photo'
+def sloping(osm): return osm in BUILT and bool(BUILT[osm].facts.get('sloping'))
 
 
 def source(osm, s):
@@ -156,20 +157,20 @@ def source(osm, s):
 
 
 def name(osm, t):
-    return t.get('name:en') or t.get('name') or (MALLS[osm].name if osm in MALLS else '') or ('Supertree' if osm in TREES else WORSHIPPED[osm][3] if osm in WORSHIPPED else '')
+    return t.get('name:en') or t.get('name') or (BUILT[osm].name if osm in BUILT else '') or ('Supertree' if osm in TREES else WORSHIPPED[osm][3] if osm in WORSHIPPED else '')
 
 
 def core(osm, geom):
     """The solid part of a landmark at street level, so that walkers go round it. None for open structures."""
     if osm in LANDMARKS: return LANDMARKS[osm].solid(geom)
-    if osm in MALLS: return MALLS[osm].solid(geom, PIECES[osm])
+    if osm in BUILT: return BUILT[osm].solid(geom, PIECES[osm])
     if osm in WORSHIPPED:
         k, front, high, _ = WORSHIPPED[osm]; return worship(osm).solid(geom, high=high) if k == 'photo' else _solid(typical(k, geom, 0., front, high, osm), .25)
 
 
 def build(osm, geom, z):
     if osm in LANDMARKS: return LANDMARKS[osm].build(geom, z)
-    if osm in MALLS: return MALLS[osm].build(geom, z, pieces=PIECES[osm])
+    if osm in BUILT: return BUILT[osm].build(geom, z, pieces=PIECES[osm])
     if osm in WORSHIPPED:
         k, front, high, _ = WORSHIPPED[osm]; return worship(osm).build(geom, z, high) if k == 'photo' else typical(k, geom, z, front, high, osm).out(Walls)
     return supertree(*TREES[osm], z)

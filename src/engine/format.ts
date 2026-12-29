@@ -2,7 +2,7 @@
  * Tile file (gzip): 8 u32 header (magic, six counts, checksum), then sections packed by `pack()` in pipeline/split.py.
  * A tile comes as up to five such files, one for each level of detail. Level 0 holds all its building records; clusters and primitives are shared out.
  *   building 4 u32  wall rgb | kind<<24 | coolLights<<28 | hasColour<<30,  roof rgb | source<<24 | hasColour<<30,
- *                   height dm | levels<<16,  year | (base elevation dm + 600)<<16
+ *                   height dm | levels<<16 | facade<<24 | glass tint<<28 (src/engine/facades.ts),  year | (base elevation dm + 600)<<16
  *   wall     4 u32  x0|y0<<16, x1|y1<<16, z0|z1<<16, building
  *   tri      6 u32  xy, xy, xy, z0|z1<<16, z2|material<<16, building
  *                   ground and deck triangles keep road paint in the last word instead of a building: see info() in pipeline/ground.py

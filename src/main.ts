@@ -225,7 +225,7 @@ async function start() {
     const [b0, b1, size, extra] = hit.rec as unknown as [number, number, number, number], [name, addr, postal, osm, lat, lng] = hit.meta, kind = KINDS[b0 >>> 24 & 15]!;
     const year = extra & 0xffff, src = b1 >>> 24 & 15, about = src >= 3 ? '<small>about</small> ' : '', bridge = KINDS[b0 >>> 24 & 15] === 'Structure';
     const rows: [string, string][] = [['Height', `${about}${((size & 0xffff) / 10).toFixed(src === 0 ? 1 : 0)} m`]];
-    if (!bridge && size >>> 16) rows.push(['Storeys', `${about}${size >>> 16}`]);
+    if (!bridge && size >>> 16 & 255) rows.push(['Storeys', `${about}${size >>> 16 & 255}`]);
     if (year) rows.push([bridge ? 'Opened' : 'Completed', String(year)]);
     const from = bridge ? 'Modelled from photos on its mapped line.' : `${HEIGHT_SOURCES[src] ?? 'Modelled from photos'}. Outline from ${osm.startsWith('auto:') ? `${osm.slice(5)}, machine-detected` : osm ? 'OpenStreetMap' : 'HDB'}.`;
     const title = name || addr || kind, sub = [name && addr, postal, title !== kind && kind].filter(Boolean).join(', ');

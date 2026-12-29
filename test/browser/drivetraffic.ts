@@ -23,7 +23,11 @@ a = await about(); await p.evaluate(() => { const l = (window as any).__city.dri
 check('traffic stops behind you', queue?.length > 0 && queue[0].v < .3 && queue[0].u > -25, queue?.slice(0, 3)); check('nothing drives through you', !a.o.some((v: any) => Math.abs(v.l) < 1.5 && Math.abs(v.u - .1) < v.long + 1.7), a.o.filter((v: any) => Math.abs(v.u) < 9)); check('vehicles beside you are drawn in full', a.fine > 0, a.fine);
 }
 if (!part || part === 'ram') {
-await go(-1, 1.5, [31000, 36500]); await settle(); for (let i = 0; i < 12; i++) { await wait(2000); a = await about(); if (a.o.some((v: any) => Math.abs(v.l) < 1 && v.u < 0 && v.u > -9 && v.v < .2)) break; }
+let behind = false;      // the first to stop may be a bus halfway through a change of lane, with nothing straight behind you: then try the next busy lane
+for (const at of [[31000, 36500], [30000, 33500], [33000, 37500], [27500, 38000]] as [number, number][]) {
+  await go(-1, 1.5, at); await settle(); for (let i = 0; i < 12 && !behind; i++) { await wait(2000); a = await about(); behind = a.o.some((v: any) => Math.abs(v.l) < 1 && v.u < 0 && -v.u - v.long - 2.25 < 5 && v.v < .2); }
+  if (behind) break;
+}
 await p.evaluate(() => { const w = window as any; w.gaps = []; let t = performance.now(); const f = () => { const n = performance.now(); w.gaps.push(n - t); t = n; if (w.gaps.length < 3000) requestAnimationFrame(f); }; requestAnimationFrame(f); });
 let least = 9, seen: any = null; await p.keyboard.down('s'); for (let i = 0; i < 16; i++) { await wait(120); a = await about(); for (const v of a.o) if (Math.abs(v.l) < 1.2 && v.u < 0) { const g = -v.u - v.long - 2.25; if (g < least) { least = g; seen = { ...v, mine: a.v }; } } } await shot('t-2-ram'); await p.keyboard.up('s');
 check('reversing into the car behind stops you against it', least < .6 && least > -.5, { least, seen }); const x = a; await p.keyboard.down('w'); await wait(6000); await shot('t-3-among'); await p.keyboard.up('w'); a = await about(); check('and you can drive off again', Math.hypot(a.x - x.x, a.y - x.y) > 40, a.v);

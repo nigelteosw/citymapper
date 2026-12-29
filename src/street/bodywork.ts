@@ -160,16 +160,16 @@ export const BODY = DRAWN + /* wgsl */`
 @group(0) @binding(2) var shadowMap: texture_depth_2d_array;
 @group(0) @binding(3) var shadowSamp: sampler_comparison;
 ` + LIGHT + /* wgsl */`
-struct Rig { front: vec3f, rear: vec3f, kind: u32, paint: u32, spin: f32, steer: f32, hands: f32, lean: f32, dip: f32, braking: f32, inside: f32, size: f32 }
+struct Rig { front: vec3f, rear: vec3f, kind: u32, paint: u32, spin: f32, steer: f32, hands: f32, lean: f32, dip: f32, braking: f32, inside: f32, size: f32, fade: f32, nearer: f32 }
 const HALF = array<f32, 8>(${list(HALF)}); const LONG = array<f32, 8>(${list(KINDS.map((k) => k.long))}); const TALL = array<f32, 8>(${list(TALL)});
 const AXLE = array<f32, 8>(${list(KINDS.map((k) => k.base / 2))}); const NOSE = array<f32, 8>(${list(KINDS.map((k) => k.base / 2 + k.nose))}); const ROUND = array<f32, 8>(${list(LOOKS.map((l) => l.r))});
 const WAIST = array<f32, 8>(${list(LOOKS.map((l) => l.waist ?? 1))}); const DOOR = array<f32, 8>(${list(LOOKS.map((l, k) => !l.line ? 0 : k === VAN ? l.line[2] - .75 : (l.line[1] + l.line[2]) / 2 + .05))}); const REARS = array<f32, 8>(${list(LOOKS.map((l, k) => k === VAN ? l.line![2] - 1.9 : l.line ? l.line[1] - .1 : 0))});
-struct V { @builtin(position) pos: vec4f, @location(0) p: vec3f, @location(1) n: vec3f, @location(2) rel: vec3f, @location(3) lit: f32, @location(4) @interpolate(flat) role: u32, @location(5) @interpolate(flat) kind: u32, @location(6) @interpolate(flat) paint: u32, @location(7) @interpolate(flat) braking: f32, @location(8) @interpolate(flat) ahead: vec3f }
+struct V { @builtin(position) pos: vec4f, @location(0) p: vec3f, @location(1) n: vec3f, @location(2) rel: vec3f, @location(3) lit: f32, @location(4) @interpolate(flat) role: u32, @location(5) @interpolate(flat) kind: u32, @location(6) @interpolate(flat) paint: u32, @location(7) @interpolate(flat) braking: f32, @location(8) @interpolate(flat) ahead: vec3f, @location(9) @interpolate(flat) fade: f32 }
 fn nothing() -> V { var o: V; o.pos = vec4f(0.0, 0.0, -1.0, 1.0); return o; }
 fn placed(rel: vec3f) -> vec4f { var p = view.vp * vec4f(rel, 1.0); p.z *= 1.0021; return p; }   // as in simple.ts: the road is drawn nearer by a hair
 fn about(v: vec3f, k: vec3f, a: f32) -> vec3f { return v * cos(a) + cross(k, v) * sin(a) + k * dot(k, v) * (1.0 - cos(a)); }
 fn body(r: Rig, at: vec3f, tag: u32, hub: vec3f) -> V {
-  let flags = tag >> 24u; let role = flags & 31u; if (role == ${HIDE}u || r.size <= 0.0) { return nothing(); }
+  let flags = tag >> 24u; let role = flags & 31u; if (role == ${HIDE}u || r.size <= 0.0 || r.fade <= 0.0) { return nothing(); }
   let f = normalize(r.front - r.rear); let l = normalize(vec3f(-f.y, f.x, 0.0)); let up = cross(f, l); let mid = (r.front + r.rear) * 0.5;
   var p = at; var n = normalize(unpack4x8snorm(tag).xyz); var o: V; o.p = p; o.n = n;
   if ((flags & ${ROLLS}u) != 0u) {
@@ -180,12 +180,12 @@ fn body(r: Rig, at: vec3f, tag: u32, hub: vec3f) -> V {
     // the body leans and dips on its springs; the wheels do not
     p = vec3f(p.x + p.z * r.dip, p.y - p.z * r.lean, p.z - p.x * r.dip + p.y * r.lean);
   }
-  o.rel = mid + (f * p.x + l * p.y + up * p.z) * r.size; o.n = f * n.x + l * n.y + up * n.z; o.pos = placed(o.rel); o.role = role; o.kind = r.kind; o.paint = r.paint; o.braking = r.braking; o.ahead = f;
+  o.rel = mid + (f * p.x + l * p.y + up * p.z) * r.size; o.n = f * n.x + l * n.y + up * n.z; o.pos = placed(o.rel); o.pos.z *= 1.0 + r.nearer; o.fade = r.fade; o.role = role; o.kind = r.kind; o.paint = r.paint; o.braking = r.braking; o.ahead = f;
   o.lit = sunlight(mid + up * 1.2 + f * p.x * 0.8, vec3f(0, 0, 1)) / max(scene.sun.z, 0.02); return o;
 }
 /** Shadow, headlight beam and the glow of lamps: flat cards, light and shade only. */
 fn card(r: Rig, role: u32, c: vec2f, side: f32) -> V {
-  let f = normalize(r.front - r.rear); let l = normalize(vec3f(-f.y, f.x, 0.0)); let mid = (r.front + r.rear) * 0.5; let x1 = NOSE[r.kind]; let x0 = x1 - LONG[r.kind]; let w = HALF[r.kind]; var o: V; o.role = role; o.p = vec3f(c, 0.0); o.kind = r.kind; o.braking = r.braking; o.ahead = f; if (r.size <= 0.0) { return nothing(); }
+  let f = normalize(r.front - r.rear); let l = normalize(vec3f(-f.y, f.x, 0.0)); let mid = (r.front + r.rear) * 0.5; let x1 = NOSE[r.kind]; let x0 = x1 - LONG[r.kind]; let w = HALF[r.kind]; var o: V; o.role = role; o.p = vec3f(c, 0.0); o.kind = r.kind; o.braking = r.braking; o.ahead = f; o.fade = r.fade; if (r.size <= 0.0 || r.fade <= 0.0) { return nothing(); }
   if (role == ${SHADOW}u) {
     o.lit = sunlight(mid + vec3f(0, 0, 1), vec3f(0, 0, 1)) / max(scene.sun.z, 0.02); let lean = -scene.sun.xy / max(scene.sun.z, 0.35) * TALL[r.kind] * 0.4 * o.lit;
     o.rel = mid + f * ((x0 + x1) * 0.5 + c.x * (LONG[r.kind] * 0.5 + 0.25)) + l * c.y * (w + 0.25) + vec3f(lean, 0.03);
@@ -206,7 +206,8 @@ fn shade(r: Rig, vi: u32) -> V {
 }
 fn line(d: f32, w: f32) -> f32 { let e = fwidth(d); return 1.0 - smoothstep(w, w + max(e, 0.002), abs(d)); }
 fn within(v: f32, a: f32, b: f32) -> f32 { let e = max(fwidth(v), 0.002); return smoothstep(a - e, a + e, v) * (1.0 - smoothstep(b - e, b + e, v)); }
-@fragment fn fs(v: V) -> @location(0) vec4f {
+@fragment fn fs(v: V) -> @location(0) vec4f { return looks(v) * v.fade; }
+fn looks(v: V) -> vec4f {
   let k = v.kind; let p = v.p; let night = scene.night;
   let sy = abs(p.y); let mirror = vec2f(abs(abs(p.x) - AXLE[k]), p.z - ROUND[k]);
   if (v.role == ${SHADOW}u) { let q = 1.0 - max(abs(p.x), abs(p.y)); return vec4f(0.0, 0.0, 0.0, smoothstep(0.0, 0.35, q) * mix(0.38, 0.6, v.lit) * (1.0 - 0.4 * night)); }

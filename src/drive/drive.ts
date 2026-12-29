@@ -129,7 +129,7 @@ export class Drive {
       m.eye = e; m.yaw = a; m.pitch = p + .05 + (1 - this.back) ** 2 * .55; m.roll = 0; m.near = .2;
     }
     const o = this.mine.rig, u = new Uint32Array(o.buffer), [ex, ey, ez] = m.eye; this.mine.inside = this.inside;
-    o.set([x + s * half - ex, y + q * half - ey, zf - ez, 0, x - s * half - ex, y - q * half - ey, zr - ez], 0); u[7] = c.kind; u[8] = GARAGE[this.pick]![2]; o.set([c.spin, c.steer, c.steer * 5, c.roll, c.dip, +c.braking, +this.inside, 1], 9);
+    o.set([x + s * half - ex, y + q * half - ey, zf - ez, 0, x - s * half - ex, y - q * half - ey, zr - ez], 0); u[7] = c.kind; u[8] = GARAGE[this.pick]![2]; o.set([c.spin, c.steer, c.steer * 5, c.roll, c.dip, +c.braking, +this.inside, 1, 1, 0], 9);
   }
 
   // --- what is on the screen

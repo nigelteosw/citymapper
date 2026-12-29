@@ -150,9 +150,12 @@ def build(N, gaps, style, info, water, only=None):
     def hall(p, z, own):
         """Whether another tunnel already lies open here, so that no entrance belongs."""
         _, b, zb, _ = C.at(np.array([p]), .3); return any(y != own and C.id[y] in N.under and abs(h - z) < 2 and T(p[0], p[1]) + SURFACE - h > ROOF - .3 for y, h in zip(b, zb))
+    def over(l, m, lo, hi, own):
+        """The height a front over an entrance must stop at, under any other road's floor that lies across it, as where one tunnel runs over another."""
+        _, b, zb, _ = C.at(l + (m - l) * np.linspace(0, 1, 5)[:, None], .3); return min((h - .3 for y, h in zip(b, zb) if y != own and lo < h < hi), default=np.inf)
     for num, s in enumerate(spans):
         r = slice(size[num], size[num + 1]); i, u, hw = s['i'], s['u'], s['half']; c = N.cls[i]; rail = c == 'rail'
-        if s['dug']: trench(N, s, r, ground, top, roofed[r], way[size[num]], TOP[c], face, rails, faces, info, hall); s.update(depth=np.zeros(len(u)), w=2 * float(np.median(hw))); continue
+        if s['dug']: trench(N, s, r, ground, top, roofed[r], way[size[num]], TOP[c], face, rails, faces, info, hall, over); s.update(depth=np.zeros(len(u)), w=2 * float(np.median(hw))); continue
         L, R = [np.c_[ground[k][0][r], ground[k][1][r]] for k in 'lr']; il, ic, ir = [ground[k][2][r] for k in 'lcr']; z, tg, wat = s['z'], tz[r], pool[r]; h = z - tg - SURFACE
         joint = np.zeros(len(u), bool)
         for a, k in s['g']: joint |= np.abs(u - a) < k + .5
@@ -204,11 +207,17 @@ def build(N, gaps, style, info, water, only=None):
         k &= np.array([y not in kin.get(x, ()) for x, y in zip(own[a], b)], bool)      # the road it carries on as is no other road, though its end may be wider
         a2, b2, z2, _ = C.at(at[:, :2], 1.); k2 = (b2 != own[a2]) & wall[a2] & (np.abs(z2 - at[a2, 2]) < .95)      # but no wall stands well inside any road
         clear = np.ones(len(at), bool); clear[a[k]] = False; clear[a2[k2]] = False; cut = np.cumsum([0] + n)
+        lids = np.concatenate([q[1][1] + (q[1][2] - q[1][1]) * f if q[1] is not None and q[1][0] == LINING else np.full(len(f), -np.inf) for q, f in zip(rails, t)])     # a tunnel wall's top, where it is one
+        a, b, zb, _ = C.at(at[:, :2], .3); k = (b != own[a]) & (zb > at[a, 2] + 3.5) & (zb < lids[a]); cap = np.full(len(at), np.inf); np.minimum.at(cap, a[k], zb[k] - .05)     # a ramp's floor that the wall would poke through
         for q, x, y in zip(rails, cut[:-1], cut[1:]):
             c = np.r_[False, clear[x:y], False].astype(int); m = y - x; _, up_, A, B, na, nb, curb = q
-            for f, g in zip(np.nonzero(np.diff(c) > 0)[0] / m, np.nonzero(np.diff(c) < 0)[0] / m):
+            runs = []
+            for j, e in zip(np.nonzero(np.diff(c) > 0)[0], np.nonzero(np.diff(c) < 0)[0]):
+                cuts = [j, *(j + 1 + np.nonzero(np.diff(np.isfinite(cap[x + j:x + e])))[0]), e]                    # split where a floor above begins or ends
+                runs += [(v / m, w / m, cap[x + v:x + w].min()) for v, w in zip(cuts[:-1], cuts[1:])]
+            for f, g, lim in runs:
                 if up_:                                                  # a cutting's wall, up to the tunnel's roof or to the ground, where a parapet stands behind its edge
-                    mat, za, zb_ = up_; a0, b0 = [A + (B - A) * v for v in (f, g)]; h0, h1 = za + (zb_ - za) * f, za + (zb_ - za) * g; at_h = lambda h: ((*a0[:2], min(a0[2] + h, h0)), (*b0[:2], min(b0[2] + h, h1)))
+                    mat, za, zb_ = up_; a0, b0 = [A + (B - A) * v for v in (f, g)]; h0, h1 = min(za + (zb_ - za) * f, lim), min(za + (zb_ - za) * g, lim); at_h = lambda h: ((*a0[:2], min(a0[2] + h, h0)), (*b0[:2], min(b0[2] + h, h1)))
                     for m_, x0, x1 in ((BASE, 0, .95), (LINING, .95, 4.4), (CEILING, 4.4, 99)) if mat == LINING else ((mat, 0, 999),):     # a barrier, pale panels, and above them everything is dark
                         (p0, p1), (p2, p3) = at_h(x0), at_h(x1)
                         if max(p2[2] - p0[2], p3[2] - p1[2]) > .02: face(m_, p0, p1, p3, p2)
@@ -228,17 +237,17 @@ def build(N, gaps, style, info, water, only=None):
             for t in (0, 5, -5, 10, -10, 15, -15):
                 if u[0] + 2 < v + t < u[-1] - 2: want.append((num, v, v + t))
     if want:
-        x = np.array([[np.interp(v, spans[n]['u'], spans[n]['q'][:, k]) for k in (0, 1)] for n, _, v in want]); zt = np.array([np.interp(v, spans[n]['u'], spans[n]['z'] - spans[n]['depth']) for n, _, v in want]); a, b, zb, _ = C.at(x, -1.4)
+        x = np.array([[np.interp(v, spans[n]['u'], spans[n]['q'][:, k]) for k in (0, 1)] for n, _, v in want]); zt = np.array([np.interp(v, spans[n]['u'], spans[n]['z'] - spans[n]['depth']) for n, _, v in want]); e = np.array([[np.interp(v + .5, spans[n]['u'], spans[n]['q'][:, k]) for k in (0, 1)] for n, _, v in want]) - x; e /= np.maximum(np.hypot(*e.T), 1e-6)[:, None]; left = np.c_[-e[:, 1], e[:, 0]]
+        col = np.array([spans[n]['w'] for n, _, _ in want]); col = np.where(col >= 17, col * .27, 0)[:, None]; a, b, zb, _ = C.at(np.r_[x + left * col, x - left * col], -1.4); a %= len(want)     # where pier() will put its columns
         me = np.array([order[spans[n]['i']] for n, _, _ in want]); bad = np.zeros(len(want), bool); bad[a[(b != me[a]) & (zb < zt[a] - 1.5)]] = True; done = set(); zg = T(x[:, 0], x[:, 1])
         for k, (n, v, at) in enumerate(want):
             if bad[k] or (n, v) in done: continue
             done.add((n, v)); s = spans[n]
-            if zt[k] - zg[k] > 2.5:
-                e = np.array([np.interp(at + .5, s['u'], s['q'][:, j]) for j in (0, 1)]) - x[k]; e /= max(np.hypot(*e), 1e-6); pier(face, piers, x[k], np.array([-e[1], e[0]]), s['w'], float(zg[k]), float(zt[k]))
+            if zt[k] - zg[k] > 2.5: pier(face, piers, x[k], left[k], s['w'], float(zg[k]), float(zt[k]))
     return faces, piers, prints, holes
 
 
-def trench(N, s, r, ground, top, roofed, own, plain, face, rails, faces, info, hall):
+def trench(N, s, r, ground, top, roofed, own, plain, face, rails, faces, info, hall, over):
     """A road below ground: its surface, walls to either side, and a lit roof once it is deep enough for one."""
     u, hw, z, nr, q = s['u'], s['half'], s['z'], s['n'], s['q']; L, R = [np.c_[ground[k][0][r], ground[k][1][r]] for k in 'lr']; tl, tc, tr = [top[k][r] for k in 'lcr']; joint = np.zeros(len(u), bool)
     for a, k in s['g']: joint |= np.abs(u - a) < k + .5
@@ -267,7 +276,8 @@ def trench(N, s, r, ground, top, roofed, own, plain, face, rails, faces, info, h
     for k, way_out in fronts:                                                     # the front over each entrance
             t = np.array([nr[k][1], -nr[k][0]]) * way_out * 2.5
             if hall(q[k][:2] + t, z[k], own): continue
-            out = nr[k] * .28; l, m = L[k][:2] + out, R[k][:2] - out; face(CONCRETE, up(l, lid[k]), up(m, lid[k]), up(m, tr[k] + .9), up(l, tl[k] + .9))
+            out = nr[k] * .28; l, m = L[k][:2] + out, R[k][:2] - out; cap = over(l, m, lid[k] - .5, max(tl[k], tr[k]), own)
+            if cap >= lid[k] + .05: face(CONCRETE, up(l, lid[k]), up(m, lid[k]), up(m, min(tr[k] + .9, cap)), up(l, min(tl[k] + .9, cap)))
     s.update(u=u[keep], z=z[keep], q=q[keep])
 
 

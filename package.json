@@ -8,7 +8,7 @@
     "preview": "vite preview",
     "deploy": "./deploy.sh",
     "test": "node --test 'test/unit/*.test.ts'",
-    "test:offline": "node --test test/unit/buildings.test.ts test/unit/car.test.ts test/unit/pace.test.ts test/unit/times.test.ts",
+    "test:offline": "node --test $(ls test/unit/*.test.ts | grep -vE '/(crossings|posts|roads|ships|tunnels|unit)\\.test\\.ts$')",
     "data:download": ".venv/bin/python pipeline/overture.py && node pipeline/download.ts",
     "data:export": "cd pipeline && ../.venv/bin/python export.py",
     "data:build": "cd pipeline && for s in terrain osm_extract level masterplan schools footprints heights ground walkways bake split index traffic nightlights ships; do ../.venv/bin/python $s.py || exit 1; done"

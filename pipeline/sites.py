@@ -32,13 +32,14 @@ UNNAMED = {'w454182411': 'Sakya Muni Buddha Gaya Temple', 'w453720587': 'Peck Sa
 #: malls: pieces that stay as they are mapped
 LEAVE = {'w231917896', *(f'w{463191756 + i}' for i in range(12))}
 LIFT = {'w393090492': 4.1}                                                                # the deck between Marina Square and Millenia Walk, mapped from the low ground: up to the level of the bridge, clear of Raffles Boulevard
-DROP = {'w361112097', 'w393090491', 'w823789587', 'w254815861'}                                                       # mapped a second time inside City Square Mall; the plain block that stood for Marina Square's bridge; HarbourFront station, which is underground; Bugis Junction Tower, drawn from the mall's own tower pieces
+DROP = {'w361112097', 'w393090491', 'w823789587', 'w254815861', 'w172368145'}                                                       # mapped a second time inside City Square Mall; the plain block that stood for Marina Square's bridge; HarbourFront station, which is underground; Bugis Junction Tower, drawn from the mall's own tower pieces; the Supreme Court disc, drawn with the court
 RELIGION = dict(christian='church', taoist='chinese', chinese_folk='chinese', confucian='chinese', buddhist='buddhist', hindu='hindu', muslim='muslim', sikh='sikh')
 NAMES = (('muslim', r'\b(masjid|mosque|surau)\b'), ('hindu', r'\b(sri|kovil|amman|murugan|sivan)\b'), ('sikh', r'\b(gurdwara|sikh)\b'), ('church', r'\b(church|chapel|cathedral|gospel|assembly of god|methodist|presbyterian|baptist)\b'), ('buddhist', r'\b(buddhist|vihara|monastery)\b'), ('chinese', r'\b(kong|keng|miao|tong|tang|beo|kiong|temple|kuan|tan|tien|bio)\b'))
 
 
-def key(osm, geom):
-    """A name for one building. Machine-detected outlines share an id, so their position is added."""
+def key(osm, geom, blk=None, postal=None):
+    """A name for one building. Machine-detected outlines share an id, so their position is added; official HDB blocks without an OSM id go by block and postal code."""
+    if not osm and blk and postal: return f'hdb:{blk}/{postal}'
     c = geom.centroid; return f'{osm}@{c.x:.0f},{c.y:.0f}' if osm.startswith('auto:') else osm
 
 
@@ -53,7 +54,7 @@ def find_worship(B, T, keep, base, h, src):
     import pandas as pd
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
-    G = B.geometry.values; ids = np.array([key(o, g) for o, g in zip(B.osm, B.geometry)], object); at = {o: i for i, o in enumerate(ids) if o}; area = shapely.area(G); mid = shapely.centroid(G); part = (B.src == 'part').values; out = {}; taken = np.zeros(len(B), bool)
+    G = B.geometry.values; ids = np.array([key(o, g, b, p) for o, g, b, p in zip(B.osm, B.geometry, B.blk, B.postal)], object); at = {o: i for i, o in enumerate(ids) if o}; area = shapely.area(G); mid = shapely.centroid(G); part = (B.src == 'part').values; out = {}; taken = np.zeros(len(B), bool)
     j = np.nonzero(shapely.dwithin(mid, shapely.Point(27005, 27667), 15) & (area > 500) & ~part)[0]; photo = {o: at[o] for o in WORSHIP if o in at} | ({ids[j[0]]: j[0]} if len(j) else {}); tree = shapely.STRtree(mid)
     for o, i in photo.items():
         m = worship(o); mine = m.high or round(m.peak(G[i]), 1)
@@ -105,7 +106,7 @@ def find_pieces(B, parent, keep, base, h, s):
 
 def claim(B, T, parent, keep, base, h, s):
     """Take over the pieces OSM uses to approximate these, and remember where they stand."""
-    G = B.geometry.values; ids = B.osm.values
+    G = B.geometry.values; ids = np.array([key(o, g, b, p) for o, g, b, p in zip(B.osm, B.geometry, B.blk, B.postal)], object)
     f = np.nonzero(ids == FLYER)[0]
     if len(f):
         f = f[0]; h[f] = 165; keep[f] = True; base[f] = 0

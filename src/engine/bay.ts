@@ -63,6 +63,8 @@ fn landmark(part: u32, p: vec2f, up: f32, n: vec3f) -> vec3f {
     case 0x7a2f27u: { return vec3f(0.55, 0.13, 0.08); }
     case 0xad5546u: { return vec3f(0.95, 0.34, 0.22); }
     case 0x6f93aau: { return vec3f(0.28, 0.42, 0.60) * (0.8 + 0.3 * noise(p * 0.3)); }
+    case 0x9aa4aau: { return vec3f(0.62, 0.66, 0.68) * (0.7 + 0.3 * abs(n.z)); }
+    case 0x86a862u: { return vec3f(0.16, 0.28, 0.12); }
     case 0x7c8288u: { return vec3f(0.22, 0.24, 0.27); }
     case 0xefede6u: { return vec3f(0.9, 0.8, 0.6) * mix(0.85, 0.45, clamp(up / 36.0, 0.0, 1.0)); }
     case 0xc6c9cau: { return vec3f(0.42, 0.48, 0.50); }

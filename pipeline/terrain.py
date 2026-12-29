@@ -103,5 +103,6 @@ E_ = np.array([a[0] for a in err])
 print('peaks', len(err), 'bias', E_.mean().round(1), 'median abs err', np.median(abs(E_)).round(1), 'm')
 print(sorted(err, key=lambda a: -abs(a[0]))[:8])
 print('land max', g[land].max(), 'median', np.median(g[land]))
-np.save(f'{WORK}/terrain.npy', g[::S, ::S].astype('f4'))
+np.save(f'{WORK}/terrain_seen.npy', g[::S, ::S].astype('f4'))      # level.py makes terrain.npy from this
+np.savez(f'{WORK}/terrain_parts.npz', dsm=dsm.astype('f4'), tin=tin.astype('f4'), land=land, g=g.astype('f4'))
 coast[['NAME', 'geometry']].to_file(f'{WORK}/coast.gpkg')

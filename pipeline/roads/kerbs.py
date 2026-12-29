@@ -5,6 +5,7 @@ on private roads, the width guessed from the number of lanes stands."""
 import geopandas as gpd
 import numpy as np
 import shapely
+from scipy.ndimage import maximum_filter1d, minimum_filter1d
 from roads import bores
 from roads.bores import FAST, SLOW
 from common import *
@@ -129,7 +130,12 @@ class Kerbs:
         k = np.isfinite(e)
         if not k.any(): return np.full(len(u), half)
         x, y = u[k], e[k]; j = np.searchsorted(x, u); l, r = np.maximum(j - 1, 0), np.minimum(j, len(x) - 1); gap = np.where(k, 0, np.where((j > 0) & (j < len(x)), x[r] - x[l], 2 * np.minimum(np.abs(u - x[l]), np.abs(u - x[r])) + 20))
-        flare = np.minimum(np.interp(u, x, y), half + 1.5 if len(x) < 4 else np.median(y) + 1.); return np.where(k, e, np.where(gap < 30, flare, half))
+        flare = np.minimum(np.interp(u, x, y), half + 1.5 if len(x) < 4 else np.median(y) + 1.); return Kerbs.trim(np.where(k, e, np.where(gap < 30, flare, half)))
+
+    @staticmethod
+    def trim(e, n=7):
+        """Take off what sticks out for less than n rays: there the ray slipped through the mouth of a driveway to a kerb farther back. Bus bays are longer, and an end that flares into a junction stays."""
+        return e if len(e) < n + 2 else maximum_filter1d(minimum_filter1d(e, n, mode='nearest'), n, mode='nearest')
 
     def strips(s, i, parts):
         """The ground way i covers between its kerbs, along each stretch (a, b)."""

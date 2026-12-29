@@ -40,7 +40,7 @@ const drawn = await p.evaluate(async () => {
   let at = 0, best = 1e9; for (let i = 0; i < all.length; i += words) { const d = Math.hypot(all[i] - o.x, all[i + 1] - o.y); if (d < best) { best = d; at = i; } }
   r.device.queue.writeBuffer(cars.cars, 0, all, at, words); const out: Record<string, number> = {};
   for (const [name, fine] of [['close-up', 1], ['simple', 0]] as const) for (const [where, back] of [['inside', 0], ['behind', 11]] as const) {
-    cars.fine = fine; m.eye = [o.x - o.dx * back, o.y - o.dy * back, o.z + 1.6]; m.yaw = Math.atan2(o.dx, o.dy); m.pitch = 0; const a = look(0), b = look(1); let n = 0; for (let i = 0; i < a.length; i++) if (Math.abs(a[i]! - b[i]!) > 40) n++; out[`${name}, ${where}`] = n;
+    cars.fine = fine; m.eye = [o.x - o.dx * back, o.y - o.dy * back, o.z + 1.6]; m.yaw = Math.atan2(o.dx, o.dy); m.pitch = 0; const a = look(0), b = look(1); let n = 0; for (let i = 0; i < a.length; i++) if (Math.abs(a[i]! - b[i]!) > 12) n++; out[`${name}, ${where}`] = n;
   }
   // Coming closer a foot at a time, zoomed so that it stays the same size, it must never change shape at a stroke.
   const wide = m.fov, near = (back: number) => {

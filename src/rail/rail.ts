@@ -36,6 +36,27 @@ struct CarInst { at: vec4f, shape: vec4f, extra: vec4f }
 }
 `;
 
+const PIN_SHADER = SIMPLE + /* wgsl */`
+struct Pin { at: vec4f, col: vec4f }   // xyz world, w radius in pixels; rgb sRGB colour, a opacity
+@group(0) @binding(4) var<storage, read> pins: array<Pin>;
+const CORNER = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1));
+@vertex fn vsPin(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> O {
+  let p = pins[ii];
+  let rel = p.at.xyz - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz;
+  let d = length(rel);
+  let fade = smoothstep(70.0, 170.0, d);
+  if (fade <= 0.01) { return none(); }
+  let k = CORNER[vi]; let r = p.at.w * d / view.px;
+  let at = rel + (normalize(scene.inv0.xyz) * k.x + normalize(scene.inv1.xyz) * k.y) * r;
+  var o: O; o.pos = view.vp * vec4f(at, 1.0); o.pos.z *= 1.0002; o.uv = k; o.soft = 0.0; o.col = vec4f(p.col.rgb, p.col.a * fade * p.at.w); return o;
+}
+@fragment fn fsPin(v: O) -> @location(0) vec4f {
+  let r = length(v.uv); let a = clamp((1.0 - r) * 8.0, 0.0, 1.0);
+  let ring = smoothstep(0.55, 0.7, r); let c = mix(v.col.rgb, vec3f(1.0), ring * 0.86);
+  let alpha = v.col.a * a; return vec4f(c * alpha, alpha);
+}
+`;
+
 const STATIC_SHADER = SIMPLE + /* wgsl */`
 struct SIn { @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) col: vec4f }
 @vertex fn vsStatic(v: SIn) -> O {
@@ -98,11 +119,12 @@ interface Train { route: Route; stock: Stock; layout: { offset: number; kind: Ki
 export class Rail implements Layer {
   due = false; drawn = 0;
   private r: Renderer; private data: RailData; private table: ShapeTable; private trains: Train[] = [];
-  private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private xrayBuf: GPUBuffer; private staticBuf: GPUBuffer;
-  private normalBind!: GPUBindGroup; private xrayBind!: GPUBindGroup; private staticBind!: GPUBindGroup;
-  private normalData: Float32Array; private xrayData: Float32Array;
+  private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private xrayBuf: GPUBuffer; private staticBuf: GPUBuffer; private pinBuf: GPUBuffer;
+  private normalBind!: GPUBindGroup; private xrayBind!: GPUBindGroup; private staticBind!: GPUBindGroup; private pinBind!: GPUBindGroup;
+  private normalData: Float32Array; private xrayData: Float32Array; private pinData: Float32Array; private stationPins = 0; private pinCount = 0;
   private normalCount = 0; private xrayCount = 0; private normalStat = 0; private xrayStat = 0;
-  private carPipes?: { normal: Record<Way, GPURenderPipeline[]>; xray: Record<Way, GPURenderPipeline>; statNormal: Record<Way, GPURenderPipeline>; statXray: Record<Way, GPURenderPipeline> };
+  private lineRgb: Record<string, [number, number, number]> = {};
+  private carPipes?: { normal: Record<Way, GPURenderPipeline[]>; xray: Record<Way, GPURenderPipeline>; statNormal: Record<Way, GPURenderPipeline>; statXray: Record<Way, GPURenderPipeline>; pins: Record<Way, GPURenderPipeline> };
   /** Height the tunnel layer and station markers are built for. */
   private defaultLine = '#708270';
 
@@ -132,6 +154,17 @@ export class Rail implements Layer {
     this.normalData = new Float32Array(Math.max(1, maxCars) * 12); this.xrayData = new Float32Array(Math.max(1, maxCars) * 12);
     this.normalBuf = device.createBuffer({ label: 'rail cars', size: this.normalData.byteLength, usage: U.STORAGE | U.COPY_DST });
     this.xrayBuf = device.createBuffer({ label: 'rail tunnels cars', size: this.xrayData.byteLength, usage: U.STORAGE | U.COPY_DST });
+    for (const [k, v] of Object.entries(data.lines)) { const n = parseInt(v.colour.slice(1), 16); this.lineRgb[k] = [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; }
+    // Screen-space pins at station centres and on every train, so both can be found at city scale and fade out when the 3D model is close.
+    const stationPins: number[] = [];
+    for (const s of data.stations) {
+      if (!s.lines.length || !s.exits.length) continue;
+      const c = this.lineRgb[s.lines[0]!] ?? this.lineRgb.SK ?? [.5, .5, .5], z = s.exits.reduce((a, e) => a + e[3], 0) / s.exits.length + 2.2;
+      stationPins.push(s.x, s.y, z, 3.4, c[0]!, c[1]!, c[2]!, .96);
+    }
+    this.stationPins = stationPins.length / 8;
+    this.pinData = new Float32Array(stationPins.length + Math.max(1, maxCars) * 8); this.pinData.set(stationPins);
+    this.pinBuf = device.createBuffer({ label: 'rail pins', size: Math.max(16, this.pinData.byteLength), usage: U.STORAGE | U.COPY_DST });
 
     // Static geometry: station entrance markers and tunnel portals are drawn normally; tunnel tubes are drawn as a cutaway.
     const normal = new Pile(), xray = new Pile();
@@ -150,8 +183,10 @@ export class Rail implements Layer {
     this.xrayBind = r.layerBind(carLayoutG, [this.shapesBuf, this.xrayBuf]);
     const statLayout = r.layerLayout([], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT);
     this.staticBind = r.layerBind(statLayout, []);
+    const pinLayout = r.layerLayout([{ type: 'read-only-storage' }], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT);
+    this.pinBind = r.layerBind(pinLayout, [this.pinBuf]);
 
-    const carModule = device.createShaderModule({ code: CAR_SHADER }), statModule = device.createShaderModule({ code: STATIC_SHADER });
+    const carModule = device.createShaderModule({ code: CAR_SHADER }), statModule = device.createShaderModule({ code: STATIC_SHADER }), pinModule = device.createShaderModule({ code: PIN_SHADER });
     const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
     const attr: GPUVertexBufferLayout = { arrayStride: 40, stepMode: 'vertex', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32x4' }] };
     const make = (module: GPUShaderModule, layout: GPUBindGroupLayout, vs: string, fs: string, count: number, depth: GPUCompareFunction, write: boolean, buffers: GPUVertexBufferLayout[]) =>
@@ -164,7 +199,8 @@ export class Rail implements Layer {
       const [nq, ns, no] = await Promise.all([make(carModule, carLayoutG, 'vsCar', 'fsXray', 1, 'always', false, []), make(carModule, carLayoutG, 'vsCar', 'fsXray', SAMPLES, 'always', false, []), make(carModule, carLayoutG, 'vsCar', 'fsXray', SAMPLES, 'always', false, [])]);
       const sn = { quick: await make(statModule, statLayout, 'vsStatic', 'fs', 1, 'greater-equal', true, [attr]), smooth: await make(statModule, statLayout, 'vsStatic', 'fs', SAMPLES, 'greater-equal', true, [attr]), over: await make(statModule, statLayout, 'vsStatic', 'fs', SAMPLES, 'greater-equal', false, [attr]) };
       const sx = { quick: await make(statModule, statLayout, 'vsXray', 'fsXrayStatic', 1, 'always', false, [attr]), smooth: await make(statModule, statLayout, 'vsXray', 'fsXrayStatic', SAMPLES, 'always', false, [attr]), over: await make(statModule, statLayout, 'vsXray', 'fsXrayStatic', SAMPLES, 'always', false, [attr]) };
-      this.carPipes = { normal: normalCarPipes, xray: { quick: nq, smooth: ns, over: no }, statNormal: sn, statXray: sx }; wake();
+      const pp = { quick: await make(pinModule, pinLayout, 'vsPin', 'fsPin', 1, 'always', false, []), smooth: await make(pinModule, pinLayout, 'vsPin', 'fsPin', SAMPLES, 'always', false, []), over: await make(pinModule, pinLayout, 'vsPin', 'fsPin', SAMPLES, 'always', false, []) };
+      this.carPipes = { normal: normalCarPipes, xray: { quick: nq, smooth: ns, over: no }, statNormal: sn, statXray: sx, pins: pp }; wake();
     })().catch(console.error);
   }
 
@@ -268,9 +304,9 @@ export class Rail implements Layer {
 
   prepare() {
     this.due = false; if (!this.carPipes) return;
-    let nn = 0, nx = 0; const pos = { x: 0, y: 0, z: 0, yaw: 0, above: true };
+    let nn = 0, nx = 0, np = this.stationPins; const pos = { x: 0, y: 0, z: 0, yaw: 0, above: true };
     for (const t of this.trains) {
-      const shapes = this.table.offsets, route = t.route;
+      const shapes = this.table.offsets, route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5];
       for (const c of t.layout) {
         sample(route, t.s + c.offset, pos);
         const sh = shapes.get(t.stock.id + ':' + c.kind) as Shape | undefined; if (!sh) continue;
@@ -278,12 +314,17 @@ export class Rail implements Layer {
         const k = (above ? nn++ : nx++) * 12; if (k + 12 > data.length) { if (above) nn--; else nx--; continue; }
         data[k] = pos.x; data[k + 1] = pos.y; data[k + 2] = pos.z; data[k + 3] = pos.yaw;
         data[k + 4] = sh.first; data[k + 5] = sh.count; data[k + 6] = 0; data[k + 7] = 0;
-        data[k + 8] = above ? 1 : .86; data[k + 9] = data[k + 10] = data[k + 11] = 0;
+        data[k + 8] = above ? 1 : .9; data[k + 9] = data[k + 10] = data[k + 11] = 0;
+        const p = np++ * 8; if (p + 8 <= this.pinData.length) {
+          this.pinData[p] = pos.x; this.pinData[p + 1] = pos.y; this.pinData[p + 2] = pos.z + 2.2; this.pinData[p + 3] = t.stock.lrt ? 2.5 : 2.2;
+          this.pinData[p + 4] = col[0]; this.pinData[p + 5] = col[1]; this.pinData[p + 6] = col[2]; this.pinData[p + 7] = above ? .95 : .82;
+        }
       }
     }
-    this.normalCount = nn; this.xrayCount = nx; this.drawn = nn + nx; const q = this.r.device.queue;
+    this.normalCount = nn; this.xrayCount = nx; this.pinCount = np; this.drawn = nn + nx; const q = this.r.device.queue;
     if (nn) q.writeBuffer(this.normalBuf, 0, this.normalData, 0, nn * 12);
     if (nx) q.writeBuffer(this.xrayBuf, 0, this.xrayData, 0, nx * 12);
+    if (np) q.writeBuffer(this.pinBuf, 0, this.pinData, 0, np * 8);
   }
 
   draw(p: GPURenderPassEncoder, way: Way) {
@@ -298,10 +339,11 @@ export class Rail implements Layer {
     p.setPipeline(pipes.statXray[way]!);
     if (this.xrayStat) p.draw(this.xrayStat, 1, 0, this.normalStat);
     if (this.xrayCount) { p.setBindGroup(0, this.xrayBind); p.setPipeline(pipes.xray[way]!); p.draw(this.table.maxVerts, this.xrayCount, 0, 0); }
+    if (this.pinCount) { p.setBindGroup(0, this.pinBind); p.setPipeline(pipes.pins[way]!); p.draw(6, this.pinCount, 0, 0); }
   }
 
   destroy() {
-    for (const b of [this.shapesBuf, this.normalBuf, this.xrayBuf, this.staticBuf]) b.destroy();
+    for (const b of [this.shapesBuf, this.normalBuf, this.xrayBuf, this.staticBuf, this.pinBuf]) b.destroy();
     this.trains = [];
   }
 }

@@ -56,7 +56,8 @@ for r, (x, y) in zip(B.itertuples(), c):
     lm = bool('wikidata' in t or t.get('tourism') in ('attraction', 'museum')) and r.src != 'hdb'
     if n and not known(n, x, y): add(n, sb or r.kind.title(), x, y, 'landmark' if lm else 'building', ((5 if 'wikidata' in t else 4) + min(r.h, 280) / 100 + 3 * ('wikidata' in t and t.get('tourism', 'hotel') != 'hotel')) if lm else 2 + min(r.h, 280) / 140, r.h)
     if r.src in ('hdb', 'hdbuc') and adr and r.blk: add(('Blk ' if not n else 'Blk ') + adr, f'HDB{", " + pc if pc else ""}', x, y, 'hdb', 0, r.h)
-import landmarks, pickle, os, zlib
+from models import landmarks
+import pickle, os, zlib
 gr = pickle.load(open(f'{WORK}/ground.pkl', 'rb'))
 for n, year, where, x, y, _ in landmarks.bridges(pickle.load(open(f'{WORK}/street.pkl', 'rb'))['named'], T): add(n, where, x, y, 'landmark', 5, 12)
 sg = shapely.buffer(shapely.union_all(sub.geometry.values), 50); shapely.prepare(sg)

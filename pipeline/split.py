@@ -1,7 +1,7 @@
 """Cut baked tiles into levels of detail, so that a view downloads only what is big enough on screen to see.
 
 Level 0 of a tile holds its buildings table, its land and anything 60 m or larger; each further level holds things smaller than the cut before it.
-A cluster goes whole into one level, so the levels together are exactly the baked tile. Every level is a tile file as described in src/format.ts,
+A cluster goes whole into one level, so the levels together are exactly the baked tile. Every level is a tile file as described in src/engine/format.ts,
 with its checksum in the last header word. python split.py [tile ids]"""
 import glob
 import gzip
@@ -14,13 +14,13 @@ import numpy as np
 from common import *
 
 BAKED = f'{WORK}/city'
-CUTS = [60, 30, 10, 4]           # metres; compared with a cluster's lod size times SHOWS. src/stream.ts decides from where each level is worth having
-SHOWS = (1, 1, 2.5, .5)          # the renderer draws ground (verges, roads) when much smaller on screen than walls and roofs, and trees only when larger: see `limits` in src/shaders.ts
+CUTS = [60, 30, 10, 4]           # metres; compared with a cluster's lod size times SHOWS. src/engine/stream.ts decides from where each level is worth having
+SHOWS = (1, 1, 2.5, .5)          # the renderer draws ground (verges, roads) when much smaller on screen than walls and roofs, and trees only when larger: see `limits` in src/engine/shaders.ts
 WORDS = (4, 6, 6, 2)
 
 
 def pack(d, w):
-    """u32 records -> u16 columns, delta coded, low bytes then high bytes. Undone in src/format.ts."""
+    """u32 records -> u16 columns, delta coded, low bytes then high bytes. Undone in src/engine/format.ts."""
     c = np.ascontiguousarray(d.reshape(-1, w)).view('<u2').reshape(-1, w * 2).T
     c = np.diff(c, axis=1, prepend=np.zeros((w * 2, 1), 'u2')).astype('<u2').ravel()
     return (c & 255).astype('u1').tobytes() + (c >> 8).astype('u1').tobytes()

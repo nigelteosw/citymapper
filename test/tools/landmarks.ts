@@ -1,0 +1,26 @@
+// Renders landmarks without UI for comparison against reference photos. node test/tools/landmarks.ts <outdir> [name...]
+import puppeteer from 'puppeteer-core';
+import { execFileSync } from 'node:child_process';
+const [out, ...only] = process.argv.slice(2);
+/** name: lon, lat, distance m, compass heading of view (deg), pitch (deg) */
+const L: Record<string, [number, number, number, number, number]> = {
+  ArtScience_Museum: [103.8593, 1.2863, 230, 225, 8], CapitaSpring: [103.8498, 1.2843, 700, 250, 14], Esplanade: [103.8555, 1.2898, 420, 330, 28], Gardens_by_the_Bay: [103.8638, 1.2820, 260, 30, 8],
+  Guoco_Tower: [103.8457, 1.2770, 700, 320, 12], ION_Orchard: [103.8319, 1.3040, 600, 320, 14], Jewel_Changi: [103.9893, 1.3594, 420, 60, 10], Lau_Pa_Sat: [103.8504, 1.2806, 150, 60, 35],
+  Marina_Bay_Sands: [103.8605, 1.2835, 900, 110, 10], Marina_One: [103.8528, 1.2775, 650, 340, 18], National_Gallery: [103.8515, 1.2903, 330, 300, 22], National_Stadium: [103.8744, 1.3045, 750, 30, 24],
+  OCBC_Centre: [103.8495, 1.2852, 520, 200, 14], Oasia_Hotel: [103.8445, 1.2758, 520, 100, 12], One_Raffles_Place: [103.8511, 1.2846, 700, 230, 14], Parkroyal_Pickering: [103.8463, 1.2857, 330, 340, 16],
+  Raffles_City: [103.8532, 1.2935, 650, 20, 14], Reflections: [103.8115, 1.2670, 520, 320, 10], Republic_Plaza: [103.8510, 1.2832, 700, 270, 14], Singapore_Flyer: [103.8632, 1.2893, 420, 310, 6],
+  Fullerton: [103.8530, 1.2862, 330, 270, 20], The_Gateway: [103.8590, 1.2996, 420, 20, 12], Golden_Mile: [103.8656, 1.3027, 380, 330, 14], Interlace: [103.8030, 1.2826, 560, 330, 26],
+  Pinnacle: [103.8413, 1.2771, 520, 60, 16], UOB_Plaza: [103.8505, 1.2855, 750, 200, 12],
+};
+const svy = (lon: number, lat: number) => execFileSync('.venv/bin/python', ['-c', `from pyproj import Transformer as T;print(*T.from_crs(4326,3414,always_xy=True).transform(${lon},${lat}))`], { encoding: 'utf8' }).trim().split(' ').map(Number);
+const b = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, args: ['--enable-unsafe-webgpu', '--use-angle=metal'], defaultViewport: { width: 720, height: 600, deviceScaleFactor: 1.5 } });
+const p = await b.newPage(); p.on('pageerror', (e) => console.log(String(e)));
+await p.goto(process.env['URL'] ?? 'http://localhost:5199/'); await p.waitForFunction('window.__city?.loader.remaining === 0', { timeout: 90000 });
+await p.addStyleTag({ content: '.search,.tools,#stats,#labels{display:none!important}' });
+for (const [n, [lon, lat, dist, head, pitch]] of Object.entries(L)) {
+  if (only.length && !only.includes(n)) continue;
+  const [x, y] = svy(lon, lat);
+  await p.evaluate(async (a) => { const c = (window as any).__city; Object.assign(c.cam.goal, a); Object.assign(c.cam.cur, a); c.loader.look(); while (c.loader.remaining) await new Promise((r) => setTimeout(r, 50)); const h = document.getElementById('hour') as HTMLInputElement; h.value = '10.5'; h.oninput!(new Event('input') as InputEvent); }, { x: x!, y: y!, dist, yaw: head * Math.PI / 180, pitch: pitch * Math.PI / 180 });
+  await new Promise((r) => setTimeout(r, 350)); await p.screenshot({ path: `${out}/${n}.jpg`, type: 'jpeg', quality: 88 });
+}
+await b.close();

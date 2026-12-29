@@ -116,7 +116,7 @@ for m, ps in groups.items():
     c = shapely.area(shapely.intersection(shapely.union_all(G[ps]), G[m])) / max(G[m].area, 1)
     if c > .6: keep[m] = False
     elif np.isnan(tag[m]) and np.isnan(lev[m]): h[m] = min(h[m], h[low].min())
-import landmarks
+from models import landmarks
 landmarks.claim(B, T, parent, keep, base, h, s)
 B['h'], B['s'], B['base'], B['parent'], B['keep'] = h, s, base, parent, keep
 nl = np.where(hdbish & ~np.isnan(hl), hl, lev); est = np.maximum(1, np.round((h - 1) / fl))

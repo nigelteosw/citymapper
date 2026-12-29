@@ -1,0 +1,279 @@
+/**
+ * Moving traffic on the road network baked by pipeline/traffic.py. No drawing and no browser APIs here: it runs in a worker, and in tests.
+ *
+ * Vehicles are simulated a few times a second, and only near the eye. Each step gives every vehicle's axles now and one step on; the GPU
+ * moves it between the two, so frames in between cost the processor nothing.
+ */
+import { columns } from '../engine/columns.ts';
+
+const MAGIC = 0x32524654;
+/** Seconds between steps. */
+export const TICK = .2;
+/** Floats per vehicle handed to the GPU: front axle and rear axle now, the same a step later, then its kind and colour as bits. */
+export const WORDS = 13;
+export const CAR = 0, SUV = 1, TAXI = 2, VAN = 3, LORRY = 4, TRUCK = 5, BUS = 6, DECKER = 7;
+/** Length, wheelbase and overhang ahead of the front axle (m), top speed (km/h), pull (m/s2), and colours to choose from. Heavy vehicles are held to 60 km/h in Singapore. */
+export const KINDS = [
+  { long: 4.5, base: 2.65, nose: .9, top: 200, pull: 2.2, colours: 8 }, { long: 4.7, base: 2.7, nose: .95, top: 200, pull: 2, colours: 8 },
+  { long: 4.6, base: 2.7, nose: .9, top: 200, pull: 2, colours: 4 }, { long: 4.8, base: 2.9, nose: .8, top: 70, pull: 1.6, colours: 4 },
+  { long: 6.2, base: 3.4, nose: 1.1, top: 60, pull: 1.2, colours: 6 }, { long: 12.5, base: 7.2, nose: 1.4, top: 60, pull: .9, colours: 6 },
+  { long: 12, base: 5.9, nose: 2.7, top: 60, pull: 1.1, colours: 3 }, { long: 12, base: 5.9, nose: 2.7, top: 60, pull: 1, colours: 3 }] as const;
+/** Share of each kind by class of road: local, main road, expressway. */
+const MIX = [[.5, .22, .08, .11, .05, .01, .02, .01], [.4, .18, .09, .13, .07, .04, .06, .03], [.33, .15, .08, .17, .12, .11, .03, .01]];
+/** Vehicles per metre of lane, by class of road. */
+const CROWD = [.0025, .008, .011];
+/** Seconds each approach has at the lights, and how much of that is clearing time. */
+const TURN = 14, CLEAR = 3;
+const CELL = 500;
+
+/** Roads run between nodes. Each is two directed roads: 2e as drawn, and 2e + 1 the other way, which one-way roads do not use. */
+export interface Net {
+  nodes: number; roads: number;
+  /** Points of road e are first[e] to first[e + 1]: position, and distance from its start. */
+  first: Int32Array; px: Float32Array; py: Float32Array; pz: Float32Array; ps: Float32Array;
+  length: Float32Array; cls: Uint8Array; kmh: Uint8Array; lanes: Uint8Array; oneway: Uint8Array; inner: Uint8Array; half: Float32Array;
+  /** Per directed road: node at its end, how far from each end traffic keeps out of the junction, turn at the lights (1 + turn | turns << 3) and whether it gives way. */
+  to: Int32Array; start: Float32Array; stop: Float32Array; phase: Uint8Array; yields: Uint8Array;
+  light: Int32Array;
+  /** Directed roads leaving node n are outs[outAt[n]] to outs[outAt[n + 1]]. */
+  outAt: Int32Array; outs: Int32Array;
+  /** Roads are in order of the 500 m square they start in: its corner, and its first and last road. */
+  cells: { x: number; y: number; a: number; b: number; load: number }[];
+}
+
+export function decode(raw: Uint8Array): Net {
+  const h = new Uint32Array(raw.slice(0, 16).buffer); if (h[0] !== MAGIC) throw new Error('not a road network');
+  const N = h[1]!, E = h[2]!, M = h[3]!;
+  const [nx, ny, nz, light, ea, eb, em, flags, kmh, lanes, half, t0, t1, p0, p1, ax, ay, bx, by, mx, my, mz] = columns(raw, 16, [N, N, N, N, ...Array<number>(15).fill(E), M, M, M]) as Int32Array[] & { length: 22 };
+  const P = M + 2 * E, px = new Float32Array(P), py = new Float32Array(P), pz = new Float32Array(P), ps = new Float32Array(P), first = new Int32Array(E + 1), length = new Float32Array(E);
+  for (let e = 0, k = 0, m = 0; e < E; e++) {
+    first[e] = k; const put = (x: number, y: number, z: number) => { px[k] = x / 8; py[k] = y / 8; pz[k] = z / 20 - 60; ps[k] = k > first[e]! ? ps[k - 1]! + Math.max(.01, Math.hypot(px[k]! - px[k - 1]!, py[k]! - py[k - 1]!)) : 0; k++; };
+    const a = ea![e]!, b = eb![e]!; put(nx![a]! + ax![e]!, ny![a]! + ay![e]!, nz![a]!); for (let j = 0; j < em![e]!; j++, m++) put(mx![m]!, my![m]!, mz![m]!); put(nx![b]! + bx![e]!, ny![b]! + by![e]!, nz![b]!);
+    length[e] = ps[k - 1]!; first[e + 1] = k;
+  }
+  const net: Net = {
+    nodes: N, roads: E, first, px, py, pz, ps, length, light: light!, cls: Uint8Array.from(flags!, (f) => f & 3), oneway: Uint8Array.from(flags!, (f) => f >> 2 & 1), inner: Uint8Array.from(flags!, (f) => f >> 3 & 1),
+    kmh: Uint8Array.from(kmh!), lanes: Uint8Array.from(lanes!), half: Float32Array.from(half!, (v) => v / 8), to: new Int32Array(2 * E), start: new Float32Array(2 * E), stop: new Float32Array(2 * E), phase: new Uint8Array(2 * E), yields: new Uint8Array(2 * E),
+    outAt: new Int32Array(N + 1), outs: new Int32Array(0), cells: [] };
+  const ins: number[][] = Array.from({ length: N }, () => []), outs: number[][] = Array.from({ length: N }, () => []);
+  for (let e = 0; e < E; e++) {
+    net.to[2 * e] = eb![e]!; net.to[2 * e + 1] = ea![e]!; net.start[2 * e] = net.stop[2 * e + 1] = t0![e]! / 4; net.stop[2 * e] = net.start[2 * e + 1] = t1![e]! / 4; net.phase[2 * e] = p1![e]!; net.phase[2 * e + 1] = p0![e]!;
+    outs[ea![e]!]!.push(2 * e); ins[eb![e]!]!.push(2 * e); if (!net.oneway[e]) { outs[eb![e]!]!.push(2 * e + 1); ins[ea![e]!]!.push(2 * e + 1); }
+  }
+  const all: number[] = []; outs.forEach((o, n) => { net.outAt[n] = all.length; all.push(...o); }); net.outAt[N] = all.length; net.outs = Int32Array.from(all);
+  // Where roads cross without lights, the lesser one waits; between equals, whoever is there first goes. Joining and leaving traffic needs no rule: it waits for a gap.
+  const size = (d: number) => net.cls[d >> 1]! * 100 + net.half[d >> 1]!;
+  ins.forEach((list, n) => { if (list.length < 2 || outs[n]!.length < 2 || light![n]) return; const top = Math.max(...list.map(size)); for (const d of list) if (net.cls[d >> 1]! < 2) net.yields[d] = size(d) < top - .5 ? 2 : list.filter((q) => size(q) > top - .5).length > 2 ? 1 : 0; });
+  for (let e = 0; e < E; e++) {
+    const x = Math.floor(px[first[e]!]! / CELL) * CELL, y = Math.floor(py[first[e]!]! / CELL) * CELL; let c = net.cells.at(-1);
+    if (!c || c.x !== x || c.y !== y) net.cells.push(c = { x, y, a: e, b: e, load: 0 }); c.b = e + 1; c.load += length[e]! * net.lanes[e]! * CROWD[net.cls[e]!]!;
+  }
+  return net;
+}
+
+/** Where the eye is, which way it looks, half the angle it takes in, and pixels per metre at one metre. */
+export interface Eye { x: number; y: number; z: number; dx: number; dy: number; wide: number; px: number }
+
+/** A vehicle driven by hand, which the traffic must not run into: its middle, direction, half length and width, and speed. */
+export interface You { x: number; y: number; z: number; dx: number; dy: number; long: number; wide: number; v: number;
+  /** It has just been put here: make room. */
+  fresh?: boolean }
+
+export class Traffic {
+  /** Vehicles on the road, and how far off (m) they stop being drawn. */
+  count = 0; range = 0; time = 0;
+  readonly net: Net; private most: number; private seed = 1;
+  private link: Int32Array; private lane: Uint8Array; private s: Float32Array; private v: Float32Array; private kind: Uint8Array; private colour: Uint8Array; private keen: Float32Array;
+  private next: Int32Array; private nlane: Uint8Array; private side: Float32Array; private nside: Float32Array; private ahead: Int32Array; private still: Float32Array;
+  /** The curve through the junction ahead: its two ends with directions and heights (10 numbers), and its length and safe speed. */
+  private bend: Float32Array; private turn: Float32Array; private slow: Float32Array;
+  /** Front and rear axle now and a step ago. `state`: 0 free, 1 on the road, 2 arriving, 3 leaving. */
+  private now: Float32Array; private was: Float32Array; private state: Uint8Array; private free: number[] = [];
+  private tail = new Map<number, number>();
+  private active: Uint8Array; private cellOn: Uint8Array; private entries: number[] = [];
+  private busy: Float32Array; private by: Int32Array;
+
+  constructor(net: Net, most: number, seed = 1) {
+    this.net = net; this.most = most; this.seed = seed; const f = () => new Float32Array(most), i = () => new Int32Array(most), b = () => new Uint8Array(most);
+    this.link = i(); this.lane = b(); this.s = f(); this.v = f(); this.kind = b(); this.colour = b(); this.keen = f(); this.next = i(); this.nlane = b(); this.side = f(); this.nside = f(); this.ahead = i(); this.still = f();
+    this.bend = new Float32Array(most * 10); this.turn = f(); this.slow = f(); this.now = new Float32Array(most * 6); this.was = new Float32Array(most * 6); this.state = b(); for (let k = most; k--;) this.free.push(k);
+    this.active = new Uint8Array(net.roads); this.cellOn = new Uint8Array(net.cells.length); this.busy = new Float32Array(net.nodes); this.by = new Int32Array(net.nodes).fill(-1);
+  }
+  private random() { let t = this.seed = this.seed + 0x6D2B79F5 | 0; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; }
+
+  // --- geometry
+  /** Lanes going this way, and how far left of the road's middle one of them runs. Lane 0 is the leftmost. */
+  private ways(d: number) { const e = d >> 1, n = this.net.lanes[e]!; return this.net.oneway[e] ? n : Math.max(1, n >> 1); }
+  private across(d: number, lane: number) { const e = d >> 1, n = this.net.lanes[e]!, h = this.net.half[e]!, w = h - (this.net.cls[e] === 2 && h > 4 ? .9 : .35); return w - (lane + .5) * 2 * w / n; }
+  private p = new Float32Array(5);
+  /** Point s metres along a directed road, `left` metres to the left: x, y, z and direction into this.p. */
+  private at(d: number, s: number, left: number) {
+    const n = this.net, e = d >> 1, back = d & 1, u = Math.min(n.length[e]!, Math.max(0, back ? n.length[e]! - s : s)); let a = n.first[e]!, b = n.first[e + 1]! - 1;
+    while (b - a > 1) { const m = a + b >> 1; if (n.ps[m]! <= u) a = m; else b = m; }
+    const w = n.ps[b]! - n.ps[a]!, t = (u - n.ps[a]!) / w; let dx = (n.px[b]! - n.px[a]!) / w, dy = (n.py[b]! - n.py[a]!) / w; if (back) { dx = -dx; dy = -dy; }
+    const p = this.p; p[0] = n.px[a]! + (n.px[b]! - n.px[a]!) * t - dy * left; p[1] = n.py[a]! + (n.py[b]! - n.py[a]!) * t + dx * left; p[2] = n.pz[a]! + (n.pz[b]! - n.pz[a]!) * t; p[3] = dx; p[4] = dy;
+  }
+  /** Where vehicle i's front axle is. */
+  private place(i: number) {
+    const d = this.link[i]!, end = this.net.length[d >> 1]! - this.net.stop[d]!, over = this.s[i]! - end;
+    if (over <= 0 || this.next[i]! < 0) { this.at(d, this.s[i]!, this.side[i]!); return; }
+    const o = i * 10, b = this.bend, t = Math.min(1, over / this.turn[i]!), u = 1 - t, k = this.turn[i]! * .36, p = this.p;
+    const c0 = u * u * u, c1 = 3 * u * u * t, c2 = 3 * u * t * t, c3 = t * t * t;
+    p[0] = (c0 + c1) * b[o]! + c1 * k * b[o + 3]! + (c2 + c3) * b[o + 5]! - c2 * k * b[o + 8]!; p[1] = (c0 + c1) * b[o + 1]! + c1 * k * b[o + 4]! + (c2 + c3) * b[o + 6]! - c2 * k * b[o + 9]!; p[2] = b[o + 2]! * u + b[o + 7]! * t;
+  }
+
+  // --- choosing a way
+  private lat = 0;
+  /** The lane of road d whose start lies nearest to a point there. How far left of the road's middle the point is goes to this.lat. */
+  private beside(d: number, x: number, y: number) {
+    this.at(d, 0, 0); const p = this.p, l = this.lat = (y - p[1]!) * p[3]! - (x - p[0]!) * p[4]!; let best = 0; for (let k = 1, w = this.ways(d); k < w; k++) if (Math.abs(this.across(d, k) - l) < Math.abs(this.across(d, best) - l)) best = k; return best;
+  }
+  private key(d: number, lane: number) { return d * 8 + lane; }
+  /** Pick the road vehicle i takes after this one, its lane there, and the curve between them. Main roads and straight on are likelier. */
+  private plan(i: number) {
+    const n = this.net, d = this.link[i]!, node = n.to[d]!, a = n.outAt[node]!, b = n.outAt[node + 1]!; let sum = 0, pick = -1, angle = 0;
+    this.at(d, n.length[d >> 1]!, this.across(d, this.lane[i]!)); const dx = this.p[3]!, dy = this.p[4]!, ex = this.p[0]!, ey = this.p[1]!, heavy = this.kind[i]! >= TRUCK, fast = n.cls[d >> 1] === 2;
+    for (let k = a; k < b; k++) {
+      const q = n.outs[k]!; if (q === (d ^ 1) && b - a > 1) continue; let miss = 0;
+      this.at(q, 0, 0); const g = Math.atan2(dx * this.p[4]! - dy * this.p[3]!, dx * this.p[3]! + dy * this.p[4]!), c = n.cls[q >> 1]!; if (fast && Math.abs(g) < .5) miss = Math.abs(this.across(q, this.beside(q, ex, ey)) - this.lat);      // an exit is taken from its own lane
+      const w = (Math.abs(g) < .5 ? 4 : Math.abs(g) < 2.2 ? 1 : .02) * [.35, 1.5, 3][c]! * (c === n.cls[d >> 1] ? 2 : 1) * (heavy && !c ? .1 : 1) * n.lanes[q >> 1]! * (miss < 1.5 ? 1 : miss < 3 ? .1 : .001) + 1e-4;
+      sum += w; if (this.random() * sum < w) { pick = q; angle = g; }
+    }
+    this.next[i] = pick; if (pick < 0) { this.turn[i] = 1; this.slow[i] = 99; return; }
+    const from = this.ways(d), into = this.ways(pick), l = this.lane[i]!, on = fast && Math.abs(angle) < .5, own = on ? this.beside(pick, ex, ey) : 0, lat = this.lat;
+    let lane = on ? own : Math.abs(angle) < .4 ? Math.min(into - 1, from === into ? l : Math.floor((l + this.random()) / from * into)) : angle > 0 ? 0 : into - 1;
+    if (into > 1 && Math.abs(angle) < .4 && !(on && b - a > 1)) {                         // heavy vehicles keep left; the rest move over to whichever lane beside theirs is clearest
+      const held = KINDS[this.kind[i]!]!.top <= 70; let best = -1; const was = lane;
+      for (let k = Math.max(0, was - 1); k <= Math.min(into - 1, was + 1); k++) {
+        if (held && k > (into > 2 ? 1 : 0) && k >= was) continue; const q = this.tail.get(this.key(pick, k)), room = (q === undefined ? 400 : this.s[q]! + this.v[q]! * 12) + (k === was ? 15 : 0) + (!held && k ? 60 : 0) - (held ? k * 100 : 0); if (room > best) { best = room; lane = k; }
+      }
+    }
+    this.nlane[i] = lane;
+    const o = i * 10, p = this.p, set = (at: number) => { for (let k = 0; k < 5; k++) this.bend[o + at + k] = p[k]!; };
+    this.at(d, n.length[d >> 1]! - n.stop[d]!, this.across(d, l)); set(0); const goal = this.across(pick, lane); this.nside[i] = on && Math.abs(lat - goal) > .3 ? lat : goal; this.at(pick, n.start[pick]!, this.nside[i]!); set(5);      // a lane is changed on the way, not at the join
+    const gap = Math.hypot(this.bend[o + 5]! - this.bend[o]!, this.bend[o + 6]! - this.bend[o + 1]!); const bow = Math.abs(angle);
+    this.turn[i] = Math.max(.3, gap * (1 + bow * bow * .045)); this.slow[i] = bow < .12 ? 99 : Math.max(3.5, Math.sqrt(2.4 * this.turn[i]! / bow));
+  }
+
+  // --- coming and going
+  private pickKind(cls: number) { let r = this.random(); const m = MIX[cls]!; for (let k = 0; k < 8; k++) if ((r -= m[k]!) < 0) return k; return CAR; }
+  private add(d: number, lane: number, s: number): boolean {
+    const i = this.free.pop(); if (i === undefined) return false; const e = d >> 1, cls = this.net.cls[e]!; let k = this.pickKind(cls); if (lane > (this.ways(d) > 2 ? 1 : 0)) while (KINDS[k]!.top <= 70) k = this.pickKind(cls); const K = KINDS[k]!;
+    this.link[i] = d; this.lane[i] = lane; this.s[i] = s; this.kind[i] = k; this.colour[i] = Math.floor(this.random() * K.colours); this.keen[i] = .82 + .2 * this.random(); this.side[i] = this.across(d, lane); this.still[i] = 0;
+    this.v[i] = this.wish(i) * .9; const key = this.key(d, lane); this.ahead[i] = this.tail.get(key) ?? -1; this.tail.set(key, i); this.plan(i); this.place(i);
+    const p = this.p, o = i * 6; this.at(d, s, this.side[i]!); this.now[o] = p[0]!; this.now[o + 1] = p[1]!; this.now[o + 2] = p[2]!; this.now[o + 3] = p[0]! - p[3]! * K.base; this.now[o + 4] = p[1]! - p[4]! * K.base;
+    this.at(d, s - K.base, this.side[i]!); this.now[o + 5] = p[2]!; this.state[i] = 2; this.count++; return true;
+  }
+  private remove(i: number) {
+    const key = this.key(this.link[i]!, this.lane[i]!); if (this.tail.get(key) === i) { const a = this.ahead[i]!; if (a >= 0 && this.follows(i, a)) this.tail.set(key, a); else this.tail.delete(key); }
+    this.state[i] = 0; this.link[i] = -1; this.free.push(i); this.count--;
+  }
+  private follows(i: number, a: number) { return this.state[a]! > 0 && this.link[a] === this.link[i] && this.lane[a] === this.lane[i] && this.s[a]! > this.s[i]!; }
+  private wish(i: number) { return Math.min(this.net.kmh[this.link[i]! >> 1]! * this.keen[i]!, KINDS[this.kind[i]!]!.top) / 3.6; }
+  /** Fill a road that has just come into range. */
+  private fill(e: number) {
+    const n = this.net, len = n.length[e]!;
+    for (let d = 2 * e; d < 2 * e + (n.oneway[e] ? 1 : 2); d++) {
+      const a = n.start[d]! + 1, b = len - n.stop[d]! - 1; if (b <= a) continue;
+      for (let lane = 0, w = this.ways(d); lane < w; lane++) {
+        const want = len * CROWD[n.cls[e]!]!; let c = Math.floor(want + this.random()); c = Math.min(c, Math.floor((b - a) / 16) + (b - a > 8 ? 1 : 0)); const slot = (b - a) / c;
+        for (let k = c; k--;) if (!this.add(d, lane, a + slot * k + this.random() * Math.max(0, slot - 15))) return;   // from the front, so that each has the one ahead to follow
+      }
+    }
+  }
+
+  /** Which roads have traffic: those near the eye and roughly in view, nearest first, until there are as many vehicles as allowed. */
+  private look(eye: Eye) {
+    const n = this.net, far = 4.5 * eye.px / 1.6, flat = Math.sqrt(Math.max(0, far * far - eye.z * eye.z)), near: [number, number][] = []; let load = 0, reach = eye.z < far ? far : 0;
+    if (reach) for (let c = 0; c < n.cells.length; c++) {
+      const q = n.cells[c]!, x = q.x + CELL / 2 - eye.x, y = q.y + CELL / 2 - eye.y, d = Math.hypot(x, y); if (d - 350 > flat) continue;
+      const side = Math.abs(Math.atan2(eye.dx * y - eye.dy * x, eye.dx * x + eye.dy * y)), slack = Math.asin(Math.min(1, 380 / Math.max(d, 1)));
+      if (d > 700 && side - slack > eye.wide + (this.cellOn[c] ? 1 : .5)) continue; near.push([Math.max(0, d - 350), c]);
+    }
+    near.sort((a, b) => a[0] - b[0]); const on = new Uint8Array(n.cells.length);
+    for (const [d, c] of near) { load += n.cells[c]!.load; if (load > this.most * .9) { reach = Math.min(reach, Math.hypot(d, eye.z)); break; } on[c] = 1; }
+    this.range = reach; let changed = false;
+    for (let c = 0; c < on.length; c++) if (on[c] !== this.cellOn[c]) { changed = true; for (let e = n.cells[c]!.a; e < n.cells[c]!.b; e++) this.active[e] = on[c]!; }
+    if (!changed) return;
+    for (let i = 0; i < this.most; i++) if (this.state[i] && !this.active[this.link[i]! >> 1]) this.remove(i);
+    for (const [, c] of near) if (on[c] && !this.cellOn[c]) for (let e = n.cells[c]!.a; e < n.cells[c]!.b; e++) this.fill(e);
+    this.cellOn = on; this.entries = [];
+    // traffic flows in wherever a road begins: out of a tunnel, or at the edge of what is simulated
+    const fed = new Set<number>(); for (let c = 0; c < on.length; c++) if (on[c]) for (let e = n.cells[c]!.a; e < n.cells[c]!.b; e++) { fed.add(n.to[2 * e]!); if (!n.oneway[e]) fed.add(n.to[2 * e + 1]!); }
+    for (let c = 0; c < on.length; c++) if (on[c]) for (let e = n.cells[c]!.a; e < n.cells[c]!.b; e++) if (n.cls[e] && n.oneway[e] && !fed.has(n.to[2 * e + 1]!)) this.entries.push(2 * e);
+  }
+
+  /** Move everything on by one step. */
+  step(eye: Eye, dt = TICK, you?: You) {
+    this.time += dt; const n = this.net, now = this.now, t = this.time; this.was.set(now); this.look(eye);
+    if (you?.fresh) for (let i = 0; i < this.most; i++) if (this.state[i] && Math.hypot(now[i * 6]! - you.x, now[i * 6 + 1]! - you.y) < 14 + you.long) this.remove(i);
+    for (let i = 0; i < this.most; i++) {
+      if (!this.state[i]) continue; if (this.state[i] === 3) { this.remove(i); continue; }
+      const K = KINDS[this.kind[i]!]!, d = this.link[i]!, len = n.length[d >> 1]!, line = len - n.stop[d]!, v = this.v[i]!, nx = this.next[i]!; let s = this.s[i]!, gap = 1e3, dv = 0;
+      const crossing = s > line, a = this.ahead[i]!;
+      if (a >= 0 && this.follows(i, a)) { gap = this.s[a]! - s - KINDS[this.kind[a]!]!.long; dv = v - this.v[a]!; }
+      else if (nx >= 0) { const b = this.tail.get(this.key(nx, this.nlane[i]!)); if (b !== undefined && b !== i) { gap = line + this.turn[i]! - s + this.s[b]! - n.start[nx]! - KINDS[this.kind[b]!]!.long; dv = v - this.v[b]!; } }
+      if (you) { const q = this.behind(i, you); if (q < gap) { gap = Math.max(q, .2); dv = v - this.along; } }
+      let want = this.wish(i); const left = line - s, brake = v * v / 5;
+      if (crossing) want = Math.min(want, this.slow[i]!);
+      else {
+        if (left < 80) want = Math.min(want, Math.sqrt(this.slow[i]! ** 2 + 3.2 * Math.max(0, left - 1)));
+        if (left < brake + 25 && nx >= 0) {
+          const ph = n.phase[d]!, node = n.to[d]!; let hold = false;
+          if (ph) { const turns = ph >> 3, at = (t + n.light[node]! * 7.7) % (turns * TURN), mine = (ph & 7) - 1, into = at - mine * TURN; hold = (into < 0 || into > TURN - CLEAR) && left > v * v / 11 - .5; }
+          else if (n.yields[d]) { if (this.busy[node]! > t && this.by[node] !== d) hold = left > v * v / 11 - .5; else if (left < 14) { this.busy[node] = t + Math.min(4, (left + this.turn[i]!) / Math.max(v, 3) + .6); this.by[node] = d; } }
+          else if (!n.light[node] && n.cls[d >> 1]! < 2 && left < v * 2.2) { this.busy[node] = t + 1.2; this.by[node] = d; }
+          if (hold && left - .3 < gap) { gap = Math.max(.2, left - .3 - K.nose); dv = v; }
+        }
+      }
+      if (gap < 1e3) gap = Math.max(gap, .1);
+      const keep = 2 + Math.max(0, v * 1.2 + v * dv / (2 * Math.sqrt(K.pull * 2.4))), pull = K.pull * (1 - (v / Math.max(want, .5)) ** 4 - (keep / gap) ** 2), nv = Math.max(0, v + Math.max(-7, pull) * dt);
+      s += (v + nv) / 2 * dt; this.v[i] = nv; this.still[i] = nv < .3 ? this.still[i]! + dt : 0;
+      const to = this.across(d, this.lane[i]!), off = to - this.side[i]!; this.side[i]! += Math.max(-1.3 * dt, Math.min(1.3 * dt, off));
+      this.state[i] = 1; if (this.still[i]! > 90) this.state[i] = 3;      // never let a knot in the traffic last
+      if (nx < 0) { if (s >= len - .5) { s = len - .5; this.state[i] = 3; } this.s[i] = s; }
+      else if (s >= line + this.turn[i]!) {
+        if (!this.active[nx >> 1]) this.state[i] = 3;
+        else {
+          const over = s - line - this.turn[i]!, key = this.key(d, this.lane[i]!); if (this.tail.get(key) === i) this.tail.delete(key);
+          this.link[i] = nx; this.lane[i] = this.nlane[i]!; s = n.start[nx]! + over; const k2 = this.key(nx, this.lane[i]!); this.ahead[i] = this.tail.get(k2) ?? -1; this.tail.set(k2, i); this.side[i] = this.nside[i]!; this.s[i] = s; this.plan(i);
+        }
+        if (this.state[i] === 3) this.s[i] = line + this.turn[i]!;
+      } else this.s[i] = s;
+      if (!crossing && this.link[i] === d && this.s[i]! > line && nx >= 0) { this.at(d, line, this.side[i]!); for (let k = 0; k < 5; k++) this.bend[i * 10 + k] = this.p[k]!; }      // it may still have been changing lanes
+      // the rear axle is towed by the front one, which gives long vehicles their swing in a bend
+      this.place(i); const p = this.p, o = i * 6; now[o] = p[0]!; now[o + 1] = p[1]!; now[o + 2] = p[2]!;
+      const x = p[0]! - now[o + 3]!, y = p[1]! - now[o + 4]!, r = Math.hypot(x, y) || 1, moved = Math.hypot(p[0]! - this.was[o]!, p[1]! - this.was[o + 1]!); now[o + 3] = p[0]! - x / r * K.base; now[o + 4] = p[1]! - y / r * K.base; now[o + 5]! += (p[2]! - now[o + 5]!) * Math.min(1, moved / K.base);
+    }
+    for (const d of this.entries) {
+      const e = d >> 1, rate = CROWD[n.cls[e]!]! * n.kmh[e]! / 3.6 * .85 * dt;
+      for (let l = 0, w = this.ways(d); l < w; l++) { const q = this.tail.get(this.key(d, l)); if (this.random() < rate && (q === undefined || this.s[q]! > 22 + n.start[d]!)) this.add(d, l, n.start[d]!); }
+    }
+  }
+
+  /** Every vehicle on the road and where its front axle is. */
+  each(f: (i: number, x: number, y: number, z: number) => void) { for (let i = 0; i < this.most; i++) if (this.state[i]) f(i, this.now[i * 6]!, this.now[i * 6 + 1]!, this.now[i * 6 + 2]!); }
+
+  private along = 0;
+  /** Clear road (m) between vehicle i and the hand-driven one, if that is in its path; `along` is then how fast it moves the same way. */
+  private behind(i: number, y: You): number {
+    const o = i * 6, w = this.now, fx = w[o]!, fy = w[o + 1]!; let rx = y.x - fx, ry = y.y - fy; if (Math.abs(rx) > 90 || Math.abs(ry) > 90 || Math.abs(y.z - w[o + 2]!) > 3) return 1e3;
+    const K = KINDS[this.kind[i]!]!, dx = (fx - w[o + 3]!) / K.base, dy = (fy - w[o + 4]!) / K.base; rx = y.x - fx; ry = y.y - fy;
+    const cos = Math.abs(dx * y.dx + dy * y.dy), sin = Math.abs(dx * y.dy - dy * y.dx), on = rx * dx + ry * dy, off = Math.abs(rx * -dy + ry * dx); if (on < 0 || off > 1.05 + y.wide * cos + y.long * sin) return 1e3;
+    this.along = y.v * (dx * y.dx + dy * y.dy); return on - y.long * cos - y.wide * sin - K.nose;
+  }
+
+  /** Write what the GPU needs, farthest first; those within `close` metres of the eye come last. Returns how many in all, and how many are close. */
+  write(out: Float32Array, eye: Eye, close: number): [number, number] {
+    const bits = new Uint32Array(out.buffer, out.byteOffset, out.length), ids: number[] = [], far = new Float32Array(this.most); let near = 0;
+    for (let i = 0; i < this.most; i++) if (this.state[i]) { const o = i * 6, d = Math.hypot(this.now[o]! - eye.x, this.now[o + 1]! - eye.y, this.now[o + 2]! - eye.z); far[i] = d; if (d < close) near++; ids.push(i); }
+    ids.sort((a, b) => far[b]! - far[a]!); let w = 0;
+    for (const i of ids) {
+      const o = i * 6; for (let k = 0; k < 6; k++) { out[w + k] = this.state[i] === 2 ? this.now[o + k]! : this.was[o + k]!; out[w + 6 + k] = this.now[o + k]!; }
+      bits[w + 12] = this.kind[i]! | this.colour[i]! << 4 | this.state[i]! << 8 | (this.v[i]! < this.wish(i) * .5 && this.v[i]! < 6 ? 1 << 10 : 0); w += WORDS;
+    }
+    return [ids.length, near];
+  }
+  /** For tests: road, lane, place along it, speed (km/h), kind and position of every vehicle. */
+  list() { const r = []; for (let i = 0; i < this.most; i++) if (this.state[i]) r.push({ id: i, road: this.link[i]! >> 1, dir: this.link[i]! & 1, lane: this.lane[i]!, s: this.s[i]!, kmh: this.v[i]! * 3.6, kind: this.kind[i]!, x: this.now[i * 6]!, y: this.now[i * 6 + 1]!, z: this.now[i * 6 + 2]!, rx: this.now[i * 6 + 3]!, ry: this.now[i * 6 + 4]!, still: this.still[i]! }); return r; }
+}

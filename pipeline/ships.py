@@ -18,11 +18,11 @@ from scipy import ndimage as nd
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 from shapely.geometry import LineString, Point, Polygon, box
-from streets import cols, write
+from traffic import cols, write
 from common import *
 
 MAGIC = 0x50494853
-# name: length and beam in metres. The same order and sizes as KINDS in src/ships.ts, which a unit test checks.
+# name: length and beam in metres. The same order and sizes as KINDS in src/sea/ships.ts, which a unit test checks.
 KINDS = dict(ultra=(400, 61), feeder=(172, 28), bulker=(225, 32), crude=(330, 58), product=(183, 32), bunker=(85, 15), moss=(290, 49), membrane=(290, 46), lpg=(120, 20), cars=(200, 35), cargo=(120, 19),
              cruise=(330, 41), frigate=(115, 16), littoral=(80, 12), landing=(141, 21), patrol=(23, 6.2), interceptor=(12, 3.4), ferry=(40, 9), island=(24, 7), bumboat=(12, 3.6), dinghy=(4.2, 1.4), yacht=(12, 3.8), motor=(18, 5), tug=(30, 11))
 ID = {k: i for i, k in enumerate(KINDS)}

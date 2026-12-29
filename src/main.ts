@@ -1,21 +1,21 @@
-import { Camera, FOV, type Pose } from './camera.ts';
-import { fetchGz, fetchGzJson, retry, HEIGHT_SOURCES, KINDS, type Manifest } from './format.ts';
-import { bindControls } from './controls.ts';
-import { type Entry, Labels } from './labels.ts';
-import { cityUrl, Loader } from './loader.ts';
-import { sunDirection } from './math.ts';
-import { NONE, Renderer } from './renderer.ts';
-import { Surfaces } from './surfaces.ts';
-import { Terrain } from './terrain.ts';
-import { bindSearch, esc } from './search.ts';
-import { MasterPlan } from './masterplan.ts';
-import { Pace } from './pace.ts';
-import { Minimap } from './minimap.ts';
-import { toSvy21 } from './svy21.ts';
-import type { Drive } from './drive.ts';
-import type { Moored, Sailing } from './fleet.ts';
-import type { Vehicles } from './vehicles.ts';
-import { Walker } from './walk.ts';
+import { Camera, FOV, type Pose } from './view/camera.ts';
+import { fetchGz, fetchGzJson, retry, HEIGHT_SOURCES, KINDS, type Manifest } from './engine/format.ts';
+import { bindControls } from './view/controls.ts';
+import { type Entry, Labels } from './ui/labels.ts';
+import { cityUrl, Loader } from './engine/loader.ts';
+import { sunDirection } from './engine/math.ts';
+import { NONE, Renderer } from './engine/renderer.ts';
+import { Surfaces } from './land/surfaces.ts';
+import { Terrain } from './land/terrain.ts';
+import { bindSearch, esc } from './ui/search.ts';
+import { MasterPlan } from './land/masterplan.ts';
+import { Pace } from './engine/pace.ts';
+import { Minimap } from './ui/minimap.ts';
+import { toSvy21 } from './land/svy21.ts';
+import type { Drive } from './drive/drive.ts';
+import type { Moored, Sailing } from './sea/fleet.ts';
+import type { Vehicles } from './street/vehicles.ts';
+import { Walker } from './view/walk.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const HOME: Pose = { x: 30150, y: 29550, dist: 2700, yaw: -.75, pitch: .5 };
@@ -153,7 +153,7 @@ async function start() {
   driveBtn.onclick = async () => {
     if (drive) return leave(); driveBtn.disabled = true; const on = cam.walk, from = { x: cam.goal.x, y: cam.goal.y, yaw: cam.goal.yaw, z: on ? walker.feet : undefined }; say('Getting the car ready…', 0); open(''); arm(false);
     try {
-      const [{ Drive }, { decode }, raw] = await Promise.all([import('./drive.ts'), import('./traffic.ts'), fetchGz(cityUrl('traffic.bin', m.streets!.traffic), (b) => b)]), net = decode(raw), { Roads } = await import('./roads.ts'), at = new Roads(net).lane(from.x, from.y, from.yaw, from.z); if (!at) throw new Error('no road');
+      const [{ Drive }, { decode }, raw] = await Promise.all([import('./drive/drive.ts'), import('./street/traffic.ts'), fetchGz(cityUrl('traffic.bin', m.streets!.traffic), (b) => b)]), net = decode(raw), { Roads } = await import('./land/roads.ts'), at = new Roads(net).lane(from.x, from.y, from.yaw, from.z); if (!at) throw new Error('no road');
       if (on) street(false); save(); await new Promise<void>((done) => { cam.travel({ x: at.x, y: at.y, yaw: cam.cur.yaw + Math.atan2(Math.sin(at.yaw - cam.cur.yaw), Math.cos(at.yaw - cam.cur.yaw)), dist: 40, pitch: .3 }, done); invalidate(); setTimeout(done, 6000); });
       for (let k = 0; k < 200 && !loader.ready(at.x, at.y); k++) { loader.look(); await new Promise((f) => setTimeout(f, 100)); }
       cam.interrupt(); drive = new Drive({ r, cam, surfaces, net, touch, tiles: () => loader.tiles, ground: (x, y) => terrain.at(x, y), arrived: (x, y) => loader.arrived(x, y), cars: () => cars, wake: () => { idle = 0; wake(); }, leave, say });
@@ -313,7 +313,7 @@ async function start() {
   let lampsAsked = false;
   const lamps = async () => {
     if (lampsAsked || !streets || !loader.settled || cam.cur.dist > 9000) return; lampsAsked = true;
-    try { const [{ Lamps }, raw] = await Promise.all([import('./lamps.ts'), fetchGz(cityUrl('lamps.bin', streets.lamps), (b) => b)]); r.scenery.push(new Lamps(r, raw, invalidate)); if (streets.signs?.length) r.scenery.push(new (await import('./signs.ts')).Signs(r, streets.signs, invalidate)); } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
+    try { const [{ Lamps }, raw] = await Promise.all([import('./street/lamps.ts'), fetchGz(cityUrl('lamps.bin', streets.lamps), (b) => b)]); r.scenery.push(new Lamps(r, raw, invalidate)); if (streets.signs?.length) r.scenery.push(new (await import('./street/signs.ts')).Signs(r, streets.signs, invalidate)); } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
   };
   const movers = () => r.setMoving(...[ships, cars].filter((l) => !!l));
   const stopCars = () => { cars?.destroy(); cars = undefined; movers(); carsBtn.setAttribute('aria-pressed', 'false'); invalidate(); };
@@ -322,7 +322,7 @@ async function start() {
     carsBtn.disabled = true;
     const fail = (e: unknown) => { console.error(e); stopCars(); say('The traffic could not be loaded. Check your connection and try again.'); };
     try {
-      const { Vehicles } = await import('./vehicles.ts'), weak = touch || (navigator.hardwareConcurrency || 4) <= 4;
+      const { Vehicles } = await import('./street/vehicles.ts'), weak = touch || (navigator.hardwareConcurrency || 4) <= 4;
       cars = new Vehicles(r, cityUrl('traffic.bin', streets!.traffic), weak ? 2200 : 5000, wake, fail); movers(); carsBtn.setAttribute('aria-pressed', 'true'); if (drive) cars.closer(); invalidate();
       if (cam.goal.dist > 6000) say('Zoom in to see vehicles on the roads');
     } catch (e) { fail(e); }
@@ -330,7 +330,7 @@ async function start() {
   }
   // --- at sea. Fish farms are part of the city and come with the lamps. Ships are fetched when switched on, and dropped when switched off.
   const shipsBtn = $<HTMLButtonElement>('ships'); shipsBtn.hidden = !m.ships; let sea: ReturnType<typeof openSea> | undefined, farmsAsked = false;
-  const openSea = async () => { const [{ Yard, Moored, Sailing }, { decode }, raw] = await Promise.all([import('./fleet.ts'), import('./ships.ts'), fetchGz(cityUrl('ships.bin', m.ships!), (b) => b)]); return { fleet: decode(raw), yard: new Yard(r, invalidate), Moored, Sailing }; };
+  const openSea = async () => { const [{ Yard, Moored, Sailing }, { decode }, raw] = await Promise.all([import('./sea/fleet.ts'), import('./sea/ships.ts'), fetchGz(cityUrl('ships.bin', m.ships!), (b) => b)]); return { fleet: decode(raw), yard: new Yard(r, invalidate), Moored, Sailing }; };
   const atSea = () => sea ??= openSea().catch((e) => { sea = undefined; throw e; });
   const farms = async () => {
     if (farmsAsked || !m.ships || !loader.settled || cam.cur.dist > 16000) return; farmsAsked = true;

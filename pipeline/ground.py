@@ -6,15 +6,15 @@ import geopandas as gpd
 import numpy as np
 import shapely
 import shapely.ops
-import bores
-import landmarks
-import decks as D
-import markings
+from roads import bores
+from models import landmarks
+from roads import decks as D
+from roads import markings
 from common import *
-from network import RANK, RC, Network, check, hidden, isbridge, kind, width
+from roads.network import RANK, RC, Network, check, hidden, isbridge, kind, width
 
 T = Terrain()
-# material ids are shared with src/shaders.ts; higher draws on top
+# material ids are shared with src/engine/shaders.ts; higher draws on top
 M = dict(land=1, abroad=2, grass=3, park=4, forest=5, sand=6, golf=7, wetland=8, pave=9, pitch=10, water=11, pool=12,
          runway=13, taxi=14, path=15, service=16, minor=17, major=18, express=19, rail=20,
          turf=21, pond=23, tidal=24)          # 21 and up are stacked by layer() in the shader
@@ -77,7 +77,7 @@ for i, (g, t) in enumerate(zip(L.geometry, lt)):
     if hidden(t): continue
     if k := kind(t):
         c, w = k
-        if c == 'path' and (t.get('footway') == 'crossing' or isbridge(t)): continue      # painted below, or built by street.py
+        if c == 'path' and (t.get('footway') == 'crossing' or isbridge(t)): continue      # painted below, or built by walkways.py
     elif t.get('aeroway') == 'runway': c, w = 'runway', 60
     elif t.get('aeroway') == 'taxiway': c, w = 'taxi', 23
     elif t.get('waterway') in ('river', 'canal') and 'width' in t:
@@ -258,7 +258,7 @@ trees = np.concatenate([made(known, room(known, np.where(kp, u(2.4, 3.2, known),
 trees = trees[trees[:, 2] > 1.6]
 print('trees mapped', len(known), 'forest', len(fc), 'mangrove', len(mg), 'parks', len(pk), 'estates', len(es), 'streets', len(street))
 pickle.dump(dict(polys={k: np.array(v, dtype=object) for k, v in polys.items()}, M=M, decks=decks, piers=piers, trees=trees, SG=SG, holes=np.array(holes, dtype=object), marks=marks), open(f'{WORK}/ground.pkl', 'wb'))
-pickle.dump(prints, open(f'{WORK}/raised.pkl', 'wb'))          # (centre line with heights, half width, class) for street.py
+pickle.dump(prints, open(f'{WORK}/raised.pkl', 'wb'))          # (centre line with heights, half width, class) for walkways.py
 # Solved centre lines for anything that follows the network: OSM line index -> class, half width, tags, node ids, distance along, x y, and surface height z.
 # z is absolute and is the road's own surface, on the ground as well as on bridges. Ways that share a node share its z.
 pickle.dump({i: dict(cls=NET.cls[i], half=NET.half[i], tags=lt[i], nodes=nodes_[i], raised=NET.raised(i), sunk=NET.sunk(i), roof=i in NET.under, lane=NET.K.carriageway(i) if i in NET.K.sides else None, d=d, xy=xy, z=z, points=NET.long[i], planned=i in NET.K.sides and NET.K.planned(i), slip=i in BORES.beside) for i, (d, xy, z, _) in NET.ways.items()}, open(f'{WORK}/network.pkl', 'wb'))

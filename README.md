@@ -9,9 +9,32 @@ Drag to move, right-drag to turn, scroll to zoom, click a building for details. 
 
 **Vehicles** puts moving traffic on the roads: cars, SUVs, taxis, vans, lorries, trucks and buses. It is simulated, not live. Street lamps are always there, and lit after dark. **Ships** fills the ports, anchorages, marinas and ferry lines with vessels, also made up rather than live.
 
+**Drive** puts you on the nearest road in one of eight vehicles, seen from the driver's seat or from behind, on the open road or down the expressway tunnels.
+
+## What is where
+
+    src/main.ts        starts the app and ties the parts together
+    src/engine/        WebGPU renderer, shaders, tile format, loading, frame pacing
+    src/view/          camera, mouse, keyboard and touch controls, walking
+    src/ui/            map labels, search, overview map
+    src/land/          terrain, surfaces to stand on, roads as a driver meets them, Master Plan, coordinates
+    src/street/        traffic, vehicles, street lamps, tunnel exit signs
+    src/sea/           ships, boats and fish farms
+    src/drive/         car mode and how the vehicles handle
+    pipeline/          scripts that turn public data into the map, run in the order given by data:build
+    pipeline/roads/    heights, tunnels, kerbs, decks, markings and signs
+    pipeline/models/   landmarks, places of worship and malls modelled by hand
+    test/unit/         run by npm test, without a browser
+    test/browser/      the real app in Chrome, with real input
+    test/safari/       the same in Safari's engine, which iPhones use
+    test/tools/        measurements and pictures, nothing that passes or fails
+    docs/design.md     how it all works, and why
+
+Not in git: `public/city` (the baked map), `data` (downloads and work files) and `dist` (the built site).
+
 ## Refreshing the data
 
-The baked city lives in `public/city` (about 112 MB, of which a visitor downloads only what they look at) and is not in git. To rebuild it from current sources (about 9 GB of downloads):
+The baked city lives in `public/city` (about 170 MB, of which a visitor downloads only what they look at) and is not in git. To rebuild it from current sources (about 9 GB of downloads):
 
     uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r pipeline/requirements.txt
     npm run data:download -- --force
@@ -20,7 +43,9 @@ The baked city lives in `public/city` (about 112 MB, of which a visitor download
 
 To refresh only the Master Plan layer, delete `data/raw/masterplan.geojson`, then run `node pipeline/download.ts` and `(cd pipeline && ../.venv/bin/python masterplan.py)`.
 
-To refresh only the traffic lanes and street lamps, run `(cd pipeline && ../.venv/bin/python streets.py)` after `ground.py`. It also has to be run after `index.py`, which writes the manifest afresh. The same goes for ships and fish farms: run `ships.py` last.
+To refresh only the traffic lanes, street lamps and exit signs, run `(cd pipeline && ../.venv/bin/python traffic.py)` after `ground.py`. It also has to be run after `index.py`, which writes the manifest afresh. The same goes for ships and fish farms: run `ships.py` last.
+
+Scripts in `pipeline/roads` that can run alone are started from `pipeline` as modules, such as `../.venv/bin/python -m roads.network`.
 
 ## Using the data elsewhere
 
@@ -30,18 +55,46 @@ writes the buildings, land use, schools, coastline and terrain to `data/release`
 
 ## Checks
 
-    npm test                                              # tile integrity, maths, search
-    URL=http://localhost:5173/ node test/e2e.ts out.png   # real input in Chrome
-    URL=http://localhost:5173/ node test/nav.ts dir       # every navigation control
-    node test/streaming.ts dir                            # what loads first on a slow line, in dist/ built with --base=/citymapper/
-    URL=http://localhost:5173/ node test/steady.ts        # names do not blink, and no vehicle is drawn around the camera
-    URL=http://localhost:5173/ node test/bench.ts         # frame rates
-    node test/traffic.ts                                  # traffic alone: speeds by road, clashes, time per step
-    URL=http://localhost:5173/ node test/toggle.ts        # vehicles stop, start and leave nothing behind
-    URL=http://localhost:5173/ node test/afloat.ts        # the same for ships, and what they cost
-    URL=http://localhost:5173/ node test/sea.ts dir       # pictures of ships and fish farms
-    swift test/safari.swift http://localhost:5173/        # vehicles and ships show in Safari's engine, which iPhones use, at rest and moving
-    URL=http://localhost:5173/ node test/cost.ts          # what lamps and vehicles add to a frame
-    URL=http://localhost:5173/ node test/landmarks.ts dir # renders to compare with photos
+    npm test                                                   # tile integrity, maths, search, car handling, tunnels, ships
 
-`npm run build` writes a static site to `dist`. `npm run deploy` builds it with the city data and publishes it to GitHub Pages (the `gh-pages` branch, replaced each time). Design notes are in `docs/design.md`; sources and licences are listed under **Sources** in the app.
+These open the app in Chrome. Start `npm run dev` first, and put its address in front: `URL=http://localhost:5173/ node test/browser/e2e.ts out.png`. `dir` is a folder for pictures.
+
+    test/browser/e2e.ts out.png                                # search, click, pan, turn, zoom
+    test/browser/nav.ts dir                                    # every navigation control
+    test/browser/touch.ts                                      # finger gestures on a phone-sized screen
+    test/browser/steady.ts                                     # names do not blink, and no vehicle is drawn around the camera
+    test/browser/toggle.ts                                     # vehicles stop, start and leave nothing behind
+    test/browser/afloat.ts                                     # the same for ships, and what they cost
+    test/browser/bridges.ts dir                                # walking over bridges
+    test/browser/drive.ts dir                                  # car mode with keys
+    test/browser/drivetouch.ts dir                             # car mode with fingers
+    test/browser/drivetraffic.ts dir                           # car mode among traffic and on a flyover
+
+These two serve `dist` themselves. Build it first with `npx vite build --base=/citymapper/`.
+
+    node test/browser/streaming.ts dir                         # what loads first on a slow line
+    node test/browser/stability.ts                             # missing and broken tiles, and losing the connection
+
+Safari's engine, on a Mac:
+
+    swift test/safari/safari.swift http://localhost:5173/      # vehicles and ships show, at rest and moving
+    swift test/safari/safaridrive.swift http://localhost:5173/ # car mode
+
+To measure, or to take pictures (`traffic.ts` and `roadtest.ts` need no browser):
+
+    test/tools/bench.ts                                        # frame rates
+    test/tools/smooth.ts live                                  # late frames while moving
+    test/tools/cost.ts                                         # what lamps and vehicles add to a frame
+    test/tools/trafficstep.ts                                  # processor time for a step of the traffic
+    test/tools/traffic.ts                                      # traffic alone: speeds by road, clashes, time per step
+    test/tools/roadtest.ts                                     # drives roads all over the island and lists what gets in the way
+    test/tools/shot.ts dir                                     # pictures of any view
+    test/tools/landmarks.ts dir                                # landmarks, to compare with photos
+    test/tools/streets.ts dir                                  # traffic and lamps
+    test/tools/sea.ts dir                                      # ships and fish farms
+
+## Publishing
+
+`npm run build` writes a static site to `dist`. `npm run deploy` builds it with the city data in `public/city` and publishes it to GitHub Pages (the `gh-pages` branch, replaced each time), so check first that the data there is the latest.
+
+Design notes are in `docs/design.md`; sources and licences are listed under **Sources** in the app.

@@ -9,7 +9,7 @@ from rasterio.enums import Resampling
 from rasterio.features import rasterize
 from scipy import ndimage as nd
 from common import *
-import network
+from roads import network
 
 q = network.check(network.load(Terrain())); print('roads and rails:', q)
 assert q['under_4m'] == 0 and q['below_ground'] == 0, 'a bridge is too low over what it crosses, or a deck is under the ground'

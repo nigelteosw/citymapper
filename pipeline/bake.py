@@ -1,4 +1,4 @@
-"""Mesh everything into 1 km tiles of clustered, quantised primitives. See src/format.ts for the layout."""
+"""Mesh everything into 1 km tiles of clustered, quantised primitives. See src/engine/format.ts for the layout."""
 import colorsys
 import gzip
 import json
@@ -9,8 +9,8 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 import geopandas as gpd
 import mapbox_earcut as earcut
-import icons
-import landmarks
+from models import icons
+from models import landmarks
 import lights
 from split import BAKED, pack
 import numpy as np
@@ -28,7 +28,7 @@ Q, ZQ, Z0 = 32.0, 100.0, 60.0       # xy: 1/32 m from tile corner - 512 m; z: 1 
 CL = 64
 WALL, ROOF, GROUND, TREE = 0, 1, 2, 3
 LAYER_LOD = {15: 2, 16: 4, 17: 6.5, 18: 10, 19: 12, 12: 5, 20: 5, 21: 9, 25: 1.6, 26: 1.2, 27: .15, 28: .15, 29: .15}
-CROWN = np.array([2.7, 2.05, 2.5, 5.2, 2.6, 4.6])        # tallest a tree of each species grows, in crown radii (see tree() in src/shaders.ts)
+CROWN = np.array([2.7, 2.05, 2.5, 5.2, 2.6, 4.6])        # tallest a tree of each species grows, in crown radii (see tree() in src/engine/shaders.ts)
 
 
 def colour(v):

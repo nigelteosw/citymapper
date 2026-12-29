@@ -1,7 +1,7 @@
 /**
  * MRT and LRT rolling stock in service in December 2026: sizes, car counts, doors and liveries.
- * Facts follow public train records; the stock table and simplified exterior parameters are adapted from sg-mrt (MIT, © Satvik Sinha)
- * and LTA/operator public information. Only the outside is drawn here; everything is generated in code.
+ * Sizes and liveries follow public operators' and LTA information; the simplified profiles, noses and livery bands here are our own
+ * low-poly approximations for this renderer. Only the outside is drawn; everything is generated in code.
  */
 export interface Stock {
   id: string; name: string; lines: string[];

@@ -33,6 +33,8 @@ export interface Manifest {
   ships?: string;
   /** Checksum of rail.bin, if pipeline/rail.py has run. */
   rail?: string;
+  /** Checksum of station_plans.bin, if pipeline/station_plans.py has run. */
+  station_plans?: string;
 }
 export interface TileData { buildings: Uint32Array; prims: [Uint32Array, Uint32Array, Uint32Array, Uint32Array]; clusters: Uint32Array }
 

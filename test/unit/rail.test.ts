@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildShapes, carLayout } from '../../src/rail/model.ts';
+import { buildPlan, type PlanStation } from '../../src/rail/plans.ts';
 import { LINE_STOCK, STOCK } from '../../src/rail/stock.ts';
 
 test('every stock has a usable model spec and every line has stock that runs on it', () => {
@@ -34,6 +35,31 @@ test('every car layout is centred and fits its stock', () => {
     else if (lay.length > 1) { assert.equal(lay[0]!.kind, 'back'); assert.equal(lay[lay.length - 1]!.kind, 'front'); }
     else assert.equal(lay[0]!.kind, 'both');
   }
+});
+
+test('station plan geometry builds floors, gates, moves, columns and rooms, above and below ground', () => {
+  const ring = [[-20, -10], [20, -10], [20, 10], [-20, 10]];
+  const mk = (y: number): PlanStation => ({
+    slug: 'test', name: 'Test', structure: 'underground', lines: ['EW'], world: [30000, 30000, 10, 1, 0, 0, 1],
+    levels: [{ id: 'H', kind: 'concourse', y, h: 4, floors: [ring], pieces: [ring] }],
+    moves: [
+      { kind: 'stair', from: [10, y, 0], yaw: 0, rise: 5, run: 8, width: 2.2, lvl0: 'H', lvl1: 'P' },
+      { kind: 'escalator', from: [10, y, 3], yaw: 0, rise: 5, run: 8, width: 1.7, lvl0: 'H', lvl1: 'P' },
+      { kind: 'lift', from: [-10, Math.min(y, y + 5), 0], yaw: 0, rise: 5, run: 0, width: 2.3, lvl0: 'H', lvl1: 'P' },
+    ],
+    gates: [{ level: 'H', s: -8, t: 0, yaw: 0, count: 4 }],
+    rooms: [{ level: 'H', s: -15, t: 6, yaw: 0, w: 3, d: 2 }],
+    columns: [{ level: 'H', s: 8, t: 6, r: .3 }],
+    platforms: [],
+  });
+  const up = buildPlan(mk(5)), down = buildPlan(mk(-6));
+  for (const m of [up, down]) {
+    assert.ok(m.normal.length + m.xray.length > 0, 'nothing built');
+    assert.ok(m.normal.every(Number.isFinite) && m.xray.every(Number.isFinite), 'not finite');
+    assert.equal(m.cx, 30000);
+  }
+  assert.ok(up.normal.length > 0 && up.xray.length === 0, 'above-ground hall should be normal geometry');
+  assert.ok(down.xray.length > 0 && down.normal.length === 0, 'underground hall should be cutaway geometry');
 });
 
 test('all stock shapes build, are finite, and stay within a car triangle budget', () => {

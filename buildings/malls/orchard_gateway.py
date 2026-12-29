@@ -1,3 +1,4 @@
+"""Orchard Gateway."""
 import math
 import numpy as np
 from ..catalogue import mall

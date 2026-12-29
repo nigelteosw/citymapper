@@ -1,3 +1,4 @@
+"""Waterway Point."""
 import numpy as np
 from ..catalogue import mall
 from ..kit.mall import bush, clean, grow, hanging, word

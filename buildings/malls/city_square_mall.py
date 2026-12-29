@@ -1,3 +1,4 @@
+"""City Square Mall."""
 import numpy as np
 import shapely
 from ..catalogue import mall

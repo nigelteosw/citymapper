@@ -1,3 +1,4 @@
+"""Our Lady of Perpetual Succour."""
 from ..catalogue import place_of_worship
 from ..kit.site import DARK
 

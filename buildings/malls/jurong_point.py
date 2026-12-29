@@ -1,3 +1,4 @@
+"""Jurong Point."""
 import numpy as np
 from ..catalogue import mall
 from ..kit.mall import MASONRY, clean, cut, grow, oriented, word

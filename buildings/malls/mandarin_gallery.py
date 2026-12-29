@@ -1,3 +1,4 @@
+"""Mandarin Gallery."""
 import math
 import shapely
 import shapely.affinity

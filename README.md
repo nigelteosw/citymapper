@@ -23,7 +23,8 @@ Drag to move, right-drag to turn, scroll to zoom, click a building for details. 
     src/drive/         car mode and how the vehicles handle
     pipeline/          scripts that turn public data into the map, run in the order given by data:build
     pipeline/roads/    heights, tunnels, kerbs, decks, markings and signs
-    pipeline/models/   landmarks, places of worship and malls modelled by hand
+    pipeline/sites.py  decides which mapped building each hand-made model replaces
+    buildings/         buildings modelled by hand, usable without the map (see buildings/README.md)
     test/unit/         run by npm test, without a browser
     test/browser/      the real app in Chrome, with real input
     test/safari/       the same in Safari's engine, which iPhones use
@@ -44,6 +45,8 @@ The baked city lives in `public/city` (about 170 MB, of which a visitor download
 To refresh only the Master Plan layer, delete `data/raw/masterplan.geojson`, then run `node pipeline/download.ts` and `(cd pipeline && ../.venv/bin/python masterplan.py)`.
 
 To refresh only the traffic lanes, street lamps and exit signs, run `(cd pipeline && ../.venv/bin/python traffic.py)` after `ground.py`. It also has to be run after `index.py`, which writes the manifest afresh. The same goes for ships and fish farms: run `ships.py` last.
+
+To refresh `buildings/outlines.json`, the outlines the models use without the map, run `(cd pipeline && ../.venv/bin/python outlines.py)` after `walkways.py`.
 
 Scripts in `pipeline/roads` that can run alone are started from `pipeline` as modules, such as `../.venv/bin/python -m roads.network`.
 

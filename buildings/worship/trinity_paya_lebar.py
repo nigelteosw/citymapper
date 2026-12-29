@@ -1,3 +1,4 @@
+"""Trinity Christian Centre (Trinity Paya Lebar)."""
 from ..catalogue import place_of_worship
 
 

@@ -1,3 +1,4 @@
+"""Wisma Atria."""
 import numpy as np
 from ..catalogue import mall
 from ..kit.mall import clean

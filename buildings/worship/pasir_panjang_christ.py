@@ -1,3 +1,4 @@
+"""Pasir Panjang Christ Church."""
 from ..catalogue import place_of_worship
 from ..kit.site import DARK, GLASS, WHITE
 

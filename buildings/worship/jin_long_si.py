@@ -1,3 +1,4 @@
+"""Jin Long Si Temple."""
 from ..catalogue import place_of_worship
 from ..kit.site import CREAM
 

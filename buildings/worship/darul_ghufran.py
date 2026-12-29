@@ -1,3 +1,4 @@
+"""Masjid Darul Ghufran."""
 from ..catalogue import place_of_worship
 
 

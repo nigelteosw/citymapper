@@ -1,3 +1,4 @@
+"""Paya Lebar Methodist Church."""
 from ..catalogue import place_of_worship
 from ..kit.shapes import _beam
 from ..kit.site import GLASS, WHITE

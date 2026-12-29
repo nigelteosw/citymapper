@@ -1,3 +1,4 @@
+"""City Harvest Church."""
 import shapely
 from ..catalogue import place_of_worship
 from ..kit.shapes import _cap

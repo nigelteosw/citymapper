@@ -1,3 +1,4 @@
+"""The Church of Jesus Christ of Latter-day Saints."""
 import shapely
 from ..catalogue import place_of_worship
 from ..kit.site import DARK, GLASS, WHITE

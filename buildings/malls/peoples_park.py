@@ -1,3 +1,4 @@
+"""People's Park Complex."""
 import math
 import numpy as np
 import shapely

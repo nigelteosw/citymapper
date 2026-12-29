@@ -1,3 +1,4 @@
+"""Toa Payoh Seu Teck Sean Tong."""
 import numpy as np
 from ..catalogue import place_of_worship
 from ..kit.temples import canopy, gateway, roofed, steps, wing

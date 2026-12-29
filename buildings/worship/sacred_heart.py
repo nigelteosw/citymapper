@@ -1,3 +1,4 @@
+"""Church of the Sacred Heart."""
 import shapely
 from ..catalogue import place_of_worship
 from ..kit.site import GLASS

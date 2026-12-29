@@ -1,3 +1,4 @@
+"""Church of St. Michael."""
 from ..catalogue import place_of_worship
 from ..kit.site import GLASS
 

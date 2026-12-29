@@ -1,3 +1,4 @@
+"""Masjid Abdul Hamid Kampung Pasiran."""
 import shapely
 from ..catalogue import place_of_worship
 from ..kit.site import DARK

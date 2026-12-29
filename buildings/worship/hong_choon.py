@@ -1,3 +1,4 @@
+"""Venerable Hong Choon Memorial Hall."""
 import numpy as np
 from ..catalogue import place_of_worship
 

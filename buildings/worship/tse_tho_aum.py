@@ -1,3 +1,4 @@
+"""Tse Tho Aum Temple."""
 from ..catalogue import place_of_worship
 from ..kit.temples import canopy, gateway, roofed, wing
 

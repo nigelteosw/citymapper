@@ -1,3 +1,4 @@
+"""Masjid Jamiyah Ar-Rabitah."""
 import math
 import numpy as np
 import shapely

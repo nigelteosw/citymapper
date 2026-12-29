@@ -1,3 +1,4 @@
+"""The Star Vista."""
 import numpy as np
 import shapely
 from ..catalogue import mall

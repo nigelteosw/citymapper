@@ -1,3 +1,4 @@
+"""Dong Shan Temple."""
 from ..catalogue import place_of_worship
 
 GT = 0x4f7d62

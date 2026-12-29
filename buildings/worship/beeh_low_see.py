@@ -1,3 +1,4 @@
+"""Beeh Low See Buddhist Temple."""
 import shapely
 from ..catalogue import place_of_worship
 from ..kit.temples import roofed, wing

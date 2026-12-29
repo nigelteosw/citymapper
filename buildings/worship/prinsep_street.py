@@ -1,3 +1,4 @@
+"""Prinsep St. Presbyterian Church."""
 from ..catalogue import place_of_worship
 from ..kit.layouts import nave
 from ..kit.site import DARK, GLASS, WHITE

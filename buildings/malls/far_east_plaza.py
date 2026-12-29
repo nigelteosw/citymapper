@@ -1,3 +1,4 @@
+"""Far East Plaza."""
 import shapely
 from ..catalogue import mall
 from ..kit.mall import clean, grow

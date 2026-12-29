@@ -1,3 +1,4 @@
+"""St George's Church."""
 from ..catalogue import place_of_worship
 from ..kit.site import DARK, WHITE
 

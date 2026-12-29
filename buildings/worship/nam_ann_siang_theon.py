@@ -1,4 +1,4 @@
-"""Nam Ann Siang Theon: grey stone"""
+"""Nam Ann Siang Theon, in grey stone."""
 from ..catalogue import place_of_worship
 from ..kit.layouts import halls
 

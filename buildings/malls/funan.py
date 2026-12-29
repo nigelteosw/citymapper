@@ -1,3 +1,4 @@
+"""Funan."""
 import shapely
 from ..catalogue import mall
 from ..kit.mall import bush, clean, grow

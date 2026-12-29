@@ -1,3 +1,4 @@
+"""Church of Singapore."""
 import shapely
 from ..catalogue import place_of_worship
 from ..kit.site import DARK, WHITE

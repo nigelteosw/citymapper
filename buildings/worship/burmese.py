@@ -1,3 +1,4 @@
+"""Burmese Buddhist Temple."""
 from ..catalogue import place_of_worship
 from ..kit.site import DARK, GOLD
 

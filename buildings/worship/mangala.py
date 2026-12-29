@@ -1,3 +1,4 @@
+"""Mangala Vihara Buddhist Temple."""
 from ..catalogue import place_of_worship
 from ..kit.shapes import _beam
 from ..kit.site import GOLD

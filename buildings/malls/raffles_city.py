@@ -1,3 +1,4 @@
+"""Raffles City Shopping Centre."""
 from ..catalogue import mall
 from ..kit.mall import clean, grow
 

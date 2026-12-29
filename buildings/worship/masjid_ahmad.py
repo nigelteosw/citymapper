@@ -1,3 +1,4 @@
+"""Masjid Ahmad."""
 from ..catalogue import place_of_worship
 
 

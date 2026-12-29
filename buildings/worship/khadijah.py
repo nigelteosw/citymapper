@@ -1,3 +1,4 @@
+"""Khadijah Mosque."""
 from ..catalogue import place_of_worship
 from ..kit.layouts import mosque
 from ..kit.site import WHITE

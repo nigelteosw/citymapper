@@ -1,3 +1,4 @@
+"""Tamil Methodist Church (HKBP Singapore)."""
 from ..catalogue import place_of_worship
 from ..kit.shapes import _beam
 from ..kit.site import DARK, WHITE

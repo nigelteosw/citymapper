@@ -1,3 +1,4 @@
+"""Phoh Teck Siang Tng Temple."""
 from ..catalogue import place_of_worship
 
 

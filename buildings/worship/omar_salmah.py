@@ -1,3 +1,4 @@
+"""Masjid Omar Salmah."""
 from ..catalogue import place_of_worship
 
 

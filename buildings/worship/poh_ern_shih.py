@@ -1,3 +1,4 @@
+"""Kew Hua San Poh Ern Shih."""
 from ..catalogue import place_of_worship
 from ..kit.site import GOLD
 from ..kit.temples import wing

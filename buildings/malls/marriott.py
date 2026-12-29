@@ -1,3 +1,4 @@
+"""Singapore Marriott Tang Plaza Hotel."""
 import math
 import numpy as np
 import shapely

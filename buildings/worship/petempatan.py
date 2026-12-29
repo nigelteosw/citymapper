@@ -1,3 +1,4 @@
+"""Masjid Petempatan Melayu Sembawang."""
 from ..catalogue import place_of_worship
 
 

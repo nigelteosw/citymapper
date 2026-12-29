@@ -1,3 +1,4 @@
+"""Masjid Kampung Siglap."""
 from ..catalogue import place_of_worship
 
 

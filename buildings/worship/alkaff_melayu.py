@@ -1,3 +1,4 @@
+"""Alkaff Kampung Melayu Mosque."""
 import shapely
 from ..catalogue import place_of_worship
 from ..kit.layouts import mosque

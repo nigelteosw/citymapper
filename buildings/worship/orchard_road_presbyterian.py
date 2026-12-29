@@ -1,3 +1,4 @@
+"""Orchard Road Presbyterian Church."""
 from ..catalogue import place_of_worship
 from ..kit.layouts import nave
 from ..kit.site import WHITE

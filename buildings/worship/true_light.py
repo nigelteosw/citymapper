@@ -1,3 +1,4 @@
+"""Church of the True Light."""
 import shapely
 from ..catalogue import place_of_worship
 from ..kit.shapes import _quad

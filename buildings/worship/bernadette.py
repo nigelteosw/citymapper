@@ -1,3 +1,4 @@
+"""Church of St Bernadette."""
 from ..catalogue import place_of_worship
 
 

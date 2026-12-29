@@ -1,3 +1,4 @@
+"""Holy Tree Sri Balasubramaniam."""
 from ..catalogue import place_of_worship
 from ..kit.temples import steps, wing
 

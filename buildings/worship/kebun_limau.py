@@ -1,3 +1,4 @@
+"""Masjid Hajjah Rahimabi Kebun Limau."""
 import shapely
 from ..catalogue import place_of_worship
 from ..kit.layouts import mosque

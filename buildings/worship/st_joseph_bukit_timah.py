@@ -1,3 +1,4 @@
+"""Chapel Of St Joseph."""
 from ..catalogue import place_of_worship
 from ..kit.shapes import _quad
 from ..kit.site import GLASS, WHITE

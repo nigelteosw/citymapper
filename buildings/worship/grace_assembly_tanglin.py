@@ -1,3 +1,4 @@
+"""Grace Assembly of God Singapore (Tanglin)."""
 import math
 from ..catalogue import place_of_worship
 from ..kit.shapes import _quad

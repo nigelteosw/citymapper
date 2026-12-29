@@ -1,3 +1,4 @@
+"""Church of Saints Peter and Paul."""
 from ..catalogue import place_of_worship
 from ..kit.layouts import nave
 from ..kit.site import DARK, WHITE

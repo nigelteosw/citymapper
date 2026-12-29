@@ -1,3 +1,4 @@
+"""Masjid Haji Yusoff."""
 import shapely
 from ..catalogue import place_of_worship
 

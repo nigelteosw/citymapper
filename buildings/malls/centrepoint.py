@@ -1,3 +1,4 @@
+"""The Centrepoint."""
 from ..catalogue import mall
 from ..kit.mall import clean, cut, grow
 from ..kit.shapes import _quad

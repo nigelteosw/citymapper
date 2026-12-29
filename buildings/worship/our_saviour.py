@@ -1,3 +1,4 @@
+"""Church of Our Saviour."""
 from ..catalogue import place_of_worship
 
 RED = 0xa8493d

@@ -1,3 +1,4 @@
+"""Jin Ying Tang Temple."""
 from ..catalogue import place_of_worship
 
 

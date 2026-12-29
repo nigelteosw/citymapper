@@ -1,3 +1,4 @@
+"""Yueh Hai Ching Temple."""
 from ..catalogue import place_of_worship
 
 DT = 0x585c60

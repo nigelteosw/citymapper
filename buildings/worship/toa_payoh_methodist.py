@@ -1,3 +1,4 @@
+"""Toa Payoh Methodist Church."""
 import math
 import shapely
 from ..catalogue import place_of_worship

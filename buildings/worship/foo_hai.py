@@ -1,3 +1,4 @@
+"""Foo Hai Ch'an Monastery."""
 import numpy as np
 from ..catalogue import place_of_worship
 from ..kit.temples import steps, wing

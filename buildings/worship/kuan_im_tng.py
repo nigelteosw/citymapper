@@ -1,3 +1,4 @@
+"""Kuan Im Tng Temple."""
 from ..catalogue import place_of_worship
 from ..kit.site import GOLD
 

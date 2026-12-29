@@ -1,3 +1,4 @@
+"""Tang Plaza."""
 import shapely
 from ..catalogue import mall
 from ..kit.mall import MASONRY, clean, grow

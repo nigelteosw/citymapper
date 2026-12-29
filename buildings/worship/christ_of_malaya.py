@@ -1,3 +1,4 @@
+"""Church Of Christ Of Malaya."""
 import shapely
 from ..catalogue import place_of_worship
 from ..kit.site import WHITE

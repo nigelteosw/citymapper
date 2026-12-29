@@ -1,3 +1,4 @@
+"""Masjid Al-Taqua."""
 from ..catalogue import place_of_worship
 from ..kit.layouts import mosque
 

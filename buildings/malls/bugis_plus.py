@@ -1,3 +1,4 @@
+"""Bugis Plus."""
 import math
 import numpy as np
 import shapely

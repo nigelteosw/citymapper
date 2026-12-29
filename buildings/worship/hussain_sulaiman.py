@@ -1,3 +1,4 @@
+"""Masjid Hussain Sulaiman."""
 from ..catalogue import place_of_worship
 
 

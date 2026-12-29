@@ -1,3 +1,4 @@
+"""Sri Mariamman Temple."""
 from ..catalogue import place_of_worship
 from ..kit.layouts import hindu
 from ..kit.temples import PASTEL

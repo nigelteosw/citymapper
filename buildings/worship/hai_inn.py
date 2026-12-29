@@ -1,3 +1,4 @@
+"""Hai Inn Temple."""
 import shapely
 from ..catalogue import place_of_worship
 from ..kit.temples import canopy, gateway, roofed, wing

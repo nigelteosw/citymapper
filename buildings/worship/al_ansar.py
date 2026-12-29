@@ -1,3 +1,4 @@
+"""Al-Ansar Mosque."""
 import numpy as np
 import shapely
 from ..catalogue import place_of_worship

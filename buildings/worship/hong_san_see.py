@@ -1,3 +1,4 @@
+"""Hong San See Temple."""
 from ..catalogue import place_of_worship
 
 

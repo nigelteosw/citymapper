@@ -170,7 +170,7 @@ def main():
     mf = f'{OUT}/manifest.json'
     if os.path.exists(mf):
         m = json.load(open(mf)); m['station_plans'] = v
-        m['sources'] = [s for s in m.get('sources', []) if s[0] != 'Station layouts (generated from OSM/LTA)']
+        m['sources'] = [s for s in m.get('sources', []) if s[0] != 'Station layouts (generated from OSM/LTA)' and 'sg-mrt' not in s[0].lower()]
         m['sources'].append(['Station layouts (generated from OSM/LTA)', '30 Dec 2026'])
         json.dump(m, open(mf + '.next', 'w'), separators=(',', ':')); os.replace(mf + '.next', mf)
     print(f'{len(plans)} station layouts, {skipped} skipped, {len(faults)} faults, {len(raw) / 1000:.0f} kB, checksum {v}')

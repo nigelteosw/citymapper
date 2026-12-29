@@ -6,6 +6,7 @@ from collections import defaultdict
 import geopandas as gpd
 import numpy as np
 import shapely
+from scipy.spatial import cKDTree
 from scipy.ndimage import gaussian_filter1d, maximum_filter1d, minimum_filter1d
 from roads import bores
 from roads.bores import FAST, SLOW
@@ -65,10 +66,12 @@ class Kerbs:
     def __init__(s, N):
         s.N = N; s.calm = {}; a, b, level = fetch(); fly = gpd.read_file(f'{RAW}/lta_flyover.geojson').to_crs(CRS); span = shapely.STRtree(shapely.make_valid(shapely.force_2d(fly.geometry.values[fly.TYP_CD.isin(['Flyover', 'Vehicular Bridge'])]))); tree = shapely.STRtree(shapely.linestrings(np.stack([a, b], 1))); s.sides = {}; P, V, H, W, U, own, room, end = [], [], [], [], [], [], [], [0]
         s.ids = [i for i in N.use if N.cls[i] != 'rail']
+        tips = np.array([N.xy[i][e][:2] for i in N.under if i in N.long for e in (0, -1)]).reshape(-1, 2); mouths = cKDTree(tips) if len(tips) else None
+        s.mouth = lambda i, e: mouths is not None and i not in N.under and mouths.query(N.xy[i][e][:2])[0] < 1.5        # whether end e of way i is at a tunnel's mouth
         for i in s.ids:
             xy = N.xy[i]; d = N.long[i]; n = max(int(round(d[-1] / STEP)), 1); u = np.linspace(0, d[-1], n + 1); q = np.c_[np.interp(u, d, xy[:, 0]), np.interp(u, d, xy[:, 1])]
             t = np.c_[np.interp(np.clip(u + .6, 0, d[-1]), d, xy[:, 0]) - np.interp(np.clip(u - .6, 0, d[-1]), d, xy[:, 0]), np.interp(np.clip(u + .6, 0, d[-1]), d, xy[:, 1]) - np.interp(np.clip(u - .6, 0, d[-1]), d, xy[:, 1])]
-            t /= np.maximum(np.hypot(*t.T), 1e-6)[:, None]; own.append(np.full(len(u), i if oneway(N.tags[i]) else -1)); room.append(np.full(len(u), LANE * lanes(N.tags[i], N.half[i]))); P.append(q); V.append(np.c_[-t[:, 1], t[:, 0]]); H.append(np.full(len(u), 1 if i in N.up else -1 if i in N.under else 0)); W.append(np.full(len(u), N.half[i])); U.append(u); end.append(end[-1] + len(u))
+            t /= np.maximum(np.hypot(*t.T), 1e-6)[:, None]; own.append(np.full(len(u), i if oneway(N.tags[i]) and not s.mouth(i, 0) and not s.mouth(i, -1) else -1)); room.append(np.full(len(u), LANE * lanes(N.tags[i], N.half[i]))); P.append(q); V.append(np.c_[-t[:, 1], t[:, 0]]); H.append(np.full(len(u), 1 if i in N.up else -1 if i in N.under else 0)); W.append(np.full(len(u), N.half[i])); U.append(u); end.append(end[-1] + len(u))
         P, V, H, W, own, room = [np.concatenate(v) for v in (P, V, H, W, own, room)]; up = np.nonzero(H == 1)[0]; H[up] = 0; H[up[span.query(shapely.points(P[up]), predicate='dwithin', distance=3)[0]]] = 1; near = s.beside_line([s.hits(tree, a, b, level, P, V * sg, H, W, np.where(H == 0, own, -1)) for sg in (1, -1)], own, end, room)
         # a line drawn along one side of its road: a kerb close by counts when both together make a sensible width; otherwise it is an island in the middle
         (l0, l1, _), (r0, r1, _) = near; w = 2 * W; L, R = l1.copy(), r1.copy(); ok = np.isfinite(l0) & (np.abs(l0 + r1 - w) < 2.5); L[ok] = l0[ok]; ok = np.isfinite(r0) & ~ok & (np.abs(r0 + l1 - w) < 2.5); R[ok] = r0[ok]
@@ -129,7 +132,8 @@ class Kerbs:
         N = s.N; ends, mid, mate = defaultdict(list), set(), {}
         for i in s.ids:
             ends[N.nodes[i][0]].append((i, 0)); ends[N.nodes[i][-1]].append((i, 1)); mid.update(N.nodes[i][1:-1])
-        clear = {}; off = lambda i: clear[i] if i in clear else clear.setdefault(i, N.raised(i) + N.sunk(i))
+        clear = {}                                                     # at a tunnel's mouth an edge stays where it is, since the tunnel's own do not move
+        off = lambda i: clear[i] if i in clear else clear.setdefault(i, N.raised(i) + N.sunk(i) + [(v, v) for e, v in ((0, 0.), (-1, float(N.long[i][-1]))) if s.mouth(i, e)])
         for n, v in ends.items():
             if len(v) != 2 or n in mid or v[0][0] == v[1][0]: continue
             if any(i in N.up or i in N.under or any(a - .01 <= N.long[i][-1] * e <= b + .01 for a, b in off(i)) for i, e in v): continue

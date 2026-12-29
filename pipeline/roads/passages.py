@@ -25,6 +25,11 @@ def roads(minor=False):
     return out
 
 
+def longer(line):
+    """A line drawn on a little at both ends, so that no wall is left just where the road goes on into a junction."""
+    p = shapely.get_coordinates(line); a, b = p[0] - p[1], p[-1] - p[-2]; return shapely.linestrings(np.r_[[p[0] + a / max(np.hypot(*a), 1e-6) * BESIDE], p, [p[-1] + b / max(np.hypot(*b), 1e-6) * BESIDE]])
+
+
 def openings(g, near, z0, z1, ground, light):
     """What has to be open in a building from z0 to z1: [(where, from, to, whether a road on the ground runs through the middle)]. Roads side by side at one level make one opening."""
     level = []
@@ -35,7 +40,7 @@ def openings(g, near, z0, z1, ground, light):
         c = shapely.get_coordinates(shapely.segmentize(on, 5)); lo, hi = float(p[:, 2].min()), float(p[:, 2].max()); land = ground(c[:, 0], c[:, 1]); low = lo - float(land.max()) < 2.5
         hid = hid and hi < float(land.min()) - CLEAR                       # a tunnel this near the surface is at its mouth, and needs its full headroom
         if hid and hi + CLEAR < z0 or not hid and lo > z1 - .5 and not (light and low): continue                     # in a tunnel well below, or on a flyover above
-        level.append((-99. if low else lo - DECK, min(hi + CLEAR, float(land.min()) - .05) if hid else hi + CLEAR, shapely.union_all([shapely.buffer(q, half + BESIDE, cap_style='flat', join_style='mitre') for q in (line, mapped)]), low and not hid, across))      # at junctions the lanes swing back to the mapped line
+        level.append((-99. if low else lo - DECK, min(hi + CLEAR, float(land.min()) - .05) if hid else hi + CLEAR, shapely.union_all([shapely.buffer(longer(q), half + BESIDE, cap_style='flat', join_style='mitre') for q in (line, mapped)]), low and not hid, across))      # at junctions the lanes swing back to the mapped line
     groups = []
     for v in sorted(level, key=lambda v: v[1]):
         if groups and v[1] - groups[-1][0][1] < 1.5 and v[3] == groups[-1][0][3]: groups[-1].append(v)

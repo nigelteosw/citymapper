@@ -59,5 +59,8 @@ for _ in range(200):
     e = max(np.abs(a - under).max(), np.abs(b - over).max()); under, over = a, b
     if e < .02: break
 out = np.where(land, np.maximum((under + over) / 2, np.minimum(f, 1.5)), f)
+for k, length, wide in ((2, 45., 30.), (3, 90., 60.)):     # and the bumps the grid leaves: each point of a large road takes the mean height along the road about it
+    on = rasterize(A.geometry.values[flat & (kind == k)], (H, W), transform=rasterio.Affine(res, 0, X0 - res / 2, 0, res, Y0 - res / 2)).astype('f8'); blur = lambda v: nd.gaussian_filter(v, length / res, truncate=3)
+    d = far(on > 0); w = np.clip((wide + 70 - d) / 70, 0, 1); w = w * w * (3 - 2 * w) * land * (1 if k == 3 else 1 - hill); n = blur(on); out += w * np.where(n > 1e-6, blur(on * out) / np.maximum(n, 1e-6) - out, 0)
 np.save(f'{WORK}/terrain.npy', out[::4, ::4].astype('f4'))
 print(f'slopes along roads: ground moved by more than 1 m on {100 * (np.abs(out - f) > 1)[land].mean():.1f}% of the land, by {(out - f).min():.0f} to {(out - f).max():.0f} m, {sum(map(len, meet.values()))} junctions')

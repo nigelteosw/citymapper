@@ -363,7 +363,7 @@ def ease(E, trim, phase, still):
 
 def vias(E, trim, routes, still):
     """Points that the curve through a big junction must pass, where one sweep from road to road would leave the asphalt:
-    (road in, road out, x, y, z, heading, how far right and left of there a lane may lie). Also the ways through that would double back or loop, which nobody drives."""
+    (road in, road out, x, y, z, heading, how far right and left of there a lane may lie). Also the ways through that would double back or cross themselves, which nobody drives."""
     along = lambda d: E[d >> 1][2] if not d & 1 else E[d >> 1][2][::-1]; run = lambda p: np.r_[0, np.cumsum(np.hypot(*np.diff(p[:, :2], axis=0).T))]; out = []; count = Counter(); loops = []; left = Counter(d for d, _ in routes); other = defaultdict(set)
     for j, (a, b, _, w) in enumerate(E):
         if j not in still: other[a].add(2 * j); other[b] |= set() if w[3] else {2 * j + 1}
@@ -387,10 +387,11 @@ def vias(E, trim, routes, still):
             w[off] *= 3
         r = run(x); T1 = lambda v: (lambda t: t / max(np.hypot(*t), 1e-6))(np.array([np.interp(v + 1, r, x[:, c]) - np.interp(v - 1, r, x[:, c]) for c in (0, 1)])); X = lambda v: np.array([np.interp(v, r, x[:, c]) for c in (0, 1)]); path = shapely.LineString(x)
         h = np.arctan2(*np.diff(x, axis=0).T[::-1]); h = np.abs((np.diff(h) + math.pi) % (2 * math.pi) - math.pi).sum(); net = abs(math.atan2(t0[0] * t1[1] - t0[1] * t1[0], t0 @ t1))
-        if h > net + 1.5 and left[d] > 1: loops.append((d, q)); left[d] -= 1; continue
         for m in range(4):
             v = [r[-1] * k / (m + 1) for k in range(1, m + 1)]; k = [(X(0), t0), *[(X(c), T1(c)) for c in v], (X(r[-1]), t1)]
-            if shapely.distance(shapely.points(bez(k)), path).max() < .7: break
+            miss = shapely.distance(shapely.points(bez(k)), path).max()
+            if miss < .7: break
+        if h > net + 1.5 and left[d] > 1 and (not path.is_simple or net > 2.4 or miss > 1.5): loops.append((d, q)); left[d] -= 1; continue      # winding through a small roundabout or a staggered crossroads is fine
         count[m] += 1
         for c, (p, t) in zip(v, k[1:-1]):
             f = c / r[-1]; e = E[int(own[min(np.searchsorted(s, f * s[-1]), len(own) - 1)]) >> 1][3]; h = e[4] / 8; lo, hi = (-(h - 1.3), h - 1.3) if e[3] else (min(1., h / 2), h - 1.3); mid = max(h / 2, 0) if not e[3] else 0

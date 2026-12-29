@@ -5,6 +5,7 @@
  * moves it between the two, so frames in between cost the processor nothing.
  */
 import { columns } from '../engine/columns.ts';
+import { CLEAR, STAGGER, TURN } from './times.ts';
 
 const MAGIC = 0x33524654, OLD = 0x32524654;      // the old kind may still be in a browser's cache
 /** Seconds between steps. */
@@ -22,8 +23,6 @@ export const KINDS = [
 const MIX = [[.5, .22, .08, .11, .05, .01, .02, .01], [.4, .18, .09, .13, .07, .04, .06, .03], [.33, .15, .08, .17, .12, .11, .03, .01]];
 /** Vehicles per metre of lane, by class of road. */
 const CROWD = [.0025, .008, .011];
-/** Seconds each approach has at the lights, and how much of that is clearing time. */
-const TURN = 14, CLEAR = 3;
 const CELL = 500;
 
 /** Roads run between nodes. Each is two directed roads: 2e as drawn, and 2e + 1 the other way, which one-way roads do not use. */
@@ -284,7 +283,7 @@ export class Traffic {
         if (left < 80) want = Math.min(want, Math.sqrt(this.slow[i]! ** 2 + 3.2 * Math.max(0, left - 1)));
         if (left < brake + 25 && nx >= 0) {
           const ph = n.phase[d]!, node = n.to[d]!; let hold = false;
-          if (ph) { const turns = ph >> 3, at = (t + n.light[node]! * 7.7) % (turns * TURN), mine = (ph & 7) - 1, into = at - mine * TURN; hold = (into < 0 || into > TURN - CLEAR) && left > v * v / 11 - .5; }
+          if (ph) { const turns = ph >> 3, at = (t + n.light[node]! * STAGGER) % (turns * TURN), mine = (ph & 7) - 1, into = at - mine * TURN; hold = (into < 0 || into > TURN - CLEAR) && left > v * v / 11 - .5; }
           else if (n.yields[d]) { if (this.taken(node, d, nx)) hold = left > v * v / 11 - .5; else if (left < 14) { this.busy[d] = t + Math.min(4, (left + this.turn[i]!) / Math.max(v, 3) + .6); this.by[d] = nx; } }
           else if (!n.light[node] && n.cls[d >> 1]! < 2 && left < v * 2.2) { this.busy[d] = t + 1.2; this.by[d] = nx; }
           if (!hold && n.inAt[node + 1]! - n.inAt[node]! > 1 && left < 30 && this.full(i, d, nx)) hold = left > v * v / 11 - .5;      // a junction is kept clear when there is no room beyond it

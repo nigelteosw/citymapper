@@ -1,6 +1,6 @@
 /**
  * Marina Bay after dark: landmarks lit in their own colours and tower tops (reflections.ts puts the skyline in the water). Colours follow night photos; the real ones change
- * from night to night. Which tower has which colour is made up. Landmarks are known by the colours pipeline/models gives their parts, so change both together.
+ * from night to night. Which tower has which colour is made up. Landmarks are known by the colours buildings/landmarks gives their parts, so change both together.
  */
 const palette = [[1.0, .82, .55], [.62, .78, 1.0], [.95, .95, 1.0], [.55, .35, 1.0], [.3, .85, .8], [1.0, .62, .25], [.95, .35, .7]] as const;
 const n = (v: number) => v.toFixed(4);

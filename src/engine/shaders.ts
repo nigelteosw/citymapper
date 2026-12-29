@@ -533,7 +533,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   return finish(c + s.glow, v.rel);
 }
 
-/** The Supertrees at Gardens by the Bay, known by the colours pipeline/models/landmarks.py gives their parts: planted trunk, lit bowl, purple branches set with small lamps. */
+/** The Supertrees at Gardens by the Bay, known by the colours buildings/landmarks/supertrees.py gives their parts: planted trunk, lit bowl, purple branches set with small lamps. */
 fn supertree(b: Building, v: V, base: vec3f) -> Surf {
   var s: Surf; s.col = base; let part = b.roof & 0xffffffu;
   if (part != 0x5f7043u && part != 0x7a5566u && part != 0xa06f86u) { return s; }

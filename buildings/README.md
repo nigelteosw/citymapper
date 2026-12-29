@@ -109,7 +109,7 @@ x and y are SVY21 (EPSG:3414), in metres. z is height in metres. Bearings are de
     outlines.json    where each model stands and the outline it is built on
     kit/             shapes and parts shared by the models
     landmarks/       landmarks
-    bridges/         footbridges and old bridges
+    bridges/         footbridges, old bridges and raised forest walks
     worship/         places of worship
     malls/           shopping malls
     towers/          towers

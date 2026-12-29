@@ -220,8 +220,8 @@ def bake(ij):
         clip = shapely.box(s.x - 8, s.y - 8, s.x + TILE + 8, s.y + TILE + 8)       # rounding and simplifying move the cut edge, so cut wide here; drape() then trims to the tile exactly
         u = shapely.union_all(shapely.intersection(shapely.make_valid(G['polys'][name][idx]), clip), grid_size=.03)
         if mat > 2 and name not in ('water', 'pave'): u = shapely.intersection(u, G['SG'])
-        if mat > 2: u = shapely.simplify(u, .2)
-        if len(cut): u = shapely.difference(u, cut_all)
+        if mat > 2: u = shapely.make_valid(shapely.simplify(u, .2))       # thinning can push a hole through the outer edge
+        if len(cut): u = shapely.make_valid(shapely.difference(u, cut_all))
         drape(s, u, mat, not sg)
     k = (MT[:, 0] == i) & (MT[:, 1] == j)
     if k.any():

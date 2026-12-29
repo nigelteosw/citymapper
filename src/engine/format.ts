@@ -26,7 +26,9 @@ export interface Manifest {
   /** Metres: level k holds things that show no more than a wall of size cuts[k - 1] does. */
   cuts: number[]; tiles: TileInfo[]; totals: number[]; heightSources: number[]; sources: [string, string][]; v: string;
   /** Checksums of traffic.bin and lamps.bin, if pipeline/traffic.py has run. */
-  streets?: { traffic: string; lamps: string; signs?: import('../street/signs.ts').Sign[] };
+  streets?: { traffic: string; lamps: string; signals?: string; signs?: import('../street/signs.ts').Sign[] };
+  /** Checksum of nightlights.bin, if pipeline/nightlights.py has run: lamps guessed where LTA records none. */
+  nightlights?: string;
   /** Checksum of ships.bin, if pipeline/ships.py has run. */
   ships?: string;
 }

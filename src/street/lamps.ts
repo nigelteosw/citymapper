@@ -4,8 +4,8 @@ import { columns } from '../engine/columns.ts';
 import { SIMPLE } from '../engine/simple.ts';
 
 const MAGIC = 0x31504d4c, CELL = 500, WORDS = 3;
-/** How far off (m) posts are drawn, and their light at night. */
-const POSTS = 1500, LIGHTS = 7000;
+/** How far off (m) posts are drawn, the pool of light under each, and the light itself: from high up, those are what draws the road network at night. */
+const POSTS = 1500, POOLS = 2600, LIGHTS = 90000;
 
 const SHADER = SIMPLE + /* wgsl */`
 @group(0) @binding(4) var<storage, read> lamps: array<u32>;
@@ -30,15 +30,15 @@ fn lamp(ii: u32) -> Lamp {
 }
 /** At night: the lantern's glow, and the pool of light below it. */
 @vertex fn vsLight(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> O {
-  let l = lamp(ii); let d = length(l.foot); let fade = (1.0 - smoothstep(${LIGHTS * .5}.0, ${LIGHTS}.0, d)) * scene.night; let k = CORNER[vi % 6u] * vec2f(1.0, 2.0) - vec2f(0.0, 1.0); var o: O; o.soft = 0.0; o.uv = k;
+  let l = lamp(ii); let d = length(l.foot); let fade = scene.night; let k = CORNER[vi % 6u] * vec2f(1.0, 2.0) - vec2f(0.0, 1.0); var o: O; o.soft = 0.0; o.uv = k;
   if (vi < 6u) {
-    let near = 1.0 - smoothstep(1200.0, 2600.0, d); if (near * fade <= 0.0) { return none(); }
+    let near = 1.0 - smoothstep(1200.0, ${POOLS}.0, d); if (near * fade <= 0.0) { return none(); }
     let p = l.foot + vec3f(l.arm * 1.6 + k * l.tall * 1.15, 0.3); o.pos = view.vp * vec4f(p, 1.0);
     let q = length(p); o.pos.z *= q / max(q - 3.0, q * 0.5);                      // reaches 3 m nearer, so that it lies on bumpy ground and on passing roofs alike
     o.col = vec4f(vec3f(0.30, 0.235, 0.14) * near * fade, 0.0); return o;
   }
-  if (fade <= 0.0) { return none(); }
-  o.pos = flare(l.foot + vec3f(l.arm, l.tall + 0.25), k, 0.55); o.col = vec4f(vec3f(1.0, 0.86, 0.62) * fade * mix(1.0, 0.5, smoothstep(800.0, 5000.0, d)), 0.0); return o;
+  let crowd = clamp(16.0 * view.px / d, 0.14, 1.0);                               // lamps stand some 35 m apart: once they share pixels, each gives less
+  o.pos = flare(l.foot + vec3f(l.arm, l.tall + 0.25), k, 0.55); o.col = vec4f(mix(vec3f(1.0, 0.86, 0.62), vec3f(0.62, 0.43, 0.21), smoothstep(800.0, 6000.0, d)) * fade * crowd, 0.0); return o;
 }
 `;
 
@@ -46,7 +46,7 @@ fn lamp(ii: u32) -> Lamp {
 export class Lamps implements Layer {
   readonly count: number; drawn = 0;
   private bind: GPUBindGroup; private pipes?: Record<Way, GPURenderPipeline[]>;
-  private cells: { x: number; y: number; z: number; a: number; b: number }[] = []; private runs: [number, number, boolean][] = [];
+  private cells: { x: number; y: number; z: number; a: number; b: number }[] = []; private runs: [number, number, number][] = [];
 
   constructor(r: Renderer, raw: Uint8Array, wake: () => void) {
     const h = new Uint32Array(raw.slice(0, 8).buffer); if (h[0] !== MAGIC) throw new Error('not street lamps');
@@ -65,14 +65,14 @@ export class Lamps implements Layer {
     this.runs = []; this.drawn = 0; const [ex, ey, ez] = cam.eye, far = night > 0 ? LIGHTS : POSTS; if (ez > far + 200) return;
     for (const c of this.cells) {
       const x = c.x - ex, y = c.y - ey, z = c.z - ez, d = Math.hypot(x, y, z) - 380; if (d > far || cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -390)) continue;
-      const near = d < POSTS, q = this.runs.at(-1); if (q && q[1] === c.a && q[2] === near) q[1] = c.b; else this.runs.push([c.a, c.b, near]); this.drawn += c.b - c.a;
+      const near = d < POSTS ? 2 : d < POOLS ? 1 : 0, q = this.runs.at(-1); if (q && q[1] === c.a && q[2] === near) q[1] = c.b; else this.runs.push([c.a, c.b, near]); this.drawn += c.b - c.a;
     }
     this.lit = night > 0;
   }
   private lit = false;
   draw(p: GPURenderPassEncoder, way: Way) {
     if (!this.pipes || !this.runs.length) return; const [post, light] = this.pipes[way]; p.setBindGroup(0, this.bind);
-    p.setPipeline(post!); for (const [a, b, near] of this.runs) if (near) p.draw(18, b - a, 0, a);
-    if (this.lit) { p.setPipeline(light!); for (const [a, b] of this.runs) p.draw(12, b - a, 0, a); }
+    p.setPipeline(post!); for (const [a, b, near] of this.runs) if (near === 2) p.draw(18, b - a, 0, a);
+    if (this.lit) { p.setPipeline(light!); for (const [a, b, near] of this.runs) p.draw(near ? 12 : 6, b - a, near ? 0 : 6, a); }
   }
 }

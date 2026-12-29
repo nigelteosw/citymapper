@@ -313,7 +313,8 @@ fn finish(c: vec3f, rel: vec3f) -> vec4f {
   x = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
   return vec4f(pow(clamp(x, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2)), 1.0);
 }
-fn ambient(n: vec3f) -> vec3f { return mix(scene.ground.rgb, scene.skyTop.rgb * 0.55 + scene.skyLow.rgb * 0.45, n.z * 0.5 + 0.5) * 0.62; }
+/** Light from the sky and off the ground. After dark a lit city is never black: its own lights come back off the haze above it. */
+fn ambient(n: vec3f) -> vec3f { return mix(scene.ground.rgb, scene.skyTop.rgb * 0.55 + scene.skyLow.rgb * 0.45, n.z * 0.5 + 0.5) * 0.62 + vec3f(0.049, 0.051, 0.068) * (0.8 + 0.2 * n.z) * scene.night; }
 
 `;
 
@@ -527,6 +528,25 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
   return finish(c + s.glow, v.rel);
 }
 
+/** The Supertrees at Gardens by the Bay, known by the colours pipeline/models/landmarks.py gives their parts: planted trunk, lit bowl, purple branches set with small lamps. */
+fn supertree(b: Building, v: V, base: vec3f) -> Surf {
+  var s: Surf; s.col = base; let part = b.roof & 0xffffffu;
+  if (part != 0x5f7043u && part != 0x7a5566u && part != 0xa06f86u) { return s; }
+  let up = clamp((v.rel.z + scene.eyeZ - f32(b.extra >> 16u) * 0.1 + 60.0) / (f32(b.size & 0xffffu) * 0.1), 0.0, 1.0);
+  let hue = smoothstep(0.25, 0.75, noise(v.uv * 0.045 + 3.0)); let near = 1.0 - smoothstep(250.0, 900.0, length(v.rel)); let p = vec3f(v.uv, v.rel.z + scene.eyeZ);
+  if (part == 0x5f7043u) {                                                       // ferns, bromeliads and vines, in patches
+    let a = noise3(p * 0.9); let c = noise3(p * 0.45 + 20.0);
+    s.col = mix(mix(hex(0x4c6b35u), hex(0x86a04eu), a), mix(hex(0xb0476au), hex(0xc9793fu), hue), smoothstep(0.58, 0.72, c) * 0.55);
+    s.glow = mix(mix(vec3f(0.07, 0.24, 0.06), vec3f(0.04, 0.17, 0.20), hue), vec3f(0.24, 0.10, 0.40), smoothstep(0.5, 0.75, up)) * (0.2 + 1.2 * a * mix(1.0, c, near)) * scene.night;
+  } else if (part == 0x7a5566u) {
+    s.col = hex(0x8a5a86u); s.glow = mix(vec3f(0.75, 0.95, 1.15), vec3f(0.95, 0.70, 1.25), hue) * mix(1.4, 0.6, smoothstep(0.74, 0.9, up)) * scene.night;
+  } else {
+    s.col = mix(hex(0xa8477fu), hex(0x8a4aa0u), hue);
+    let lamp = step(0.86, hash(floor(p.xy * 1.1) + floor(p.z * 1.1) * 7.0)) * near; let tint = mix(vec3f(1.0, 0.75, 0.3), vec3f(1.0, 0.45, 0.9), step(0.5, hue));
+    s.glow = (mix(vec3f(0.62, 0.07, 0.50), vec3f(0.24, 0.12, 0.85), hue) * mix(0.9, 0.55, smoothstep(0.8, 1.0, up)) + tint * lamp * 1.6) * scene.night;
+  }
+  return s;
+}
 @fragment fn fsRoof(f: FaceV) -> @location(0) vec4f {
   let v = faceIn(f);
   let fw = fwidth(v.soft.xy); var n = v.normal; if (dot(n, v.rel) > 0.0) { n = -n; }
@@ -544,6 +564,7 @@ fn facade(v: V, b: Building, fw: vec2f) -> Surf {
     let far = 1.0 - smoothstep(150.0, 900.0, length(v.rel));
     if (n.z > 0.98) { if (far > 0.0) { c *= 1.0 - 0.13 * far * noise(v.uv * 0.35) - 0.06 * far * noise(v.uv * 2.1); } }
     else if (kind != 13u && abs(n.z) > 0.2) { let e2 = normalize(vec2f(-n.y, n.x) + 1e-5); let t = abs(fract(dot(v.uv, e2) / 0.35) - 0.5) * 2.0; c *= 1.0 - 0.16 * far * far * t; }   // tile courses
+    if (scene.mode == 0u && (kind == 12u || kind == 13u)) { let s = supertree(b, v, c); c = s.col; glow = s.glow; }
     c = themed(b, c); if (scene.mode == 0u) { c = zoned(c, v.rel, vec2f(0.0), 0.6, false); }
     if (v.id >= scene.selected && v.id < scene.selectedEnd) { c = mix(c, hex(0xff7a1au), 0.65); }
   } else {
@@ -565,6 +586,8 @@ fn noise(p: vec2f) -> f32 {
   let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash(i), hash(i + vec2f(1, 0)), u.x), mix(hash(i + vec2f(0, 1)), hash(i + vec2f(1, 1)), u.x), u.y);
 }
+/** Lamplight on a road. It takes over from the separate pools of light as those grow too small to see. */
+fn streetlight(rel: vec3f) -> f32 { return mix(0.055, 0.2, smoothstep(600.0, 3500.0, length(rel))) * scene.night; }
 fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
   var t = array<u32, 51>(0u, 0xcfcabdu, 0xb9bdaeu, 0x869e60u, 0x7a985au, 0x44633au, 0xe3d6b2u, 0x93b56cu, 0x8fa07au, 0xc3c1bbu, 0x7fae84u, 0x5f93a8u, 0x7cc7d8u, 0x77797bu, 0x8c8e8eu, 0xd9d4c8u, 0x8f9091u, 0x74767au, 0x65686cu, 0x5a5d62u, 0x8f8a84u,
     0x80985bu, 0u, 0x4f8a80u, 0x8b8a66u, 0x65686cu, 0x65686cu, 0x74767au, 0x65686cu, 0x5a5d62u, 0u, 0u, 0x5a5d62u, 0x65686cu, 0x74767au, 0xd3cfc5u, 0x9a958eu, 0xb5b2aau, 0xc9d0cdu, 0x5e6468u, 0xd6d3cbu, 0x7fa3b8u, 0x7d8a86u, 0xb3aea4u, 0x5a7f96u, 0xd6d3ccu, 0x9c9a94u, 0xc9c6bcu, 0x5d6064u, 0xfff6e4u, 0x9b9b97u);
@@ -578,7 +601,9 @@ fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
   if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }
   if (scene.night > 0.0) {
     let k = select(0.0, 1.0, m == 19u || m == 32u) + select(0.0, 0.7, m == 18u || m == 33u) + select(0.0, 0.35, m == 17u || m == 34u);
-    s.glow = hex(0xffb46au) * k * 0.055 * scene.night;
+    s.glow = hex(0xffb46au) * k * streetlight(rel);
+    // from afar, where windows and lanes are too small to draw, built-up land keeps their light: brighter in some blocks than in others
+    if (m == 1u && far > 0.25) { s.glow += hex(0xffc285u) * smoothstep(0.25, 1.0, far) * (0.01 + 0.06 * pow(noise(p * 0.006), 2.0) + 0.05 * pow(noise(p * 0.021 + 9.0), 3.0)) * scene.night; }
   }
   return s;
 }
@@ -622,7 +647,7 @@ fn paint(base: Surf, v: V, fw: vec2f) -> Surf {
   }
   s.col = mix(mix(s.col, yellow, ye * 0.85 * guess), white, w * 0.9 * guess);
   if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }
-  if (style < 4u) { s.glow = hex(0xffb46au) * select(0.7, 1.0, style == 2u) * 0.055 * scene.night; }
+  if (style < 4u) { s.glow = hex(0xffb46au) * select(0.7, 1.0, style == 2u) * streetlight(v.rel); }
   return s;
 }
 /** Coverage of a line w wide centred on c. */

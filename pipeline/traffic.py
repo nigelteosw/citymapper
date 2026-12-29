@@ -14,6 +14,7 @@ import osmium
 import pandas as pd
 import shapely
 from roads import signs
+from roads.posts import Roadside
 from common import *
 
 LIMIT = dict(motorway=90, trunk=70, motorway_link=50, trunk_link=50, primary=60, secondary=60)      # km/h where OSM has none; 50 elsewhere, the general limit
@@ -172,25 +173,48 @@ def traffic(E):
     return write('traffic.bin', [0x32524654, len(pts), len(E), len(m)], body)
 
 
-def lamps():
-    """Lamps stand where LTA says. Each leans over its nearest road, and takes that road's height if it is on a bridge."""
-    g = json.load(open(f'{RAW}/lta_lamppost.geojson'))['features']; c = np.array([f['geometry']['coordinates'][:2] for f in g]); x, y = to_svy.transform(c[:, 0], c[:, 1]); p = np.unique(np.round(np.c_[x, y], 2), axis=0)
-    N = [w for w in pickle.load(open(f'{WORK}/network.pkl', 'rb')).values() if w['cls'] != 'rail' and not w['roof']]; lines = np.array([shapely.linestrings(w['xy']) for w in N]); half = np.array([w['half'] if w['lane'] is None else float(np.median(np.maximum(w['lane'][1], w['lane'][2]))) for w in N]); rank = np.array([{'service': 0, 'minor': 1, 'major': 2, 'express': 3}[w['cls']] for w in N])
-    tree = shapely.STRtree(lines); pt = shapely.points(p); a, b = tree.query(pt, predicate='dwithin', distance=26); d = shapely.distance(pt[a], lines[b]); edge = d - half[b] + np.where(rank[b] == 0, 6, 0)
-    o = np.lexsort((edge, a)); a, b, d, edge = a[o], b[o], d[o], edge[o]; first = np.r_[True, a[1:] != a[:-1]]; near = np.full(len(p), -1); near[a[first]] = b[first]
-    z = T(p[:, 0], p[:, 1]) + .1; turn = np.zeros(len(p)); size = np.zeros(len(p), int); reach = np.zeros(len(p)); on = 0
+def feet(p, N, lines, tree):
+    """For posts at p: height of the foot, which way the nearest road lies, its class (-1 with none near), and whether the post is on a bridge."""
+    half = np.array([w['half'] if w['lane'] is None else float(np.median(np.maximum(w['lane'][1], w['lane'][2]))) for w in N]); rank = np.array([{'service': 0, 'minor': 1, 'major': 2, 'express': 3}[w['cls']] for w in N])
+    pt = shapely.points(p); a, b = tree.query(pt, predicate='dwithin', distance=26); d = shapely.distance(pt[a], lines[b]); edge = d - half[b] + np.where(rank[b] == 0, 6, 0)
+    o = np.lexsort((edge, a)); a, b = a[o], b[o]; first = np.r_[True, a[1:] != a[:-1]]; near = np.full(len(p), -1); near[a[first]] = b[first]
+    z = T(p[:, 0], p[:, 1]) + .1; turn = np.zeros(len(p)); size = np.where(near < 0, -1, rank[near]); on = np.zeros(len(p), bool)
     for i in np.nonzero(near >= 0)[0]:
         w = N[near[i]]; l = lines[near[i]]; u = shapely.line_locate_point(l, pt[i]); q = shapely.get_coordinates(shapely.line_interpolate_point(l, u))[0]; v = q - p[i]; e = np.hypot(*v)
         if e < .3: v = np.array([1., 0]); e = .3
-        turn[i] = math.atan2(v[1], v[0]); size[i] = rank[near[i]]; reach[i] = e - w['half']; s = np.r_[0, np.cumsum(np.hypot(*np.diff(w['xy'], axis=0).T))]; zr = float(np.interp(u, s, w['z']))
-        if zr > z[i] + .8 and e < w['half'] + 1.2: z[i] = zr + (0. if e < w['half'] - .3 else 1.); on += 1                 # stands on the bridge, or on its parapet
-    k = np.lexsort((p[:, 0] // 250, p[:, 1] // 250)); q = lambda v: np.round(v[k]).astype(int)
-    print('lamps', len(p), 'on bridges', on, 'far from any road', int((near < 0).sum()), 'by road', np.bincount(size))
+        turn[i] = math.atan2(v[1], v[0]); s = np.r_[0, np.cumsum(np.hypot(*np.diff(w['xy'], axis=0).T))]; zr = float(np.interp(u, s, w['z']))
+        if zr > z[i] + .8 and e < w['half'] + 1.2: z[i] = zr + (0. if e < w['half'] - .3 else PARAPET); on[i] = True                 # stands on the bridge, or on its parapet
+    return z, turn, size, on
+
+
+PARAPET, TALL = 1., [6., 8.5, 10.2, 12.]              # TALL: lamps by class of road, as in src/street/lamps.ts
+
+
+def lamps(side):
+    """Lamps stand where LTA says, unless the road drawn there is in the way: then at its nearest edge. Each leans over its nearest road, and takes that road's height if it is on a bridge."""
+    g = json.load(open(f'{RAW}/lta_lamppost.geojson'))['features']; c = np.array([f['geometry']['coordinates'][:2] for f in g]); x, y = to_svy.transform(c[:, 0], c[:, 1]); p = np.unique(np.round(np.c_[x, y], 2), axis=0)
+    N = [w for w in pickle.load(open(f'{WORK}/network.pkl', 'rb')).values() if w['cls'] != 'rail' and not w['roof']]; lines = np.array([shapely.linestrings(w['xy']) for w in N]); tree = shapely.STRtree(lines)
+    z, turn, size, on = feet(p, N, lines, tree); q, far = side.place(p, z, np.where(on, .15, .4)); m = np.nonzero(far > 0)[0]; keep = ~np.isnan(far)
+    z1, turn1, size1, on1 = feet(q[m], N, lines, tree); deck = on[m]; z[m] = np.where(deck, np.where(on1, np.maximum(z1, z[m]), z[m]), T(*q[m].T) + .1);      # one on the ground stays there, though a bridge may be near
+    turn[m] = turn1; size[m] = np.where(size1 < 0, size[m], size1); p = q
+    # a lamp that had to move is left out where another already lights the spot
+    P = shapely.STRtree(shapely.points(p)); a, b = P.query(shapely.points(p[m]), predicate='dwithin', distance=9.); a = m[a]
+    for i, j in sorted(zip(a, b), key=lambda v: (-far[v[0]], v[0])):
+        if i != j and keep[i] and keep[j] and abs(z[i] - z[j]) < 3 and (far[j], j) < (far[i], i): keep[i] = False
+    thin = int((~keep).sum() - np.isnan(far).sum())
+    # under a bridge, only what fits
+    size = np.maximum(size, 0); up = side.roof(p, z) - .6; low = np.nonzero(up < np.array(TALL)[size])[0]
+    for i in low:
+        fit = [k for k in range(size[i]) if TALL[k] <= up[i]]
+        if fit: size[i] = fit[-1]
+        else: keep[i] = False
+    print('lamps', len(p), 'kept', int(keep.sum()), 'on bridges', int(on.sum()), 'moved off the road', len(m), 'no place near', int(np.isnan(far).sum()), 'beside another', thin, 'under a bridge', len(low), 'by road', np.bincount(size[keep]))
+    p, z, turn, size = p[keep], z[keep], turn[keep], size[keep]; k = np.lexsort((p[:, 0] // 250, p[:, 1] // 250)); q = lambda v: np.round(v[k]).astype(int)
     return write('lamps.bin', [0x31504d4c, len(p)], cols(q(p[:, 0] * 8), q(p[:, 1] * 8), q((z + 60) * 20), q(turn / math.pi * 128) & 255, size[k]))
 
 
 if __name__ == '__main__':
-    v = dict(traffic=traffic(build()), lamps=lamps(), signs=signs.build()); f = f'{OUT}/manifest.json'
+    side = Roadside(); v = dict(traffic=traffic(build()), lamps=lamps(side), signs=signs.build()); f = f'{OUT}/manifest.json'
     if os.path.exists(f):
         m = json.load(open(f)); m['streets'] = v; raw = json.load(open(f'{RAW}/manifest.json')).get('lta_lamppost.geojson', {}); date = pd.to_datetime(raw.get('updated') or raw.get('fetched') or os.path.getmtime(f'{RAW}/lta_lamppost.geojson') * 1e9).strftime('%-d %b %Y')
         m['sources'] = [s for s in m['sources'] if s[0] != 'LTA lamp posts']; m['sources'].insert(1, ['LTA lamp posts', date])

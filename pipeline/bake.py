@@ -238,7 +238,7 @@ def bake(ij):
             gz = float(TERR(b.geometry.centroid.x, b.geometry.centroid.y))
             core = landmarks.core(own, b.geometry); floors, year = landmarks.FACTS.get(own, (0, 0))
             for p in shapely.get_parts(core) if core is not None else ():
-                for q in rings(p): n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]]); WZ0 += [gz - 1] * n; WZ1 += [gz + 4.6] * n; WB += [0] * n; WL += [1.] * n
+                for q in rings(p): n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]]); low = float(TERR(q[:, 0], q[:, 1]).min()); WZ0 += [(low if own in landmarks.malls.SLOPING else gz) - 1] * n; WZ1 += [gz + 4.6] * n; WB += [0] * n; WL += [1.] * n
             for piece in landmarks.build(own, b.geometry, b.h, gz):
                 name = [landmarks.name(own, t), t.get('addr:street', ''), '', b.osm, *ll(b.geometry)]
                 if isinstance(piece, icons.Walls):          # the renderer draws windows on these

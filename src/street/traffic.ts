@@ -5,7 +5,8 @@
  * moves it between the two, so frames in between cost the processor nothing.
  */
 import { columns } from '../engine/columns.ts';
-import { CLEAR, STAGGER, TURN } from './times.ts';
+import { lights } from './ahead.ts';
+import { held as red } from './times.ts';
 
 const MAGIC = 0x33524654, OLD = 0x32524654;      // the old kind may still be in a browser's cache
 /** Seconds between steps. */
@@ -106,13 +107,13 @@ export class Traffic {
   private now: Float32Array; private was: Float32Array; private state: Uint8Array; private free: number[] = [];
   private tail = new Map<number, number>();
   private active: Uint8Array; private cellOn: Uint8Array; private entries: number[] = [];
-  private busy: Float32Array; private by: Int32Array;
+  private busy: Float32Array; private by: Int32Array; private signs: ReturnType<typeof lights>;
 
   constructor(net: Net, most: number, seed = 1) {
     this.net = net; this.most = most; this.seed = seed; const f = () => new Float32Array(most), i = () => new Int32Array(most), b = () => new Uint8Array(most);
     this.link = i(); this.lane = b(); this.s = f(); this.v = f(); this.kind = b(); this.colour = b(); this.keen = f(); this.next = i(); this.nlane = b(); this.side = f(); this.nside = f(); this.ahead = i(); this.still = f();
     this.bend = new Float32Array(most * 25); this.knots = b(); this.piece = new Float32Array(most * 4); this.turn = f(); this.slow = f(); this.onward = b(); this.drift = f(); this.now = new Float32Array(most * 6); this.was = new Float32Array(most * 6); this.state = b(); for (let k = most; k--;) this.free.push(k);
-    this.active = new Uint8Array(net.roads); this.cellOn = new Uint8Array(net.cells.length); this.busy = new Float32Array(2 * net.roads); this.by = new Int32Array(2 * net.roads).fill(-1);
+    this.active = new Uint8Array(net.roads); this.cellOn = new Uint8Array(net.cells.length); this.busy = new Float32Array(2 * net.roads); this.by = new Int32Array(2 * net.roads).fill(-1); this.signs = lights(net);
   }
   private random() { let t = this.seed = this.seed + 0x6D2B79F5 | 0; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; }
 
@@ -283,7 +284,7 @@ export class Traffic {
         if (left < 80) want = Math.min(want, Math.sqrt(this.slow[i]! ** 2 + 3.2 * Math.max(0, left - 1)));
         if (left < brake + 25 && nx >= 0) {
           const ph = n.phase[d]!, node = n.to[d]!; let hold = false;
-          if (ph) { const turns = ph >> 3, at = (t + n.light[node]! * STAGGER) % (turns * TURN), mine = (ph & 7) - 1, into = at - mine * TURN; hold = (into < 0 || into > TURN - CLEAR) && left > v * v / 11 - .5; }
+          if (ph) hold = red(ph, n.light[node]!, t) && left > v * v / 11 - .5;
           else if (n.yields[d]) { if (this.taken(node, d, nx)) hold = left > v * v / 11 - .5; else if (left < 14) { this.busy[d] = t + Math.min(4, (left + this.turn[i]!) / Math.max(v, 3) + .6); this.by[d] = nx; } }
           else if (!n.light[node] && n.cls[d >> 1]! < 2 && left < v * 2.2) { this.busy[d] = t + 1.2; this.by[d] = nx; }
           if (!hold && n.inAt[node + 1]! - n.inAt[node]! > 1 && left < 30 && this.full(i, d, nx)) hold = left > v * v / 11 - .5;      // a junction is kept clear when there is no room beyond it
@@ -291,8 +292,11 @@ export class Traffic {
           held = hold;
         }
       }
+      const rest = line + this.turn[i]! - s, on = nx < 0 ? -1 : this.signs.lit[nx]!;
+      if (on >= 0) {      // lights further on count too, for the road before them may be too short to stop in
+        const far = rest + this.signs.run[nx]!; if (far < brake + 25 && far - .3 < gap && far > v * v / 11 - .5 && red(n.phase[on]!, n.light[n.to[on]!]!, t)) { gap = Math.max(.2, far - .3 - K.nose); dv = v; }
+      }
       // where roads join, vehicles bound for the same lane go in turn: whoever is nearer goes first and the other falls in behind
-      const rest = line + this.turn[i]! - s;
       if (nx >= 0 && !held && rest < 15 + v * 4 && n.inAt[n.to[d]! + 1]! - n.inAt[n.to[d]!]! > 1) {
         const k = this.key(nx, this.nlane[i]!), q = this.first.get(k), far = q === undefined || q === i || !this.state[q] || this.next[q] !== nx || this.nlane[q] !== this.nlane[i] ? -1 : n.length[this.link[q]! >> 1]! - n.stop[this.link[q]!]! + this.turn[q]! - this.s[q]!;
         if (far < 0 || far >= rest) this.first.set(k, i); else if (this.link[q!] !== d && rest - far - KINDS[this.kind[q!]!]!.long < gap) { gap = rest - far - KINDS[this.kind[q!]!]!.long; dv = v - this.v[q!]!; }

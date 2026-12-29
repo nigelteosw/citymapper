@@ -5,7 +5,9 @@ description: Add or improve a hand-modelled building in the Singapore 3D repo �
 
 # Make a building
 
-Hand-modelled buildings live in `buildings/`, one Python file per building. The goal is a recognisable model in the map, not a survey-grade replica. Start with the massing, roof, facade rhythm and main colours; stop once it reads correctly from the street and from above. A few thousand triangles is plenty for most buildings.
+Hand-modelled buildings live in `buildings/`, one Python file per building. The goal is a recognisable model in the map, not a survey-grade replica. Start with the massing, roof, facade rhythm and main colours; stop once it reads correctly from the street and from above. Performance matters: every triangle is vertex work each frame and every 64-triangle chunk becomes a cluster to cull, so keep models lean.
+
+Rough budgets: 500–2,500 triangles for an ordinary building/mall/tower, 2,000–6,000 for a distinctive landmark, and rarely more than 8,000. If one part or feature takes a large share of the triangles, simplify that feature rather than adding more.
 
 ## 1. Find the building and its outline
 
@@ -71,6 +73,16 @@ Keep the first pass deliberately simple:
 3. Add the tallest or most distinctive element (tower, dome, arch, canopy).
 4. Add only the facade elements that read at map scale: window/arcade bands, big bays, cornice bands, primary colours. Skip interiors, tiny ornament and lettering unless specifically asked.
 
+**Performance habits:**
+
+- Use low segment counts: 6–10 for small cylinders/discs/oculi, 8–12 for main columns or domes. A lathe column only needs 3–4 profile rings (base, shaft, capital), not a smooth curve; belfry posts can be 6-sided prisms.
+- Build windows from one backing frame quad plus an inset glass quad (and at most 1–2 mullion strips), not four separate border strips plus many bars. On side/rear facades, use plain glass/window rectangles instead of full arch-oculus-window assemblies.
+- Merge or drop small repeated bits (balusters, grilles, individual clock numerals, signs/text) unless they are a defining feature. If a detail is smaller than ~0.5 m or only visible up close, it is usually not worth the triangles.
+- Don't model the same detail on hidden or rear elevations; give them a simple colour/window rhythm.
+- Use `detail` (LOD) values so small parts drop out early; do not give tiny trim the same large detail as the main walls. Set small parts to 1–4 m, medium features 5–10 m, main mass/roof 20–30 m.
+
+After building, check the triangle count per part (see snippet below). If the total is over budget or a single part dominates, trim segment counts and simplify repeated details, then re-check the screenshot — silhouette and colours should still hold.
+
 Give the landmark a sensible `high` (total height in metres to the top of the spire/dome/roof), optional `year`, and `solid` (usually a small negative inset such as `-0.5` so walkers stay out; use `solid=lambda g: shapely.buffer(g, -6)` for an open/colonnaded plan). Add `judged=True` only when the height is estimated from photos.
 
 Test the function directly before wiring the pipeline:
@@ -83,9 +95,11 @@ o = buildings.catalogue.outlines().get('w123')
 g = shapely.from_wkt(o['outline']) if o else shapely.box(30000, 30000, 30040, 30020)
 parts = my_building(g, 0.)
 print(len(parts), 'parts,', sum(len(p[1]) for p in parts), 'triangles')
-for rgb, t, *lod in parts: print(f'#{rgb:06x}', len(t), 'detail', lod)
+for rgb, t, *lod in parts: print(f'#{rgb:06x}', len(t), 'triangles, ~', -(-len(t) // 64), 'clusters, detail', lod)
 PY
 ```
+
+The cluster count is what the renderer culls; keep it small. When rebuilding a tile, `bake.py` prints its roof-triangle and cluster totals so you can compare before/after.
 
 Check there are no NaNs, heights match `high`, and the model sits inside/around the mapped outline.
 

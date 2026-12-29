@@ -69,7 +69,7 @@ def victoria(geom, z):
         if 'u' not in skip: q4(k, [(x0, v0, h0), (x1, v0, h0), (x1, v1, h0), (x0, v1, h0)])
     def beam(k, a, b, w): part[k].extend(_beam(P(*a), P(*b), w))
 
-    def arch(pl, cx, w, h0, hs, t=.28, fill='dark', frame='trim', grille=False, n=10):
+    def arch(pl, cx, w, h0, hs, t=.28, fill='dark', frame='trim', grille=False, n=8):
         r = w / 2
         rect(fill, pl, cx - r, cx + r, h0, hs)
         for i in range(n):
@@ -93,22 +93,15 @@ def victoria(geom, z):
             rect('joint', g, cx - r * .9, cx + r * .9, h0 + 1.35, h0 + 1.45)
 
     def window(pl, cx, w, h0, h1, frame=.20, cols=2, rows=3, k='glass'):
-        rect('trim', off(pl, .10), cx - w / 2 - frame, cx - w / 2, h0 - frame, h1 + frame)
-        rect('trim', off(pl, .10), cx + w / 2, cx + w / 2 + frame, h0 - frame, h1 + frame)
-        rect('trim', off(pl, .10), cx - w / 2, cx + w / 2, h1, h1 + frame)
-        rect('trim', off(pl, .10), cx - w / 2, cx + w / 2, h0 - frame, h0)
-        rect(k, off(pl, .06), cx - w / 2, cx + w / 2, h0, h1)
-        m = off(pl, .115)
+        rect('trim', off(pl, .06), cx - w / 2 - frame, cx + w / 2 + frame, h0 - frame, h1 + frame)
+        rect(k, off(pl, .10), cx - w / 2, cx + w / 2, h0, h1)
+        m = off(pl, .14)
         for i in range(1, cols): rect('trim', m, cx - w / 2 + i * w / cols - .04, cx - w / 2 + i * w / cols + .04, h0, h1)
         for j in range(1, rows): rect('trim', m, cx - w / 2, cx + w / 2, h0 + j * (h1 - h0) / rows - .04, h0 + j * (h1 - h0) / rows + .04)
 
     def oculus(pl, cx, hc, r=.95, inner=.68):
-        p = off(pl, .08)
-        disc('glass', p, cx, hc, inner, 18)
-        ring('trim', off(pl, .11), cx, hc, inner, r, 18)
-        ring('trim', off(pl, .11), cx, hc, r + .12, r + .20, 18)
-        for a in (0, math.pi / 2, math.pi, 3 * math.pi / 2): rect('trim', off(pl, .16), cx + (inner - .05) * math.cos(a) - .035, cx + (inner - .05) * math.cos(a) + .035, hc + (inner - .05) * math.sin(a) - .035, hc + (inner - .05) * math.sin(a) + .035)
-        rect('trim', off(pl, .16), cx - inner, cx + inner, hc - .035, hc + .035); rect('trim', off(pl, .16), cx - .035, cx + .035, hc - inner, hc + inner)
+        disc('glass', off(pl, .08), cx, hc, inner, 10)
+        ring('trim', off(pl, .11), cx, hc, inner, r, 10)
 
     def crest(pl, cx, hc, s=1.):
         p = off(pl, .05)
@@ -280,11 +273,10 @@ def victoria(geom, z):
         # four giant columns on pedestals
         for colx in (cx + s * k for s in (-1, 1) for k in (1.97, 5.9)):
             cv = 30.52
-            box('trim', colx - .64, colx + .64, cv - .64, cv + .64, 7.45, 8.25)
-            box('trim', colx - .72, colx + .72, cv - .72, cv + .72, 8.25, 8.48)
-            prof = [(.68, 0), (.68, .22), (.56, .45), (.51, .78), (.48, 9.95), (.56, 10.22), (.70, 10.52), (.83, 10.78), (.83, 10.96), (.56, 11.02)]
-            part['trim'].extend(_lathe(P(colx, cv, 0)[0], P(colx, cv, 0)[1], prof, z + 8.48, 12))
-            box('trim', colx - .67, colx + .67, cv - .64, cv + .64, 19.42, 20.2)
+            box('trim', colx - .64, colx + .64, cv - .64, cv + .64, 7.45, 8.35)
+            prof = [(.68, 0), (.50, .65), (.50, 10.15), (.84, 11.0)]
+            part['trim'].extend(_lathe(P(colx, cv, 0)[0], P(colx, cv, 0)[1], prof, z + 8.35, 8))
+            box('trim', colx - .67, colx + .67, cv - .64, cv + .64, 19.37, 20.2)
         # balustrade between the column pedestals at the edge of the porch floor
         for c0, c1 in ((cx - 6.55, cx - 2.62), (cx - 1.32, cx + 1.32), (cx + 2.62, cx + 6.55)):
             balusters(plane_front(31.08), c0, c1, 7.56, 8.78, step=.36)
@@ -320,9 +312,10 @@ def victoria(geom, z):
         n = max(1, int((a1 - a0 - 2 * margin) / step) + 1)
         centers = [a0 + margin + (a1 - a0 - 2 * margin) * (i / (n - 1)) for i in range(n)] if n > 1 else [(a0 + a1) / 2]
         for a in centers:
-            arch(off(pl, .08), a, 1.55, 1.2, 3.7, t=.24, fill='glass', grille=False)
-            window(off(pl, .02), a, 1.65, 9.45, 14.6, cols=2, rows=3)
-            oculus(pl, a, 17.1, .80, .58)
+            arch(off(pl, .08), a, 1.55, 1.2, 3.7, t=.24, fill='glass', grille=False, n=6)
+            rect('trim', off(pl, .08), a - .96, a + .96, 9.25, 14.8)
+            rect('glass', off(pl, .12), a - .78, a + .78, 9.45, 14.6)
+            rect('trim', off(pl, .16), a - .78, a + .78, 11.95, 12.05)
         mids = [(centers[i] + centers[i + 1]) / 2 for i in range(len(centers) - 1)]
         if centers: mids += [centers[0] - (centers[1] - centers[0] if n > 1 else step), centers[-1] + (centers[-1] - centers[-2] if n > 1 else step)]
         for a in mids:
@@ -348,9 +341,11 @@ def victoria(geom, z):
         n = max(2, int((x1 - x0) / 4.2))
         for i in range(n):
             cx = x0 + (x1 - x0) * (i + .5) / n
-            arch(off(pl, .02), cx, 1.45, 1.25, 3.7, t=.22, fill='glass')
-            window(off(pl, .02), cx, 1.5, 9.6, 14.5, cols=2, rows=3)
-            window(off(pl, .02), cx, 1.25, 16.2, 18.7, cols=1, rows=2, frame=.16)
+            arch(off(pl, .08), cx, 1.45, 1.25, 3.7, t=.22, fill='glass', n=6)
+            rect('trim', off(pl, .08), cx - .88, cx + .88, 9.4, 14.7)
+            rect('glass', off(pl, .12), cx - .70, cx + .70, 9.6, 14.5)
+            rect('trim', off(pl, .08), cx - .75, cx + .75, 16.05, 18.85)
+            rect('glass', off(pl, .12), cx - .58, cx + .58, 16.25, 18.65)
     # segmental gables at the two ends of the front block
     for xend, nrm in ((-37.35, -1), (37.35, 1)):
         pl = plane_side(xend, nrm)
@@ -361,8 +356,9 @@ def victoria(geom, z):
             face('trim', off(pl, .14), [(p0[0], p0[1] - .10), (p0[0], p0[1] + .22), (p1[0], p1[1] + .22), (p1[0], p1[1] - .10)])
         oculus(off(pl, .02), 19.95, 23.72, .92, .66)
         for cx in (18.05, 21.85):
-            window(off(pl, .02), cx, 1.45, 9.5, 14.6, cols=2, rows=3)
-            arch(off(pl, .02), cx, 1.45, 1.2, 3.7, t=.22, fill='glass')
+            rect('trim', off(pl, .08), cx - .85, cx + .85, 9.3, 14.75)
+            rect('glass', off(pl, .12), cx - .68, cx + .68, 9.5, 14.55)
+            arch(off(pl, .08), cx, 1.45, 1.2, 3.7, t=.22, fill='glass', n=6)
         box('trim', xend - .02, xend + .02, 15.4, 24.5, 20.2, 22.15, skip=('u', 't', 'b'))
 
     # --- the clock tower ---------------------------------------------------------------------
@@ -387,9 +383,9 @@ def victoria(geom, z):
         for sv in (-3.38, 3.38): box('trim', sx - .20, sx + .20, cv + sv - .20, cv + sv + .20, 36.35, 40.40)
     def clock_face(pl, cx, hc, r=1.68):
         F, nl = pl
-        disc('clock', off(pl, .07), cx, hc, r, 24)
-        ring('trim', off(pl, .10), cx, hc, r, r + .16, 24)
-        ring('gold', off(pl, .10), cx, hc, r - .14, r - .06, 24)
+        disc('clock', off(pl, .07), cx, hc, r, 16)
+        ring('trim', off(pl, .10), cx, hc, r, r + .16, 16)
+        ring('gold', off(pl, .10), cx, hc, r - .14, r - .06, 16)
         for i in range(12):
             ang = math.radians(30 * i); rad = 1.0 if i % 3 == 0 else .85
             rr0, rr1 = r * .60, r * .84; hw = .085 if i % 3 == 0 else .055
@@ -415,8 +411,8 @@ def victoria(geom, z):
     for pos in (-2.1, -.72, .72, 2.1):
         for s in (-1, 1):
             for coord in ((pos, cv + s * 3.10), (s * 3.10, cv + pos)):
-                x, v = coord; prof = [(.20, 0), (.20, .14), (.16, .24), (.15, 3.0), (.22, 3.18), (.24, 3.30), (.0, 3.32)]
-                part['trim'].extend(_lathe(P(x, v, 0)[0], P(x, v, 0)[1], prof, z + 41.95, 8))
+                x, v = coord
+                part['trim'].extend(_lathe(P(x, v, 0)[0], P(x, v, 0)[1], [(.19, 0), (.19, 3.3)], z + 41.95, 6))
     for pl, a0, a1 in ((plane_front(cv + 3.22), -2.35, 2.35), (plane_front(cv - 3.22, -1), -2.35, 2.35), (plane_side(3.22, 1), cv - 2.35, cv + 2.35), (plane_side(-3.22, -1), cv - 2.35, cv + 2.35)):
         balusters(pl, a0, a1, 41.55, 42.55, step=.32)
     box('trim', -3.70, 3.70, cv - 3.70, cv + 3.70, 45.30, 45.72)
@@ -425,13 +421,13 @@ def victoria(geom, z):
     # octagonal drum and the ribbed copper dome
     wx, wy = P(0, cv, 0)[:2]
     part['wall'].extend(_lathe(wx, wy, [(2.72, 0), (2.72, 1.15)], z + 46.58, 8))
-    part['trim'].extend(_lathe(wx, wy, [(2.95, 0), (3.08, .18), (3.02, .42), (2.95, .45)], z + 47.72, 20))
+    part['trim'].extend(_lathe(wx, wy, [(2.95, 0), (3.08, .18), (3.02, .42), (2.95, .45)], z + 47.72, 16))
     dome = [(2.95, 0), (3.03, .36), (2.98, .92), (2.82, 1.55), (2.50, 2.18), (2.07, 2.78), (1.55, 3.32), (1.02, 3.76), (0.55, 4.06), (0.27, 4.24), (0.20, 4.52), (0.0, 4.72)]
-    part['copper'].extend(_lathe(wx, wy, dome, z + 47.95, 24))
+    part['copper'].extend(_lathe(wx, wy, dome, z + 47.95, 16))
     def at(r, hh, az): return np.array([wx + r * math.cos(az), wy + r * math.sin(az), z + 47.95 + hh])
-    for i in range(12):
-        az = 2 * math.pi * i / 12
-        pts = [at(r + .035, hh, az) for r, hh in dome[1:-2]]
+    for i in range(8):
+        az = 2 * math.pi * i / 8
+        pts = [at(r + .035, hh, az) for r, hh in dome[2:-2]]
         for a, b in zip(pts[:-1], pts[1:]): part['rib'].extend(_beam(a, b, .11))
     part['trim'].extend(_lathe(wx, wy, [(.56, 0), (.56, .52)], z + 52.52, 8))
     part['copper'].extend(_lathe(wx, wy, [(.64, 0), (.56, .26), (.33, .50), (.15, .62), (.0, .75)], z + 53.02, 8))
@@ -441,7 +437,7 @@ def victoria(geom, z):
     box('trim', -.62, .62, 29.3, 30.6, 0, .28); box('trim', -.48, .48, 29.42, 30.48, .28, 1.35)
     box('trim', -.58, .58, 29.34, 30.56, 1.35, 1.62)
     sx0, sy0 = P(0, 29.95, 0)[:2]
-    part['dark'].extend(_lathe(sx0, sy0, [(.28, 0), (.34, .65), (.30, 1.25), (.42, 2.05), (.33, 2.55), (.20, 2.75), (.16, 2.92), (.24, 3.08), (.22, 3.28), (.0, 3.40)], z + 1.62, 10))
+    part['dark'].extend(_lathe(sx0, sy0, [(.28, 0), (.34, .65), (.30, 1.25), (.42, 2.05), (.33, 2.55), (.20, 2.75), (.24, 3.08), (.22, 3.28), (.0, 3.40)], z + 1.62, 8))
 
     rgb = dict(wall=0xf1ece2, trim=0xfbf9f3, base=0xaeb4b8, joint=0x8d9498, tile=0xc25a38, glass=0x30454b, dark=0x2c3033, copper=0x83bca5, rib=0x5e9984, clock=0x23313b, gold=0xd9b56c)
     return _parts(part, rgb, dict(wall=24., trim=7., base=20., joint=5., tile=20., glass=8., dark=6., copper=10., rib=8., clock=3., gold=3.))

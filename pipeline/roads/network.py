@@ -10,6 +10,7 @@ import geopandas as gpd
 import numpy as np
 import shapely
 from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 from roads import bores
 from common import *
@@ -27,6 +28,7 @@ GRADE = dict(service=.12, minor=.09, major=.07, express=.06, rail=.035)
 RISE = dict(rail=9.)                 # usual height of a viaduct; roads take 6.5
 SURFACE = .24                        # top of the ground's road layers, see layer() in src/engine/shaders.ts
 STEP = 12.
+BEND = dict(service=.012, minor=.006, major=.0035, express=.0014)      # sharpest change of slope a metre, so that nobody is thrown about at the usual speed
 DOWN = 6.9                       # how deep a road lies for each layer it is below ground: clear height and roof
 isbridge = lambda t: t.get('bridge', 'no') != 'no'
 
@@ -215,6 +217,7 @@ class Network:
                     hi, lo = np.where(Z[c] > Z[d], c, d), np.where(Z[c] > Z[d], d, c); k = Z[hi] - Z[lo] > .05; k &= (Z[hi] - Z[lo] < 1.5) | s.linked(hi, lo, k); np.maximum.at(Z, lo[k], Z[hi[k]].copy()); Z = s.spread(Z, set(lo[k].tolist()))
             free = deck | (Z > G + .02); free &= ~(ground & deck & (Z <= G + .02))
             Z = s.smooth(Z, free, np.maximum(G, need), side, 25)
+        Z = s.curve(Z, side)
         s.Z = Z; s.free = free; s.need = need
         s.ways = {i: (s.d[i], s.P[s.idx[i]], Z[s.idx[i]], Z[s.idx[i]] - G[s.idx[i]]) for i in s.use}; s.deep = {i: s.drop[s.idx[i]] for i in s.use}
         for i in s.bores.beside:                                            # exactly level with it, not only at the nearest sample
@@ -374,6 +377,36 @@ class Network:
         for _ in range(turns):
             k = np.abs(Z[a] - Z[b]) < 2.5; i = np.r_[s.A, s.B, a[k], b[k]]; j = np.r_[s.B, s.A, b[k], a[k]]; w = np.r_[1 / np.maximum(s.D, 2), 1 / np.maximum(s.D, 2), np.full(2 * k.sum(), .3)]
             m = coo_matrix((w, (i, j)), (n, n)).tocsr(); t = np.asarray(m.sum(1)).ravel(); Z = np.where(free & (t > 0), np.maximum(.4 * Z + .6 * (m @ Z) / np.maximum(t, 1e-9), floor), Z)
+        return Z
+
+    def curve(s, Z, side):
+        """Round off the foot and the top of every ramp, as roads are built. It only ever raises: the road lifts a little before the ramp starts."""
+        A, B, C, E, F, K = [], [], [], [], [], []; ends = defaultdict(list)
+        for i in s.use:
+            if s.cls[i] == 'rail': continue
+            k, d, c = s.idx[i], s.d[i], BEND[s.cls[i]] if s.cls[i] in BEND else BEND['service']; g = np.diff(d); A.append(k[:-2]); B.append(k[1:-1]); C.append(k[2:]); E.append(g[:-1]); F.append(g[1:]); K.append(np.full(max(len(k) - 2, 0), c))
+            if len(k) > 1: ends[k[0]].append((k[1], g[0], c)); ends[k[-1]].append((k[-2], g[-1], c))
+        for k, v in ends.items():                                       # and from one way on to the next, where it runs straight on
+            for p in range(len(v)):
+                for q in range(p):
+                    (a, e, g), (c, f, h) = v[p], v[q]; x, y = s.P[a] - s.P[k], s.P[c] - s.P[k]
+                    if x @ y < -.9 * np.hypot(*x) * np.hypot(*y): A.append([a]); B.append([k]); C.append([c]); E.append([e]); F.append([f]); K.append([max(g, h)])
+        a, b, c = (np.concatenate(v).astype(int) for v in (A, B, C)); e, f = (np.maximum(np.concatenate(v).astype(float), .05) for v in (E, F)); k = np.concatenate(K).astype(float)
+        near = Z > s.G + .02; x, y = side; p, q = np.r_[s.A, x], np.r_[s.B, y]
+        for _ in range(14): m = near.copy(); m[p] |= near[q]; m[q] |= near[p]; near = m
+        t = near[x] & near[y] & (s.drop[x] < .05) & (s.drop[y] < .05); x, y = x[t], y[t]
+        w = near[b] & (s.drop[a] < .05) & (s.drop[b] < .05) & (s.drop[c] < .05); a, b, c, e, f, k = (v[w] for v in (a, b, c, e, f, k)); give = k * e * f / 2
+        for tops in (False, True):                                      # the foot first: that never lifts a road above the straight line between its neighbours
+            old = Z.copy()
+            for _ in range(400):
+                was = Z.copy(); m = (Z[a] * f + Z[c] * e) / (e + f); np.maximum.at(Z, b, m - give)
+                if tops: up = was[b] - m - give; k = up > .002; [np.maximum.at(Z, q[k], np.minimum(was[q[k]] + up[k], was[b[k]])) for q in (a, c)]
+                t = np.abs(was[x] - was[y]) < .8; z = np.maximum(Z[x], Z[y])[t]; np.maximum.at(Z, x[t], z); np.maximum.at(Z, y[t], z)
+                if np.abs(Z - was).max() < .003: break
+            lift = Z - old > .005; i, j = np.r_[s.A, x], np.r_[s.B, y]; k = lift[i] & lift[j]; group = connected_components(coo_matrix((np.ones(k.sum()), (i[k], j[k])), (len(Z),) * 2), False)[1]
+            bend = lambda Z: np.abs(Z[b] - (Z[a] * f + Z[c] * e) / (e + f)) / give; was, now, most = np.zeros((3, len(Z))); np.maximum.at(most, group, Z - old)
+            for q in (a, b, c): k = lift[q]; np.maximum.at(was, group[q[k]], bend(old)[k]); np.maximum.at(now, group[q[k]], bend(Z)[k])
+            Z = np.where((most > 1.5)[group] | (now > np.maximum(was, 1) + .3)[group], old, Z)      # where a road jumps from one level to another, lifting it does not help
         return Z
 
     def raised(s, i, tol=.04):

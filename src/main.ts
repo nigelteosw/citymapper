@@ -16,6 +16,7 @@ import type { Drive } from './drive/drive.ts';
 import type { Moored, Sailing } from './sea/fleet.ts';
 import type { Signals } from './street/signals.ts';
 import type { Vehicles } from './street/vehicles.ts';
+import type { Rail, RailData } from './rail/rail.ts';
 import { Walker } from './view/walk.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -81,7 +82,7 @@ async function start() {
     if (r.inflight > 1) { requestAnimationFrame(frame); return; }   // the GPU is behind: queueing more would only add lag
     const gap = now - last, dt = Math.max(0, Math.min(.1, gap / 1000)); last = now;
     drive?.advance(dt); const more = loader.land(), walking = walker.tick(dt), moving = cam.update(dt) || walking, must = moving || dirty;
-    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), live = driving || sailing;   // something that moves is in sight, so frames go on while the view rests
+    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), railing = !!rail && rail.advance(dt), live = driving || sailing || railing;   // something that moves is in sight, so frames go on while the view rests
     if (must || live && !r.smooth) {
       dirty = false; frames++; let again = more;
       if (cam.walk && !cam.mount) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
@@ -90,7 +91,7 @@ async function start() {
       r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
       if (moving && now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
-    } else if ((driving || ships?.due) && live && now - shown > calmly) { shown = now; r.animate(cam); }
+    } else if ((driving || ships?.due || rail?.due) && live && now - shown > calmly) { shown = now; r.animate(cam); }
     if (!must && fading) fading = labels.draw(cam, r.sun[2] < 0);
     if (must) idle = Math.min(idle, 10); else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
     else if (++idle === 8) { resting = true; if (!r.smooth) { r.scale = 1; r.smooth = true; dirty = true; } }
@@ -329,7 +330,7 @@ async function start() {
     try { const { Reflections } = await import('./engine/reflections.ts'); r.scenery.unshift(new Reflections(r, invalidate)); invalidate(); } catch (e) { console.error(e); setTimeout(() => { mirrorAsked = false; }, 30_000); }
   };
   /** What moves, in the order it is painted. The traffic lights' lamps come first, so that vehicles in front of them cover them. */
-  const movers = () => { if (signals) signals.apart = !!cars; r.setMoving(...[cars && signals?.lamps, ships, cars].filter((l) => !!l)); };
+  const movers = () => { if (signals) signals.apart = !!cars; r.setMoving(...[cars && signals?.lamps, ships, cars, rail].filter((l) => !!l)); };
   const stopCars = () => { cars?.destroy(); cars = undefined; movers(); carsBtn.setAttribute('aria-pressed', 'false'); invalidate(); };
   carsBtn.onclick = () => { open(''); guest = false; if (cars) stopCars(); else void startCars(); };
   async function startCars() {
@@ -343,6 +344,19 @@ async function start() {
     carsBtn.disabled = false;
   }
   // --- at sea. Fish farms are part of the city and come with the lamps. Ships are fetched when switched on, and dropped when switched off.
+  // --- rail. Loaded on request; above-ground trains run on the solved track, underground lines appear as a cutaway with their trains.
+  const railBtn = $<HTMLButtonElement>('rail'); railBtn.hidden = !m.rail; let rail: Rail | undefined;
+  railBtn.onclick = async () => {
+    open('');
+    if (rail) { rail.destroy(); rail = undefined; movers(); railBtn.setAttribute('aria-pressed', 'false'); invalidate(); return; }
+    railBtn.disabled = true;
+    try {
+      const { Rail: Layer } = await import('./rail/rail.ts'), data = await fetchGzJson<RailData>(cityUrl('rail.bin', m.rail!));
+      rail = new Layer(r, data, invalidate); movers(); railBtn.setAttribute('aria-pressed', 'true');
+      say('Trains, tunnels and station exits are on. Underground lines show as a cutaway.', 8000); invalidate();
+    } catch (e) { console.error(e); say('The rail layer could not be loaded. Check your connection and try again.'); }
+    railBtn.disabled = false;
+  };
   const shipsBtn = $<HTMLButtonElement>('ships'); shipsBtn.hidden = !m.ships; let sea: ReturnType<typeof openSea> | undefined, farmsAsked = false;
   const openSea = async () => { const [{ Yard, Moored, Sailing }, { decode }, raw] = await Promise.all([import('./sea/fleet.ts'), import('./sea/ships.ts'), fetchGz(cityUrl('ships.bin', m.ships!), (b) => b)]); return { fleet: decode(raw), yard: new Yard(r, invalidate), Moored, Sailing }; };
   const atSea = () => sea ??= openSea().catch((e) => { sea = undefined; throw e; });
@@ -370,7 +384,7 @@ async function start() {
     <h3>Building heights</h3><table>${m.heightSources.map((n, i) => `<tr><td>${HEIGHT_SOURCES[i]}</td><td>${(n / tot * 100).toFixed(0)}%</td></tr>`).join('')}</table>
     <h3>Data, by date last updated</h3><table>${m.sources.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
     <p><small>The Master Plan layer is <a href="https://data.gov.sg/datasets/d_7a03324bed531cdff76a16239b0e84e1/view" target="_blank" rel="noreferrer">URA's Master Plan 2025 land use, with amendments</a>. It is indicative, drawn here on a 5 m grid. For decisions, check <a href="https://eservice.ura.gov.sg/maps/index.html?service=mp" target="_blank" rel="noreferrer">URA's own map</a>.</small></p>
-    <h3>What is illustrative</h3><p>Vehicles are simulated, not live: they keep to mapped lanes, speed limits, traffic lights and pedestrian crossings. Street lamps and traffic lights stand where LTA records them, or at the nearest edge of the road drawn there; their height and style are typical, and the lights' timings are made up. Where LTA has no lamps, as on Sentosa, in the ports and on private roads, their places are guessed too.</p><p>Ships and boats are illustrative too, and do not follow real vessels. Anchorages, ferry lines, marinas, fish farms and bases are where OpenStreetMap maps them; which vessels are there is made up, and the patrols and tours follow invented courses.</p><p>Road edges and lane markings are LTA's survey where it has them. Bridge heights and tunnel depths are worked out from what crosses what, not surveyed. Windows and most trees are generated from the data. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
+    <h3>What is illustrative</h3><p>Vehicles are simulated, not live: they keep to mapped lanes, speed limits, traffic lights and pedestrian crossings. Street lamps and traffic lights stand where LTA records them, or at the nearest edge of the road drawn there; their height and style are typical, and the lights' timings are made up. Where LTA has no lamps, as on Sentosa, in the ports and on private roads, their places are guessed too.</p><p>Ships and boats are illustrative too, and do not follow real vessels. Anchorages, ferry lines, marinas, fish farms and bases are where OpenStreetMap maps them; which vessels are there is made up, and the patrols and tours follow invented courses.</p><p>MRT and LRT routes, stations and station exits come from OpenStreetMap and LTA. Trains are simplified models of each stock, and their timings, stopping times and which stock runs a trip are illustrative, not a timetable. Underground tunnels and trains are shown as a translucent cutaway; their depths follow the mapped layer and are guesses, not surveyed.</p><p>Road edges and lane markings are LTA's survey where it has them. Bridge heights and tunnel depths are worked out from what crosses what, not surveyed. Windows and most trees are generated from the data. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
     <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typefaces: Hanken Grotesk and, on the town signs, Alegreya Sans (SIL Open Font License).</small></p>`;
   $('about').onclick = () => info.showModal();
 

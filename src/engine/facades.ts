@@ -20,7 +20,7 @@ const TINTS = [0x5d6f7e, 0x3a648c, 0x25476f, 0x356755, 0x36575d, 0x525c64, 0x584
 export const SKIN_BYTES = (SKINS.length * 3 + TINTS.length) * 16;
 export const SKIN_FIELDS = `skins: array<vec4f, ${SKINS.length * 3}>, tints: array<vec4f, ${TINTS.length}>,`;
 /** What the shader's hex() makes of the tints, so they arrive ready to use. */
-const linear = (c: number) => [16, 8, 0].map((s) => ((c >>> s & 255) / 255) ** 2.2);
+const linear = (c: number) => [16, 8, 0].map((s) => ((c >>> s & 255) / 255) ** 2);
 export const skinTable = () => new Float32Array([...SKINS.flat(), ...TINTS.flatMap((t) => [...linear(t), 0])]);
 
 export const FACADES = /* wgsl */`

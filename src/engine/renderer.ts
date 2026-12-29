@@ -233,9 +233,9 @@ export class Renderer {
     return this.device.createRenderPipeline({ layout: 'auto', vertex: { module }, fragment: { module, targets: [{ format: this.fmt }] }, multisample: { count: SAMPLES }, depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'always' } });
   }
 
-  private writeView(i: number, vp: Mat4, eye: Vec3, pl: number[][], px: number, isOrtho: boolean) {
+  private writeView(i: number, vp: Mat4, eye: Vec3, pl: number[][], px: number, isOrtho: boolean, detail = 1) {
     const f = new Float32Array(56), u = new Uint32Array(f.buffer), fx = Math.floor(eye[0]), fy = Math.floor(eye[1]);
-    f.set(vp, 0); f.set([fx, fy, 0, 0, eye[0] - fx, eye[1] - fy, eye[2], 0], 16); pl.forEach((p, k) => f.set(p, 24 + k * 4));
+    f.set(vp, 0); f.set([fx, fy, detail, (1 + detail) / 2, eye[0] - fx, eye[1] - fy, eye[2], 0], 16); pl.forEach((p, k) => f.set(p, 24 + k * 4));
     f[44] = px; f[45] = isOrtho ? 1 : 0; u[46] = this.used.clusters; u[47] = i * DRAWS;
     const cap = this.m.totals[5]!; for (let k = 0; k < DRAWS; k++) u[48 + k] = (i * DRAWS + k) * cap;
     this.device.queue.writeBuffer(this.viewBuf, i * VIEW_STRIDE, f);
@@ -243,7 +243,8 @@ export class Renderer {
 
   private setup(cam: Camera) {
     const h = this.canvas.height, eye = cam.eye, f = new Float32Array(96), u = new Uint32Array(f.buffer), up = this.sun[2];
-    this.writeView(0, cam.vp, eye, cam.planes, h / (2 * Math.tan(cam.fov / 2)), false);
+    // From a car, nearer things hide most of what is small and far: there, sizes are judged in the page's pixels rather than the screen's finer ones.
+    this.writeView(0, cam.vp, eye, cam.planes, h / (2 * Math.tan(cam.fov / 2)), false, this.whole ? clamp(cam.h / h, .5, 1) : 1);
     const day = clamp((up + .04) / .22, 0, 1), night = 1 - clamp((up + .1) / .2, 0, 1), dusk = Math.exp(-((up - .04) ** 2) / .02);
     const key: Vec3 = up > -.03 ? this.sun : norm([.4, -.35, .85]);   // moonlight stands in after sunset
     // cascades: spheres around what the camera is looking at, snapped to whole texels

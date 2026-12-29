@@ -62,7 +62,7 @@ These open the app in Chrome. Start `npm run dev` first, and put its address in 
     test/browser/e2e.ts out.png                                # search, click, pan, turn, zoom
     test/browser/nav.ts dir                                    # every navigation control
     test/browser/touch.ts                                      # finger gestures on a phone-sized screen
-    test/browser/steady.ts                                     # names do not blink, and no vehicle is drawn around the camera
+    test/browser/steady.ts                                     # names do not blink, vehicles do not change shape at a stroke, and none is drawn around the camera
     test/browser/toggle.ts                                     # vehicles stop, start and leave nothing behind
     test/browser/afloat.ts                                     # the same for ships, and what they cost
     test/browser/bridges.ts dir                                # walking over bridges

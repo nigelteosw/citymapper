@@ -42,7 +42,16 @@ const drawn = await p.evaluate(async () => {
   for (const [name, fine] of [['close-up', 1], ['simple', 0]] as const) for (const [where, back] of [['inside', 0], ['behind', 11]] as const) {
     cars.fine = fine; m.eye = [o.x - o.dx * back, o.y - o.dy * back, o.z + 1.6]; m.yaw = Math.atan2(o.dx, o.dy); m.pitch = 0; const a = look(0), b = look(1); let n = 0; for (let i = 0; i < a.length; i++) if (Math.abs(a[i]! - b[i]!) > 40) n++; out[`${name}, ${where}`] = n;
   }
+  // Coming closer a foot at a time, zoomed so that it stays the same size, it must never change shape at a stroke.
+  const wide = m.fov, near = (back: number) => {
+    m.eye = [o.x - o.dx * back, o.y - o.dy * back, o.z + 2.2]; m.yaw = Math.atan2(o.dx, o.dy); m.pitch = 1.5 / back; m.fov = 3.2 / back; cars.fine = +(back < (cars.reach ?? 45)); const bare = look(0), seen = look(1);
+    return seen.map((v: number, i: number) => { const q = i - i % 4; return Math.abs(seen[q]! - bare[q]!) + Math.abs(seen[q + 1]! - bare[q + 1]!) + Math.abs(seen[q + 2]! - bare[q + 2]!) > 30 ? v : 0; });   // the vehicle alone
+  };
+  let was = near(60); out.jump = 0;
+  for (let back = 59.7; back > 34; back -= .3) { const now = near(back); let n = 0, all = 0; for (let i = 0; i < now.length; i += 4) { if (now[i + 3]) all++; if (Math.abs(now[i]! - was[i]!) + Math.abs(now[i + 1]! - was[i + 1]!) + Math.abs(now[i + 2]! - was[i + 2]!) > 45) n++; } out.jump = Math.max(out.jump, 100 * n / all); was = now; }
+  m.fov = wide;
   return out;
 });
-for (const [k, n] of Object.entries(drawn)) check(k.endsWith('inside') ? n < 200 : n > 1000, `a ${k}: changes ${n} of 400000 values`);
+const { jump, ...views } = drawn; check(jump! < 20, `coming closer, ${jump!.toFixed(1)}% of a vehicle changes in one step at most`);
+for (const [k, n] of Object.entries(views)) check(k.endsWith('inside') ? n < 200 : n > 1000, `a ${k}: changes ${n} of 400000 values`);
 await b.close(); assert.deepEqual(errors, []); assert.deepEqual(failed, []);

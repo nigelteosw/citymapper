@@ -1,4 +1,5 @@
 export const COMMON = /* wgsl */`
+/** camFloor: whole metres of the eye (xy); how much of the detail in buildings and ground (z), and in trees (w), is worth drawing: 1 is all that could show. */
 struct View {
   vp: mat4x4f, camFloor: vec4f, camFrac: vec4f, planes: array<vec4f, 5>,
   px: f32, ortho: f32, clusters: u32, slot: u32, base: vec4u, base4: u32, base5: u32,
@@ -17,7 +18,15 @@ fn unZ(z: u32) -> f32 { return f32(z & 0xffffu) * 0.01 - 60.0; }
 /** The structs every shader shares, for layers drawn over the city. */
 export const DRAWN = COMMON;
 
-export const CULL = COMMON + /* wgsl */`
+/**
+ * Trees have three shapes: far, middling and close-up. A tree goes from one to the next while its crown grows from the first to the second of
+ * these sizes (pixels of radius), and comes up out of nothing over the first pair. No two trees change at the same moment, and none at a stroke.
+ */
+const STAGES = /* wgsl */`
+const COMES = vec2f(3.0, 4.2); const FILLS = vec2f(13.0, 18.0); const OPENS = vec2f(28.0, 40.0);
+`;
+
+export const CULL = COMMON + STAGES + /* wgsl */`
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> clusters: array<Cluster>;
 @group(0) @binding(2) var<storage, read_write> visible: array<u32>;
@@ -35,23 +44,29 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let p = view.planes[i];
     if (dot(p.xyz, mid) + dot(abs(p.xyz), ext) + p.w < 0.0) { return; }
   }
-  var kind = c.info >> 16u;
+  let kind = c.info >> 16u;
   let near = clamp(vec3f(0.0), lo, hi);
   let d = select(max(length(near), 1.0), 1.0, view.ortho > 0.0);
-  let size = c.lod * view.px / d;
+  let size = c.lod * view.px / d;                                                // on screen, in pixels
   // smallest useful size in pixels: walls, roofs, ground, trees
   var limits = array<f32, 4>(1.5, 1.5, 0.6, 3.0);
   if (view.ortho > 0.0) { limits = array<f32, 4>(1.5, 1.5, 9.0, 4.0); }
-  if (size < limits[kind]) { return; }
+  if (size * select(view.camFloor.z, 1.0, kind == 3u) < limits[kind]) { return; }
   if (view.ortho > 0.0 && kind == 2u) { return; }
-  if (kind == 3u && size < 14.0) { kind = 4u; }
-  if (kind == 3u && size > 26.0 && view.ortho == 0.0) { kind = 5u; }
-  var base = view.base[min(kind, 3u)]; if (kind == 4u) { base = view.base4; } if (kind == 5u) { base = view.base5; }
-  let n = atomicAdd(&args[view.slot + kind].instances, 1u);
-  visible[base + n] = id.x;
-}`;
+  if (kind == 3u && view.ortho == 0.0) {                                         // to every shape that some tree in it may have: tree() sorts out which
+    let least = c.lod * view.px / max(length(max(abs(lo), abs(hi))), 1.0);
+    let a = least * view.camFloor.w; let b = size * view.camFloor.w;
+    if (a < FILLS.y) { show(4u, view.base4, id.x); }
+    if (b > FILLS.x && a < OPENS.y) { show(3u, view.base[3], id.x); }
+    if (b > OPENS.x) { show(5u, view.base5, id.x); }
+    return;
+  }
+  if (kind == 3u && size < 14.0) { show(4u, view.base4, id.x); return; }
+  show(kind, view.base[kind], id.x);
+}
+fn show(kind: u32, base: u32, id: u32) { let n = atomicAdd(&args[view.slot + kind].instances, 1u); visible[base + n] = id; }`;
 
-const DRAW = COMMON + /* wgsl */`
+const DRAW = COMMON + STAGES + /* wgsl */`
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> scene: Scene;
 @group(0) @binding(2) var<storage, read> clusters: array<Cluster>;
@@ -165,12 +180,21 @@ fn frond(top: vec3f, g: f32, r: f32, lift: f32, segs: u32, tri: u32, corner: u32
   let w = r * 0.19 * sin(3.1415926 * pow(clamp(t * 0.93 + 0.05, 0.0, 1.0), 0.7)) * (k.x * 2.0 - 1.0); let run = 1.08 * sin(t * 1.35);
   return Leaf(top + vec3f(d * run * r + vec2f(-d.y, d.x) * w, r * (lift * t - (0.75 + lift * 0.5) * t * t) - abs(w) * 0.5), normalize(vec3f(d * 0.35 * t, 1.0)), false, 0.3 + 0.7 * t);
 }
+/** How far a tree of this size on screen has come into one of its shapes (x) and gone out of it again (y). The next is whole before the last one goes. */
+fn stage(size: f32, detail: u32) -> vec2f {
+  let worth = size * view.camFloor.w; let fills = smoothstep(FILLS.x, FILLS.y, worth) * 2.0; let opens = smoothstep(OPENS.x, OPENS.y, worth) * 2.0;
+  if (detail == 0u) { return vec2f(smoothstep(COMES.x, COMES.y, size), fills - 1.0); }
+  if (detail == 1u) { return vec2f(fills, opens - 1.0); }
+  return vec2f(opens, 0.0);
+}
 fn tree(vi: u32, slot: u32, per: u32, detail: u32) -> V {
   let c = clusters[visible[slot]];
   let q = vi / per;
   if (q >= (c.info & 0xffffu)) { return dead(); }
   let w = (c.first + q) * 2u;
   let xy = unXY(prims[w]); let zr = prims[w + 1u]; let r = f32((zr >> 16u) & 255u) / 16.0; let sp = (zr >> 24u) & 7u; let vary = f32(zr >> 27u) / 31.0;
+  let foot = vec3f(xy, unZ(zr)) + origin(c); var whole = 1.0; var comes = false;
+  if (view.ortho == 0.0) { let s = clamp(stage(c.lod * view.px / max(length(foot), 1.0), detail), vec2f(0.0), vec2f(1.0)); whole = s.x * (1.0 - s.y); comes = s.x < 1.0; if (whole <= 0.0) { return dead(); } }
   let tri = (vi % per) / 3u; let corner = vi % 3u; let h = hash(xy * 3.7 + vec2f(c.ox, c.oy) * 0.01); let turn = h * 6.2831853;
   let tall = 0.8 + 0.2 * vary; let f = CROWN[min(sp, 5u)] * r * tall; let lean = vec3f(cos(turn), sin(turn), 0.0) * r * select(0.1, 0.35, sp == 3u);
   var l: Leaf;
@@ -215,9 +239,12 @@ fn tree(vi: u32, slot: u32, per: u32, detail: u32) -> V {
       else { l = blob(at, size, 6u, (tri - 54u) % 24u, corner, fract(j * 7.31)); l.n = normalize(l.n * 0.75 + normalize(l.p - vec3f(0, 0, mix(f.x, f.w, 0.25))) * 0.6); l.tone = clamp((l.p.z - f.x) / deep, 0.0, 1.0); }
     }
   }
+  if (whole < 1.0) {                                                             // it grows from inside the shape before it, and shrinks back into the one after
+    let axis = lean * l.p.z / (f.w * 0.93) * f32(sp == 3u); let heart = select(vec3f(0.0, 0.0, f.y), lean + vec3f(0.0, 0.0, f.w * 0.93), sp == 3u);
+    if (l.bark) { l.p = vec3f(mix(axis.xy, l.p.xy, whole), l.p.z); } else { l.p = mix(heart, l.p, select(0.3 + 0.7 * whole, whole, sp == 3u || (detail == 0u && comes))); }
+  }
   var v: V;
-  let local = vec3f(xy, unZ(zr)) + l.p;
-  v.rel = local + origin(c);
+  v.rel = foot + l.p;
   v.pos = view.vp * vec4f(v.rel, 1.0);
   v.uv = vec2f(h, l.tone); v.soft = l.n; v.at = l.p + vec3f(xy, 0.0);
   v.normal = vec3f(v.rel.xy - l.p.xy, 0.0);                                      // where it stands: a crown takes one zone, the one it grows in

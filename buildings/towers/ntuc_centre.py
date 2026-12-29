@@ -6,7 +6,7 @@ from ..kit.mall import clean, grow
 from ..kit.shapes import _beam, _quad
 from ..kit.tower import CURTAIN, TEAL
 
-WALL, WHITE = 0x55737a, 0xd5d9d6
+WALL, WHITE = 0x4d6266, 0xd5d9d6
 
 
 @tower('w172915350', 122., 163., floors=31, year=2004)

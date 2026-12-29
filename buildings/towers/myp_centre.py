@@ -3,5 +3,5 @@ The mapped parts give the shape. The skin is a guess, from one skyline photo of 
 from ..catalogue import cladding
 from ..kit.tower import BANDS, CURTAIN, GREY, TEAL
 
-cladding('w171999283', wall=0x6f8c94, facade=CURTAIN, glass=TEAL)
+cladding('w171999283', wall=0x6c7f86, facade=CURTAIN, glass=TEAL)
 cladding('w580002799', wall=0xb4b2ae, facade=BANDS, glass=GREY)

@@ -46,4 +46,4 @@ def _wedge(s, peak, fall):
     """Glass walls up to the low side, then a plain wedge that rises towards the east."""
     g = clean(s.geom); v = shapely.get_coordinates(g); hi = float(v[:, 0].max()); low = peak - fall * (hi - float(v[:, 0].min()))
     s.clad(g, -1, low, BLUE_WALL, round(low / 5.4), CURTAIN, DEEP_BLUE)
-    s.slope(g, lambda x, y: peak - fall * (hi - x), 0x35517a, low, 0x6f8199)
+    s.slope(g, lambda x, y: peak - fall * (hi - x), 0x587aa3, low, 0x6f8199)

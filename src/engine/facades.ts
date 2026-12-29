@@ -17,7 +17,7 @@ fn skinOf(k: u32, fh: f32) -> Skin {
     default: { return Skin(vec2f(0.03, 0.04), vec2f(1.47, fh - 0.02), 1.5, 0.04, 1.0, 0.0, 0.0, 0.0, 0.75); }                // smooth glass with pale panels
   }
 }
-fn glassTint(k: u32) -> vec3f { var t = array<u32, 10>(0x64788au, 0x3f6f9cu, 0x254d7du, 0x3f7a68u, 0x3d8088u, 0x59646cu, 0x5e5044u, 0x2b3238u, 0x93a5b0u, 0x7fa9c8u); return hex(t[min(k, 9u)]); }
+fn glassTint(k: u32) -> vec3f { var t = array<u32, 10>(0x5d6f7eu, 0x3a648cu, 0x25476fu, 0x356755u, 0x36575du, 0x525c64u, 0x584b41u, 0x2b3238u, 0x8c9ca6u, 0x7299b6u); return hex(t[min(k, 9u)]); }
 /** What the glass shows besides its tint: a spandrel at each floor, and pale panels where there are any. p is the place in the cell, near is 0 where cells are too small to tell apart. */
 fn skinGlass(k: u32, glass: vec3f, p: vec2f, id: vec2f, seed: f32, w: f32, near: f32) -> vec3f {
   var c = glass;

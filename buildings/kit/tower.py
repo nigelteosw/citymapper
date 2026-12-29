@@ -20,7 +20,7 @@ PLAIN, CURTAIN, BANDS, FINS, PUNCHED, GRID, BALCONY, LEDGE, PIERS, DASHES = rang
 #   9 DASHES   glass with pale panels scattered over it
 #: glass tints
 CLEAR, BLUE, DEEP_BLUE, GREEN, TEAL, GREY, BRONZE, DARK, SILVER, SKY = range(10)
-TINT = (0x64788a, 0x3f6f9c, 0x254d7d, 0x3f7a68, 0x3d8088, 0x59646c, 0x5e5044, 0x2b3238, 0x93a5b0, 0x7fa9c8)
+TINT = (0x5d6f7e, 0x3a648c, 0x25476f, 0x356755, 0x36575d, 0x525c64, 0x584b41, 0x2b3238, 0x8c9ca6, 0x7299b6)
 
 
 class Tower(Mall):

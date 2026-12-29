@@ -44,7 +44,7 @@ The baked city lives in `public/city` (about 170 MB, of which a visitor download
 
 To refresh only the Master Plan layer, delete `data/raw/masterplan.geojson`, then run `node pipeline/download.ts` and `(cd pipeline && ../.venv/bin/python masterplan.py)`.
 
-To refresh only the traffic lanes, street lamps, traffic lights and exit signs, run `(cd pipeline && ../.venv/bin/python traffic.py)` after `ground.py`. It also has to be run after `index.py`, which writes the manifest afresh. The same goes for ships and fish farms: run `ships.py` last.
+To refresh only the traffic lanes, street lamps, traffic lights and exit signs, run `(cd pipeline && ../.venv/bin/python traffic.py)` after `ground.py`. It also has to be run after `index.py`, which writes the manifest afresh. The same goes for ships and fish farms, and for lamps where LTA records none: run `nightlights.py` and `ships.py` last, in that order.
 
 To refresh `buildings/outlines.json`, the outlines the models use without the map, run `(cd pipeline && ../.venv/bin/python outlines.py)` after `walkways.py`.
 

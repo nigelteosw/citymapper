@@ -113,7 +113,7 @@ The Drive button puts you in a vehicle in the nearest left lane, with a view fro
 
 **Drawing.** Each step hands the GPU both axles of every vehicle now and one step on, and the vertex shader moves them in between, so frames cost the processor next to nothing. All kinds share two draw calls: 106 triangles close by, 62 farther off. While the view is still, the city is drawn once and kept, with its depth; each frame then copies it and paints the vehicles over it, farthest first. `test/tools/cost.ts` measures this.
 
-**Lamps** stand at LTA's 126,000 recorded posts. Height, arm and style are typical for the size of the nearest road, not surveyed. They belong to the still city, so they add nothing at rest.
+**Lamps** stand at LTA's 126,000 recorded posts. Height, arm and style are typical for the size of the nearest road, not surveyed. They belong to the still city, so they add nothing at rest. After dark they are drawn from any height.
 
 **Beside the road, not in it** (`pipeline/roads/posts.py`). About 11,000 posts would stand in the road as drawn, which covers some narrow dividers, islands and verges. Each moves to the nearest edge of the road surface or deck at its height, up to 12 m, and is left out if it then stands beside another. Where the obstacle is only a car park or lane, the post stays between it and the main road. Under a bridge, only a lamp that fits is drawn.
 
@@ -128,6 +128,12 @@ The Drive button puts you in a vehicle in the nearest left lane, with a view fro
 **Drawing.** There are 24 kinds, each at three levels of detail, chosen by length on the screen. Ships lying still belong to the still city and cost nothing at rest. Those under way are painted over the kept picture, farthest first, without writing depth; so each ship is built of slices along its length and kept in two orders, from ahead and from behind. Ships are fetched when switched on. Fish farms always show, and load after the first view. `test/browser/afloat.ts` checks and measures this, and `test/tools/sea.ts` takes pictures.
 
 ## Night lights
+
+After dark the city lights itself: `ambient()` in `src/engine/shaders.ts` adds a glow off the haze, so that nothing is black. Close up, light comes from windows, lanterns and the pools below them. From higher up the pools fade out and the roads themselves take over (`streetlight()`), and the lanterns stay as points of light at any height, each giving less once several share a pixel. Built-up land seen from above 1.5 km keeps a faint glow, uneven from block to block; that pattern is made up.
+
+LTA's lamps leave out roads it does not run: Sentosa, the ports, Jurong Island, the airfields, camps, campuses and private estates. `pipeline/nightlights.py` lights those from OpenStreetMap's roads, one lamp about every 35 m beside the road that is drawn, and puts masts in open yards and aprons, and a line of low lamps along the promenades round Marina Bay. These places are guessed. Woods, reservoirs and roads mapped as unlit stay dark.
+
+The Supertrees at Gardens by the Bay glow purple, magenta and blue over a pale bowl and a green trunk, as in photos from Wikimedia Commons. The shader knows them by the colours `landmarks.py` gives their parts, so change both together. Their light show is not animated.
 
 Window colour is chosen per development in `pipeline/lights.py`: homes and hotels are warm, offices and industry mostly cool. Parts of one building, structures resting on others, and numbered towers sharing a name get the same colour. The colours are typical, not surveyed.
 

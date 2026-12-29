@@ -270,9 +270,9 @@ export class Renderer {
     });
     const mix3 = (a: Vec3, b: Vec3, t: number): Vec3 => [0, 1, 2].map((i) => lerp(a[i]!, b[i]!, t)) as Vec3;
     const sunC = mix3([1.25, .5, .2], [1.62, 1.47, 1.24], clamp(up / .35, 0, 1)).map((v) => v * clamp((up + .03) / .1, 0, 1)) as Vec3;
-    f.set([...key, 0, ...(up > -.03 ? sunC : [.035, .045, .075]), 0], 52);
-    f.set([...mix3([.012, .02, .05], [.2, .4, .75], day), 0], 60);
-    f.set([...mix3(mix3([.03, .04, .075], [.72, .82, .92], day), [.95, .5, .28], dusk * .75), 0], 64);
+    f.set([...key, 0, ...(up > -.03 ? sunC : [.06, .072, .11]), 0], 52);
+    f.set([...mix3([.016, .026, .062], [.2, .4, .75], day), 0], 60);
+    f.set([...mix3(mix3([.052, .054, .088], [.72, .82, .92], day), [.95, .5, .28], dusk * .75), 0], 64);
     f.set([...mix3([.02, .022, .03], [.4, .37, .32], day), 0], 68);
     const t = Math.tan(cam.fov / 2), a = t * cam.w / cam.h;
     f.set([...cam.right.map((v) => v * a), 0, ...cam.up.map((v) => v * t), 0, ...cam.fwd, 0], 72);

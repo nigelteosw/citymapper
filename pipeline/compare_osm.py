@@ -102,16 +102,28 @@ def tips(ds, end):
 into = [d for d in range(2 * E) if not inner[d >> 1] and not (d & 1 and oneway[d >> 1])]; into_, at_in = tips(into, True); from_, at_out = tips([d for d in range(2 * E) if not (d & 1 and oneway[d >> 1])], False)
 def drive(begin, far):
     """Every directed piece of OpenStreetMap that can be reached from begin, and how far off its start is."""
-    seen = {}; heap = [(-s, x) for x, s in begin]; heapq.heapify(heap)
+    seen = {}; heap = [(-s, x, 0) for x, s in begin]; heapq.heapify(heap)
     while heap:
-        s, x = heapq.heappop(heap)
+        s, x, last = heapq.heappop(heap)      # last: the road before this one, for bans that run through a road
         if x in seen: continue
         seen[x] = s; w, a_, b_, ln, _ = pieces[x >> 1]; n = a_ if x & 1 else b_
         if s + ln > far: continue
         for y in start[n]:
             v = pieces[y >> 1][0]
-            if y != (x ^ 1) and (w, n, v) not in no and not ((w, n) in only and v not in only[w, n]) and y not in seen: heapq.heappush(heap, (s + ln, y))
+            if y != (x ^ 1) and (w, n, v) not in no and not ((w, n) in only and v not in only[w, n]) and (last, v) not in across and y not in seen: heapq.heappush(heap, (s + ln, y, w if w != v else last))
     return seen
+def reach(begin, goal, far):
+    """Whether goal can be driven to on the finished roads within far metres, such as by a slip road beside the junction."""
+    heap = [(0., d) for d in begin]; done = set()
+    while heap:
+        s, d = heapq.heappop(heap)
+        if d == goal: return True
+        if d in done or s > far: continue
+        done.add(d); n = to[d]
+        for x in outs[outAt[n]:outAt[n + 1]]:
+            x = int(x)
+            if x not in done and x != (d ^ 1) and d * 2 * E + x not in bans: heapq.heappush(heap, (s + (float(length[x >> 1]) if x != goal else 0), x))
+    return False
 total, lost, extra, ends_ = Counter(), Counter(), Counter(), Counter()
 for d in into:
     n = to[d]; go = [int(x) for x in outs[outAt[n]:outAt[n + 1]] if int(x) != (d ^ 1)]; open_ = [x for x in go if d * 2 * E + x not in bans]; c = NAME[cls[d >> 1]]
@@ -124,8 +136,8 @@ for d in into:
     size = max(np.hypot(*(at_in[d] - at_out[x])) for x in go); r = drive(into_[d], 40 + 2 * size)
     for x in go:
         if x not in from_: continue
-        total[c] += 1; far = 30 + 1.8 * np.hypot(*(at_in[d] - at_out[x])); can = any(y in r and r[y] + s <= far for y, s in from_[x]) and not any((pieces[p >> 1][0], pieces[y >> 1][0]) in across for p, _ in into_[d] for y, _ in from_[x]); j = pieces[from_[x][0][0] >> 1][4]; w = min(cls[d >> 1], cls[x >> 1])
-        if can and x not in open_: lost[c] += 1; fault('join', i, at_in[d], 1 + w, to=int(L.osm.iloc[j]), to_name=said(T[j]), roads=[d, x])
+        total[c] += 1; far = 24 + 1.6 * np.hypot(*(at_in[d] - at_out[x])); can = any(y in r and r[y] + s <= far for y, s in from_[x]) and not any((pieces[p >> 1][0], pieces[y >> 1][0]) in across for p, _ in into_[d] for y, _ in from_[x]); j = pieces[from_[x][0][0] >> 1][4]; w = min(cls[d >> 1], cls[x >> 1])
+        if can and x not in open_ and x != d and not reach([d], x, far + 20): lost[c] += 1; fault('join', i, at_in[d], 1 + w, to=int(L.osm.iloc[j]), to_name=said(T[j]), roads=[d, x])
         elif not can and x in open_: extra[c] += 1; fault('extra', i, at_in[d], 1 + w, to=int(L.osm.iloc[j]), to_name=said(T[j]), roads=[d, x])
 print('ways through junctions', dict(total), '| allowed there, not here', dict(lost), '| allowed here, not there', dict(extra), '| roads that stop short', dict(ends_))
 rank = {'order': 0, 'low': 1, 'stops': 2, 'join': 3, 'extra': 4, 'missing': 5, 'off': 6, 'lanes': 7}; heavy = {'express': 0, 'major': 1, 'minor': 2}; faults.sort(key=lambda f: (rank[f['kind']], heavy[f['class']], -f['bad'])); json.dump(faults, open(f'{D}/faults.json', 'w'), indent=0)

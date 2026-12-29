@@ -264,40 +264,37 @@ def knit(E, trim, phase, light, inner):
         if x == y: still.add(j); continue
         if max(np.hypot(*(at[p] - at[q])[:2]) for p in spread[x] for q in spread[y]) > 70: continue       # not a whole row of them
         up[x] = y; spread[y] += spread.pop(x); still.add(j)
-    out = defaultdict(list)
+    out = defaultdict(list)                                                # the short roads inside, by the point they leave: directed road, point it goes to, length
     for j in still:
-        out[E[j][0]].append((E[j][1], size[j], 2 * j))
-        if not E[j][3][3]: out[E[j][1]].append((E[j][0], size[j], 2 * j + 1))
-    bad = barred(E, ends); ways = {}; by = {}; routes = {}
-    for n in real:
-        near = {n: 0.}; todo = [(0., str(n), n)]; back = by[n] = {}
+        out[E[j][0]].append((2 * j, E[j][1], size[j]))
+        if not E[j][3][3]: out[E[j][1]].append((2 * j + 1, E[j][0], size[j]))
+    bad, across = barred(E, ends); routes = {}
+    def ways(d, n):
+        """What a vehicle coming in by d at point n reaches through the roads inside, obeying every ban on the way: {point: [(metres, roads taken)]}."""
+        here = {n: [(0., ())]}; todo = [(0., d, n, ())]; seen = {d}
         while todo:
-            d, _, x = heapq.heappop(todo)
-            if d > near[x]: continue
-            for y, l, w in out[x]:
-                if d + l < near.get(y, 1e9): near[y] = d + l; back[y] = (x, w); heapq.heappush(todo, (d + l, str(y), y))
-        ways[n] = near
-    bans = []
+            l, w, x, by = heapq.heappop(todo)
+            for q, y, m in out[x]:
+                if q not in seen and q != w ^ 1 and (w, q) not in bad: seen.add(q); here.setdefault(y, []).append((l + m, by + (q,))); heapq.heappush(todo, (l + m, q, y, by + (q,)))
+        return here
+    bans = []; signed = 0
     for r, ns in spread.items():
         ins = [(2 * j + 1 - e, n) for n in ns for j, e in ends[n] if j not in still and (e or not E[j][3][3])]; outs = [(2 * j + e, n) for n in ns for j, e in ends[n] if j not in still and (not e or not E[j][3][3])]
         for d, n in ins:
-            some = []
+            some = []; here = ways(d, n)
             for q, m in outs:
                 if q == d ^ 1: continue
-                line = np.hypot(*(at[n] - at[m])[:2]); ok = m in ways[n] and ways[n][m] < 1.6 * line + 12 and not (n == m and (d, q) in bad); (some if ok else bans).append(q if ok else (d, q))
-                if m in ways[n] and n != m:
-                    x = m; go = []
-                    while x != n: x, w = by[n][x]; go.append(w)
-                    routes[d, q] = go[::-1]
+                far = 1.6 * np.hypot(*(at[n] - at[m])[:2]) + 12; go = next((by for l, by in sorted(here.get(m, []), key=lambda v: v[0]) if l < far and ((by[-1] if by else d), q) not in bad), None); ok = go is not None and (d, q) not in across; (some if ok else bans).append(q if ok else (d, q)); signed += (d, q) in across
+                if go: routes[d, q] = list(go)
             if not some and outs: bans = [b for b in bans if b[0] != d]            # better a doubtful turn than none
     new = []
     for j, (a, b, p, w) in enumerate(E): new.append([('in', j, 0), ('in', j, 1), p, w] if j in still else [root(a) if a in up else a, root(b) if b in up else b, p, w])
-    lit = {root(n) if n in up else n: g for n, g in light.items()}; print('junctions', len(spread), 'of', len(real), 'points; roads inside them', len(still), 'ways through ruled out', len(bans)); return new, lit, still, bans, routes
+    lit = {root(n) if n in up else n: g for n, g in light.items()}; print('junctions', len(spread), 'of', len(real), 'points; roads inside them', len(still), 'ways through ruled out', len(bans), 'of them by a sign at the far end of a road in between', signed); return new, lit, still, bans, routes
 
 
 def barred(E, ends):
-    """Turns that OSM forbids, as (directed road in, directed road out)."""
-    L, _, nodes, _ = bores.load(WORK); unit = lambda v: v / max(np.hypot(*v), 1e-6); row = {str(v).lstrip('w'): i for i, v in enumerate(L.osm if 'osm' in L else L.id)}; bad = set()
+    """Turns that OSM forbids, as (directed road in, directed road out): at a point where both meet, and those through a road in between."""
+    L, _, nodes, _ = bores.load(WORK); unit = lambda v: v / max(np.hypot(*v), 1e-6); row = {str(v).lstrip('w'): i for i, v in enumerate(L.osm if 'osm' in L else L.id)}; bad, across = set(), set()
     lead = {(j, e): unit((p[min(3, len(p) - 1)] - p[0] if not e else p[-min(4, len(p))] - p[-1])[:2]) for j, (_, _, p, _) in enumerate(E) for e in (0, 1)}
     def find(way, n):
         i = row.get(str(way))
@@ -307,11 +304,13 @@ def barred(E, ends):
     for o in osmium.FileProcessor(f'{RAW}/osm.pbf', osmium.osm.RELATION).with_filter(osmium.filter.KeyFilter('restriction')):
         kind = o.tags['restriction']; m = defaultdict(list)
         for x in o.members: m[x.role, x.type].append(x.ref)
-        via = m['via', 'n']
-        if kind == 'no_u_turn' or not via or via[0] not in ends: continue
+        via = m['via', 'n']; mid = m['via', 'w']
+        if mid and kind.startswith('no'):                                   # through a road in between: only its first and last road count
+            a, b = [{q for w in m[r, 'w'] for v in mid if str(v) in row for n in (nodes[row[str(v)]][0], nodes[row[str(v)]][-1]) if n in ends for q in find(w, n)} for r in ('from', 'to')]; across |= {(2 * j + 1 - e, 2 * i + f) for j, e in a for i, f in b if i != j}; continue
+        if not via or via[0] not in ends: continue
         n = via[0]; a, b = [{q for w in m[r, 'w'] for q in find(w, n)} for r in ('from', 'to')]
         if a and b: bad |= {(2 * j + 1 - e, 2 * i + f) for j, e in a for i, f in ends[n] if ((i, f) in b) != kind.startswith('only') and (i, f) != (j, e)}
-    return bad
+    return bad, across
 
 
 def ease(E, trim, phase, still):

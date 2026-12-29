@@ -20,7 +20,8 @@ export interface Seat { x: number; y: number; z: number; foot: P3; head: P3 }
 interface Look { r: number; seat: Seat;
   /** For cars and vans, the line of the roof: foot of the rear window, roof from and to, foot of the windscreen; waist and roof heights; height of the bonnet's nose and of the tail. */
   line?: [number, number, number, number]; waist?: number; roof?: number; nose?: number; tail?: number }
-const HALF = [.9, .94, .9, .88, 1.02, 1.24, 1.25, 1.25], TALL = [1.45, 1.72, 1.5, 1.95, 2.9, 4, 3.1, 4.4];
+/** Half width and height of each kind (m). */
+export const HALF = [.9, .94, .9, .88, 1.02, 1.24, 1.25, 1.25], TALL = [1.45, 1.72, 1.5, 1.95, 2.9, 4, 3.1, 4.4];
 const LOOKS: Look[] = KINDS.map((K, k) => {
   const x1 = K.base / 2 + K.nose, x0 = x1 - K.long, w = HALF[k]!, seat = (x: number, y: number, z: number, foot: P3, head: P3): Seat => ({ x, y, z, foot, head });
   if (k === SUV) return { r: .37, line: [x0 + .12, x0 + .5, x1 - 2.05, x1 - 1.2], waist: 1.08, roof: 1.72, nose: .9, tail: 1.05, seat: seat(-.05, -.38, 1.4, [x1 - 1.22, w * .86, 1.1], [x1 - 2, w * .68, 1.62]) };

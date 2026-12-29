@@ -9,6 +9,7 @@ import { Surfaces } from './surfaces.ts';
 import { Terrain } from './terrain.ts';
 import { bindSearch, esc } from './search.ts';
 import { MasterPlan } from './masterplan.ts';
+import { Pace } from './pace.ts';
 import { Minimap } from './minimap.ts';
 import { toSvy21 } from './svy21.ts';
 import type { Drive } from './drive.ts';
@@ -53,11 +54,13 @@ async function start() {
   const saved = parse(location.hash);
   const cam = new Camera(saved ? { x: saved[0]!, y: saved[1]!, dist: saved[2]!, yaw: saved[3]!, pitch: saved[4]! } : HOME, (x, y) => terrain.at(x, y));
   const labels = new Labels($<HTMLCanvasElement>('labels'));
-  let hour = saved?.[5] ?? 10, dirty = true, running = false, last = 0, motion = 1, late = 0, calm = 0, calmed = 0, patience = 90, idle = 0, frames = 0, fpsAt = 0, fps = 0;
+  let hour = saved?.[5] ?? 10, dirty = true, running = false, last = 0, ticked = 0, resting = true, fading = false, idle = 0, frames = 0, fpsAt = 0, fps = 0;
+  /** A phone starts without smooth edges while moving, to spare its battery, and gets them once it proves to have time to spare. */
+  const pace = new Pace(!matchMedia('(pointer: coarse)').matches);
   const day = Math.floor((Date.now() - Date.UTC(new Date().getUTCFullYear(), 0, 1)) / 864e5) + 1;
 
   /** Keep frames coming; and have the city itself drawn again. */
-  const wake = () => { if (!running) { running = true; last = performance.now(); fpsAt = last; frames = 0; requestAnimationFrame(frame); } };
+  const wake = () => { if (!running) { running = true; last = ticked = performance.now(); fpsAt = last; frames = 0; requestAnimationFrame(frame); } };
   const invalidate = () => { dirty = true; wake(); };
   const time = (h: number) => `${String(Math.floor(h) % 24).padStart(2, '0')}:${String(Math.floor(h % 1 * 60 + .01)).padStart(2, '0')}`;
   const setSun = () => { r.sun = sunDirection(day, hour); $('clock').textContent = time(hour); document.documentElement.classList.toggle('night', r.sun[2] < -.02); invalidate(); };
@@ -70,18 +73,10 @@ async function start() {
     return String(labels.covered) !== was;
   };
 
-  // Frames are drawn only while something changes. While moving, edges are not smoothed, and resolution drops a step when frames keep arriving late; at rest both are always full.
-  // GPU timings are no guide here: the GPU lowers its clock when lightly loaded, so easy frames look slow.
-  const STEPS = [.5, .6, .7, .8, .9, 1];
-  function steady(gap: number) {
-    if (gap > 250) { late = calm = 0; return; }                          // a pause, not a slow frame
-    late = Math.max(0, late + (gap > 21 ? 1 : -.04)); calm = gap > 21 ? 0 : calm + 1;
-    const at = STEPS.indexOf(motion);
-    if (late >= 3 && at > 0) { patience = calmed < 120 ? Math.min(1200, patience * 2) : 90; motion = STEPS[at - (gap > 33 && at > 1 ? 2 : 1)]!; late = calm = calmed = 0; }
-    else if (calm > patience && at < STEPS.length - 1) { motion = STEPS[at + 1]!; calm = calmed = 0; } else calmed++;   // calmed: frames since the last change
-  }
+  // Frames are drawn only while something changes. While moving, the picture is as good as the GPU can keep up with; at rest it is always full.
   function frame(now: number) { try { step(now); } catch (e) { running = false; throw e; } }   // one bad frame must not stop later ones
   function step(now: number) {
+    pace.tick(now - ticked); ticked = now;
     if (r.inflight > 1) { requestAnimationFrame(frame); return; }   // the GPU is behind: queueing more would only add lag
     const gap = now - last, dt = Math.max(0, Math.min(.1, gap / 1000)); last = now;
     drive?.advance(dt); const more = loader.land(), walking = walker.tick(dt), moving = cam.update(dt) || walking, must = moving || dirty;
@@ -90,19 +85,20 @@ async function start() {
       dirty = false; frames++; let again = more;
       if (cam.walk && !cam.mount) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
       if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); }
-      if (moving) { idle = 0; steady(gap); r.scale = motion; if (motion < 1) sharp = false; r.smooth = sharp && !!drive; }
-      r.render(cam); dirty = r.pending || again; labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
+      if (moving) { idle = 0; if (resting) { resting = false; pace.begin(); } else pace.frame(gap, r.took); r.scale = pace.scale; r.smooth = pace.sharp; }
+      r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
       if (moving && now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
-    } else if ((driving || ships?.due) && live && now - shown > pace) { shown = now; r.animate(cam); }
+    } else if ((driving || ships?.due) && live && now - shown > calmly) { shown = now; r.animate(cam); }
+    if (!must && fading) fading = labels.draw(cam, r.sun[2] < 0);
     if (must) idle = Math.min(idle, 10); else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
-    else if (++idle === 8 && !r.smooth) { r.scale = 1; r.smooth = true; dirty = true; }
-    const on = moving || dirty || idle < 10; if (on || live) requestAnimationFrame(frame); else running = false;
+    else if (++idle === 8) { resting = true; if (!r.smooth) { r.scale = 1; r.smooth = true; dirty = true; } }
+    const on = moving || dirty || fading || idle < 10; if (on || live) requestAnimationFrame(frame); else running = false;
     if (!on && idle < 99) { idle = 99;   // just come to rest
       fps = 0; loader.look(); void lamps(); void farms(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
   }
   /** Moving traffic, while it is switched on. At rest it is drawn at most 60 times a second, or 30 on a phone, to spare the battery. */
-  let cars: Vehicles | undefined, ships: Sailing | undefined, moored: Moored | undefined, shown = 0; const pace = matchMedia('(pointer: coarse)').matches ? 30 : 12;
+  let cars: Vehicles | undefined, ships: Sailing | undefined, moored: Moored | undefined, shown = 0; const calmly = matchMedia('(pointer: coarse)').matches ? 30 : 12;
   const eye = () => { const [x, y, z] = cam.eye, l = Math.hypot(cam.fwd[0], cam.fwd[1]) || 1; return { x, y, z: z - terrain.at(x, y), dx: cam.fwd[0] / l, dy: cam.fwd[1] / l, wide: Math.atan(Math.tan(cam.fov / 2) * cam.w / cam.h), px: cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)) }; };
   let barHtml = '';
   /** Name what is in view, and draw a scale bar for the middle of the screen. */
@@ -149,7 +145,7 @@ async function start() {
   }
   const leave = () => { if (drive) { park(); cam.travel({ dist: 420, pitch: .5 }); invalidate(); } else if (placing) { arm(false); say('', 0); } else if (cam.walk) { street(false); cam.interrupt(); Object.assign(cam.goal, { dist: 40, pitch: .12 }); Object.assign(cam.cur, cam.goal); cam.travel({ dist: 700, pitch: .55 }); invalidate(); } };
   // --- driving. The code is fetched the first time; traffic comes on with it, and goes off again if it was off before.
-  let drive: Drive | undefined, guest = false, sharp = false; const driveBtn = $<HTMLButtonElement>('drive'); driveBtn.hidden = !m.streets;
+  let drive: Drive | undefined, guest = false; const driveBtn = $<HTMLButtonElement>('drive'); driveBtn.hidden = !m.streets;
   const park = () => {
     if (!drive) return; const { x, y, yaw } = drive.car; drive.destroy(); drive = undefined; driveBtn.setAttribute('aria-pressed', 'false'); say('', 0); if (guest && cars) stopCars(); guest = false;
     Object.assign(cam.goal, { x, y, yaw, dist: 40, pitch: .2 }); Object.assign(cam.cur, cam.goal); cam.rise = cam.lift = 0; invalidate();
@@ -161,7 +157,7 @@ async function start() {
       if (on) street(false); save(); await new Promise<void>((done) => { cam.travel({ x: at.x, y: at.y, yaw: cam.cur.yaw + Math.atan2(Math.sin(at.yaw - cam.cur.yaw), Math.cos(at.yaw - cam.cur.yaw)), dist: 40, pitch: .3 }, done); invalidate(); setTimeout(done, 6000); });
       for (let k = 0; k < 200 && !loader.ready(at.x, at.y); k++) { loader.look(); await new Promise((f) => setTimeout(f, 100)); }
       cam.interrupt(); drive = new Drive({ r, cam, surfaces, net, touch, tiles: () => loader.tiles, ground: (x, y) => terrain.at(x, y), arrived: (x, y) => loader.arrived(x, y), cars: () => cars, wake: () => { idle = 0; wake(); }, leave, say });
-      sharp = !touch; drive.place(at); driveBtn.setAttribute('aria-pressed', 'true'); invalidate(); canvas.focus({ preventScroll: true });
+      drive.place(at); driveBtn.setAttribute('aria-pressed', 'true'); invalidate(); canvas.focus({ preventScroll: true });
       say(touch ? 'Slide the left pad to steer. Drag the view to look around.' : 'W A S D or arrows to drive, Space for the handbrake. C changes the view, V the vehicle, R puts you back on the road.', 9000);
       if (!cars) { guest = true; await startCars(); } cars?.closer();
     } catch (e) { console.error(e); if (drive) park(); say('Car mode could not be loaded. Check your connection and try again.'); }

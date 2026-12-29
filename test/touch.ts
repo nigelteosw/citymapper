@@ -45,8 +45,8 @@ await wait(900); if (process.env['OUT']) await p.screenshot({ path: process.env[
 await p.tap('#more'); await wait(300); await p.tap('#legend [data-zones="Park"]'); await wait(900); check((await picked())[1] === on[1] + 1, 'the whole legend adds another'); if (process.env['OUT']) await p.screenshot({ path: process.env['OUT'] + '/pick-key.png' });
 await p.tap('#legend .all'); await wait(300); on = await picked(); check(!on[0] && !on[1], 'Show all clears them'); await p.evaluate(() => document.getElementById('plan')!.click()); await wait(400);
 
-// Slow frames make the app lower its resolution, as a phone would.
-await reset(); await p.evaluate(() => { const r = (window as any).__city.r, f = r.render; r.render = function (k: unknown) { const t = performance.now(); while (performance.now() - t < 30); f.call(r, k); }; });
+// Frames that the GPU is slow to finish make the app lower its resolution, as a phone would.
+await reset(); await p.evaluate(() => { const r = (window as any).__city.r, f = r.render; Object.defineProperty(r, 'took', { get: () => 32, set() {} }); r.render = function (k: unknown) { const t = performance.now(); while (performance.now() - t < 30); f.call(r, k); }; });
 const smooth = () => p.evaluate(() => (window as any).__city.r.smooth as boolean);
 const scale = () => p.evaluate(() => (window as any).__city.r.scale as number);
 await drag((t) => [[200, 400 + 60 * t]], 40); const low = await scale(); check(!await smooth(), 'edges are not smoothed while moving'); await wait(700); const rest = await scale(); check(low < 1 && rest < 1, `resolution holds while a finger rests (${low}, then ${rest})`);

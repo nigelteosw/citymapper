@@ -7,7 +7,7 @@ description: Add or improve a hand-modelled building in the Singapore 3D repo �
 
 Hand-modelled buildings live in `buildings/`, one Python file per building. The goal is a recognisable model in the map, not a survey-grade replica. Start with the massing, roof, facade rhythm and main colours; stop once it reads correctly from the street and from above. Performance matters: every triangle is vertex work each frame and every 64-triangle chunk becomes a cluster to cull, so keep models lean.
 
-Rough budgets: 500–2,500 triangles for an ordinary building/mall/tower, 2,000–6,000 for a distinctive landmark, and rarely more than 8,000. If one part or feature takes a large share of the triangles, simplify that feature rather than adding more.
+Hard triangle caps, enforced by `npm test`: tower 6,000; place of worship 10,000; landmark and mall 18,000; bridge 20,000; supertree 2,500. Aim well under them: an ordinary tower is 500–2,500 triangles, a typical mall 2,000–6,000, a landmark 1,000–6,000. If one part or feature takes a large share of the triangles, simplify that feature rather than adding more or raising the cap.
 
 ## 1. Find the building and its outline
 

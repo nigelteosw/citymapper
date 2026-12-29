@@ -7,7 +7,7 @@ All of Singapore in 3D in the browser: 142,000 building shapes, terrain, roads, 
 
 Drag to move, right-drag to turn, scroll to zoom, click a building for details. WASD, QE and RF also work. Buttons on the right zoom, turn, find you, show the whole island, or drop you at street level to walk. **Master Plan** colours the map by URA land use; click a building or any ground to see its zone and plot ratio. Click the overview map or a label to go there; the browser's Back button returns.
 
-**Vehicles** puts moving traffic on the roads: cars, SUVs, taxis, vans, lorries, trucks and buses. It is simulated, not live. Street lamps and traffic lights are always there; the lamps are lit after dark, and the lights change with the traffic. **Ships** fills the ports, anchorages, marinas and ferry lines with vessels, also made up rather than live.
+**Vehicles** puts moving traffic on the roads: cars, SUVs, taxis, vans, lorries, trucks and buses. It is simulated, not live. Street lamps and traffic lights are always there; the lamps are lit after dark, and the lights change with the traffic. **Ships** fills the ports, anchorages, marinas and ferry lines with vessels, also made up rather than live. **Rail** draws the MRT and LRT routes with a simplified model of each train stock, moving between stations, and a marker at every station exit; underground lines and their trains show as a translucent cutaway. See `docs/rail.md`.
 
 **Drive** puts you on the nearest road in one of eight vehicles, seen from the driver's seat or from behind, on the open road or down the expressway tunnels.
 
@@ -20,6 +20,7 @@ Drag to move, right-drag to turn, scroll to zoom, click a building for details. 
     src/land/          terrain, surfaces to stand on, roads as a driver meets them, Master Plan, coordinates
     src/street/        traffic, vehicles, street lamps, traffic lights, tunnel exit signs
     src/sea/           ships, boats and fish farms
+    src/rail/          MRT/LRT routes, trains, tunnels and exit markers (docs/rail.md)
     src/drive/         car mode and how the vehicles handle
     pipeline/          scripts that turn public data into the map, run in the order given by data:build
     pipeline/roads/    heights, tunnels, kerbs, decks, markings and signs

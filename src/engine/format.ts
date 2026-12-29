@@ -31,6 +31,8 @@ export interface Manifest {
   nightlights?: string;
   /** Checksum of ships.bin, if pipeline/ships.py has run. */
   ships?: string;
+  /** Checksum of rail.bin, if pipeline/rail.py has run. */
+  rail?: string;
 }
 export interface TileData { buildings: Uint32Array; prims: [Uint32Array, Uint32Array, Uint32Array, Uint32Array]; clusters: Uint32Array }
 

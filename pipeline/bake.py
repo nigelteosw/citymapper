@@ -13,6 +13,7 @@ import lights
 import sites
 import skins
 from roads import passages
+import exits
 import viaducts
 from split import BAKED, pack
 import numpy as np
@@ -216,9 +217,14 @@ def solid(material, c):
     return material in ('stone', 'concrete', 'brick', 'granite', 'marble', 'plaster', 'tiles') or material in (None, 'metal') and (c >> 16) - (c & 255) >= 12 or material == 'metal' and min(c >> 16, c >> 8 & 255) > 185 and (c & 255) - (c >> 16) < 15
 
 
+EXITS = None
+
+
 def away_from_exits(xy, clear=4.5):
     """Which of these places are clear of every station exit, where a canopy and the stairs down stand."""
-    ex = gpd.read_file(f'{RAW}/mrt_exits.geojson').to_crs(CRS); tree = shapely.STRtree(shapely.points(shapely.get_coordinates(ex.geometry.values)))
+    global EXITS
+    if EXITS is None: EXITS = shapely.STRtree(exits.placed().geometry.values)
+    tree = EXITS
     ok = np.ones(len(xy), bool); ok[tree.query(shapely.points(xy), predicate='dwithin', distance=clear)[0]] = False
     return ok
 
@@ -247,7 +253,7 @@ def bake(ij):
     rows = np.nonzero((BT[:, 0] == i) & (BT[:, 1] == j) & B.keep.values)[0]
     cen = shapely.get_coordinates(shapely.centroid(B.geometry.values[rows])) if len(rows) else np.zeros((0, 2))
     rows = rows[np.argsort(morton((cen[:, 0] - s.x) / 16, (cen[:, 1] - s.y) / 16))] if len(rows) else rows
-    W, WZ0, WZ1, WB, WL, RT, RB, RL = [[] for _ in range(8)]
+    W, WZ0, WZ1, WB, WL, RT, RB, RL = [[] for _ in range(8)]; halls = []
     bl.append((0x8f8d88 | KIND.index('infra') << 24, 0x8f8d88 | 4 << 24, 0, 0)); meta.append(0)
     for r in rows:
         b = B.iloc[r]; t = json.loads(b.t)
@@ -275,6 +281,7 @@ def bake(ij):
         top = g0 + b.h; bot = g0 + b.base if b.base > 0 else gmin - .5
         hall = viaducts.build(b.geometry, g0, gmin, b.h, bool(b.geometry.centroid.x > 34000 and b.geometry.centroid.y < 40500), tri2d, rings) if b.kind == 'transport' and b.base <= 0 else None
         if hall:                                                          # an above-ground station is open, not a solid block
+            halls.append(hall[2])
             nm = [t.get('name:en') or t.get('name') or '', b.street or t.get('addr:street') or '', '', b.osm or '', *ll(b.geometry)]
             when = int(b.year) | int(round(gz.mean() * 10 + 600)) << 16
             for q, z0, z1 in hall[0]:
@@ -355,6 +362,7 @@ def bake(ij):
     if W: s.walls(np.concatenate(W), np.array(WZ0), np.array(WZ1), np.array(WB), np.array(WL))
     if RT:
         s.tris(ROOF, np.concatenate(RT), np.zeros(len(RB), int), np.array(RB), np.array(RL))
+    if halls and sum(map(len, halls)): t = np.concatenate(halls); s.tris(ROOF, t, np.full(len(t), 35), np.zeros(len(t), int), np.full(len(t), 12.))      # the concourse floors, footbridge material so that they can be walked
     k = np.nonzero((DT[:, 0] == i) & (DT[:, 1] == j))[0]
     if len(k):
         lod = np.array([{3: 6, 16: 5, 32: 12, 33: 10, 34: 5, 35: 2.4, 36: 6, 37: 3, 38: 2.2, 39: .4, 40: .8, 41: 1.2, 42: .25, 43: .8, 44: .7, 45: 1.6, 46: 4, 47: 3, 48: 4, 49: 1, 50: 1.5}[m] for m in DM[k]], float); lod[DI[k] >> 27 & 1 > 0] = 4; lod[FAR[k]] = 10

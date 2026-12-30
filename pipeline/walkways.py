@@ -223,6 +223,7 @@ def lift(n):
     if comp[n] not in tall: return .25 if n in dg else CLEAR
     if n in high: return high[n]
     return top[comp[n]] * (dg[n] / (dg[n] + dh[n]) if n in dg else 1)
+spans = []          # footbridge decks as centre lines, heights and half widths, for the stations they reach
 nd = nb = astray = 0; named, tips = defaultdict(list), defaultdict(list)          # centre lines of the bridges modelled in buildings/bridges, and where each lands
 for i in ds:
     if title(i): tips[title(i)] += [pts[i][0], pts[i][-1]]
@@ -264,6 +265,7 @@ for i in [*use, *fixed]:
         strip(SIDE, l, h - .35, r, h - .35); nb += 1
     else:
         k = len(tris); nd += 1
+        if i in ds: spans.append((q[:, :2].copy(), np.array(zz, float), float(half)))
         ends = [u[-1] * (w > 0) for w in (0, 1) if i in joined and nl[i][-w] in held]
         if ends:                                                    # it meets a raised walk: thin there, in short lengths, so that its own sides do not bar the way along that walk
             v = np.unique(np.r_[u, *[np.abs(e - np.arange(0, min(4.5, u[-1]), .75)) for e in ends]]); v = v[np.r_[True, np.diff(v) > .05]]
@@ -339,4 +341,4 @@ posts = np.array(posts, 'f8'); stand = passages.clear(posts); print('posts taken
 mark = np.zeros(len(D), bool)
 for a, b in zip(shown[::2], shown[1::2]): mark[a:b] = True
 print('landmark bridge decks', len(shown) // 2, 'triangles', mark.sum())
-pickle.dump(dict(tris=D, mat=np.array(tm), far=mark, posts=posts, house=house, named=dict(named)), open(f'{WORK}/street.pkl', 'wb'))
+pickle.dump(dict(spans=spans, tris=D, mat=np.array(tm), far=mark, posts=posts, house=house, named=dict(named)), open(f'{WORK}/street.pkl', 'wb'))

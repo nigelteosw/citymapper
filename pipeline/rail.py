@@ -18,6 +18,7 @@ import osmium
 import pickle
 import shapely
 from common import *
+import exits as doors
 import pandas
 
 MAGIC = 'SGRL1'
@@ -105,7 +106,7 @@ def main():
         if o.id in stop_refs: stop_xy[o.id] = to_xy(o.location.lon, o.location.lat) + (o.tags.get('name:en') or o.tags.get('name') or '',)
 
     # Stations: one per LTA exit group, with OSM station coordinates and line codes where they match.
-    ex = gpd.read_file(f'{RAW}/mrt_exits.geojson').to_crs(CRS)
+    ex = doors.placed()      # the LTA points, moved out of the traffic where they fall in it
     ex['n'] = ex.STATION_NA.str.replace(r' (MRT|LRT) STATION$', '', regex=True).str.title()
     ex['n'] = [EXIT_NAMES.get(n.upper(), n) for n in ex.n]
     lta_names = {norm(n): n for n in ex.n.unique()}

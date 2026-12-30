@@ -4,12 +4,31 @@ import pickle
 
 import numpy as np
 import shapely
+import shapely.ops
 from common import WORK
 from roads import passages
 
 NEAR, SPAN, CONCOURSE, EAVE = 15., 5., 4.4, 5.                      # how far from a track the station reaches, roof past the outer track, concourse floor, eaves over the rail
 CREAM, GREY, ROOFING = 0xd8d2c4, 0x9a9b98, 0x8c969c
-_rail = _road = None
+_rail = _road = _spans = None
+DOOR = 2.6                              # height of a doorway from a footbridge
+
+
+def bridges(g, g0):
+    """Footbridges that reach outline g: (centre line from the bridge into the station, height, half width)."""
+    global _spans
+    if _spans is None:
+        S = pickle.load(open(f'{WORK}/street.pkl', 'rb'))['spans']; _spans = (S, shapely.STRtree([shapely.linestrings(q) for q, _, _ in S]))
+    S, tree = _spans; out = []
+    for k in tree.query(g, predicate='dwithin', distance=9):
+        q, z, half = S[k]
+        for end, h in ((q[0], z[0]), (q[-1], z[-1])):
+            p = shapely.Point(end)
+            if not 3 < h - g0 < 8.5 or p.distance(g) > 9 or g.buffer(-4).contains(p): continue
+            on = shapely.ops.nearest_points(g.buffer(-1.5), p)[0] if not g.buffer(-1.5).is_empty else g.representative_point()
+            away = np.array(on.coords[0]) - end; away /= max(np.hypot(*away), 1e-6)
+            out.append((np.array([end - away * 1.5, end, np.array(on.coords[0]) + away * .5]), float(h), max(half, 1.2)))
+    return out
 
 
 def clear_of_roads(g, z0, z1):
@@ -49,7 +68,7 @@ def both(quads):
 
 
 def build(g, g0, gmin, high, vault, tri2d, rings):
-    """None if no viaduct runs through. Else (walls [(ring, from, to, height of storey)], parts [(colour, triangles, size of detail)])."""
+    """None if no viaduct runs through. Else (walls [(line, from, to)], parts [(colour, triangles, size of detail)], floors one can walk on)."""
     P = tracks(g, g0)
     if P is None: return None
     rail = float(np.median(P[:, 2])); deck = rail - 1.3
@@ -57,6 +76,14 @@ def build(g, g0, gmin, high, vault, tri2d, rings):
     near = shapely.make_valid(shapely.simplify(shapely.intersection(g, line), .3)); rest = shapely.make_valid(shapely.difference(g, line))
     walls, slabs, posts, roof, trim = [], [], [], [], []
     low = max(g0 + CONCOURSE, gmin + 3.)
+    links = bridges(near, g0)
+    if links: low = min(max(float(np.median([h for _, h, _ in links])), low - .6), deck - 2.2)      # the concourse floor is where the footbridges arrive
+    doors = shapely.union_all([shapely.buffer(shapely.linestrings(q), half, cap_style='flat') for q, h, half in links]) if links else shapely.Polygon()
+    floor = []
+    for q, h, half in links:                                          # a short ramp from each bridge's end to the concourse floor
+        for (a, za), (b, zb) in (((q[0], h), (q[1], h)), ((q[1], h), (q[2], low))):
+            d = b - a; n = np.array([-d[1], d[0]]) / max(np.hypot(*d), 1e-6) * half
+            floor += [((*(a - n), za + .02), (*(b - n), zb + .02), (*(b + n), zb + .02)), ((*(a - n), za + .02), (*(b + n), zb + .02), (*(a + n), za + .02))]
     top = min(g0 + high, deck)
     for p in shapely.get_parts(clear_of_roads(rest, gmin, top)):      # what stands away from the tracks stays a building, no higher than the concourse
         if p.geom_type != 'Polygon' or p.area < 60: continue
@@ -65,8 +92,14 @@ def build(g, g0, gmin, high, vault, tri2d, rings):
     for p in shapely.get_parts(clear_of_roads(near, low, deck)):
         if p.geom_type != 'Polygon' or p.area < 60: continue
         if deck - low > 1.5:                                          # the concourse, over an open street level with its entrance set well back
-            walls += [(q, low, deck) for q in rings(p)]
+            for q in rings(p):
+                if not links or not shapely.linestrings(q).intersects(doors): walls.append((q, low, deck)); continue
+                for piece in shapely.get_parts(shapely.difference(shapely.linestrings(q), doors)): walls.append((shapely.get_coordinates(piece), low, deck))
+                if deck - low > DOOR + .3:
+                    for piece in shapely.get_parts(shapely.intersection(shapely.linestrings(q), doors)):
+                        if piece.geom_type == 'LineString': walls.append((shapely.get_coordinates(piece), low + DOOR, deck))
             v, f = tri2d(p); slabs += list(np.dstack([v[f[:, ::-1]], np.full(f.shape, low)])) + list(np.dstack([v[f], np.full(f.shape, deck)]))
+            floor += list(np.dstack([v[f], np.full(f.shape, low + .02)]))
             for core in shapely.get_parts(clear_of_roads(p.buffer(-5, join_style='mitre'), gmin, low)):
                 if core.geom_type == 'Polygon' and core.area > 40: walls += [(q, gmin - .5, low) for q in rings(shapely.simplify(core, 1.))]
         edge = shapely.simplify(p, 1.).exterior
@@ -100,4 +133,4 @@ def build(g, g0, gmin, high, vault, tri2d, rings):
     for s, sign in ((ends, lo), (ends, hi)):                          # a low wall along each long side of the platforms
         for i in range(len(s) - 1): trim += both([(at(s[i], sign[i], deck), at(s[i + 1], sign[i + 1], deck), at(s[i + 1], sign[i + 1], rail + 2.1), at(s[i], sign[i], rail + 2.1))])
     parts = [(rgb, np.array(t), lod) for rgb, t, lod in ((GREY, slabs, 40.), (GREY, posts, 3.), (ROOFING, roof, 40.), (CREAM, trim, 12.)) if len(t)]
-    return walls, parts
+    return walls, parts, np.array(floor, float).reshape(-1, 3, 3)

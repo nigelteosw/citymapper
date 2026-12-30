@@ -382,9 +382,10 @@ export class Rail implements Layer {
 
   /** Tunnel tubes in pale blue with the line colour down the middle, for the cutaway view underground. */
   private tunnelTubes(p: Pile) {
-    const wall = rgba('#a8c6df', .32), roof = rgba('#86a4bf', .22), edge = rgba('#e2f0ff', .55), darkEdge = rgba('#c3d8ec', .34);
+    // faint: it lies over everything, streets and trees included
+    const wall = rgba('#a8c6df', .07), roof = rgba('#86a4bf', 0), edge = rgba('#e2f0ff', .12), darkEdge = rgba('#c3d8ec', .08);
     for (const t of this.data.tunnels) {
-      const pts = t.pts, hex = this.data.lines[t.line]?.colour ?? this.defaultLine, line = rgba(hex, .95), soft = rgba(hex, .34), half = 2.3, height = 4.6;
+      const pts = t.pts, hex = this.data.lines[t.line]?.colour ?? this.defaultLine, line = rgba(hex, .5), soft = rgba(hex, .08), half = 2.3, height = 4.6;
       if (pts.length < 2) continue;
       const P = (q: [number, number, number], nx: number, ny: number, side: number, up: number): [number, number, number] => [q[0] + nx * side, q[1] + ny * side, q[2] + up];
       for (let i = 0; i + 1 < pts.length; i += 2) {

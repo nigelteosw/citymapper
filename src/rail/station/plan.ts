@@ -26,6 +26,9 @@ export class Plan {
       this.ramps.push({ from: foot, to: u, z0: b1, z1: g, v0: v - HALF, v1: v + HALF, kind: 'escalator', exit: this.exits.length });
       this.exits.push({ code: w.code, to: w.to, out: w.out, v, foot, head: u, g });
       passages.push([Math.min(w.start, foot), Math.max(w.start, foot), v - HALF, v + HALF]);
+      // and across to the middle of the concourse, for a way out that lies well off to one side of it
+      const inner = w.out > 0 ? Math.min(w.start, foot) : Math.max(w.start, foot);
+      passages.push([Math.min(inner, inner - w.out * 4), Math.max(inner, inner - w.out * 4), Math.min(v - HALF, 0), Math.max(v + HALF, 0)]);
     }
     for (const f of site.flights) this.ramps.push({ from: f.from, to: f.to, z0: levelZ(site, f.lo), z1: levelZ(site, f.hi), v0: f.v[0], v1: f.v[1], kind: f.kind, exit: -1 });
     this.grid = site.levels.map((l, k) => {

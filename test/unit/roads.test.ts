@@ -5,7 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { decodeTile, type Manifest } from '../../src/engine/format.ts';
-import { decode } from '../../src/street/traffic.ts';
+import { decode, TICK, Traffic } from '../../src/street/traffic.ts';
 
 const dir = new URL('../../public/city/', import.meta.url), get = (f: string) => { const b = fs.readFileSync(new URL(f, dir)); return new Uint8Array(b[0] === 0x1f ? gunzipSync(b) : b); };
 /** Stations, link bridges and checkpoints still drawn down to the ground across the road they pass over. Take a place out once it is put right. */
@@ -39,4 +39,24 @@ test('no building stands across a main road', () => {
 test('traffic does not swerve: it goes through joins and junctions in smooth curves', () => {      // before each junction was made one node, 80% did
   const said = execFileSync('node', [fileURLToPath(new URL('../tools/swerve.ts', import.meta.url)), '3'], { encoding: 'utf8' }), part = Number(/vehicles that swerved in 45 s: ([\d.]+)%/.exec(said)?.[1]);
   assert.ok(part < 9, said);
+});
+
+test('vehicles go the way the arrows in their lane point', () => {
+  const net = decode(get('traffic.bin')); let marked = 0; for (const a of net.arrow) if (a) marked++; assert.ok(marked > 1e4, `only ${marked} roads end in marked lanes`);
+  const way = (d: number, end: boolean) => { const e = d >> 1, a = net.first[e]!, b = net.first[e + 1]! - 1, back = d & 1, k = end !== !!back ? b : a, s = back ? -1 : 1; return Math.atan2(net.ty[k]! * s, net.tx[k]! * s); };
+  let went = 0, wrong = 0; const places = [...net.arrow.keys()].filter((d) => net.arrow[d] && net.cls[d >> 1] === 1);
+  for (let n = 0; n < 12; n++) {
+    const e = places[Math.floor((n + .5) * places.length / 12)]! >> 1, k = net.first[e]!, t = new Traffic(net, 1500, n + 1), eye = { x: net.px[k]!, y: net.py[k]!, z: 400, dx: 0, dy: 1, wide: 3.2, px: 900 }, h = t as unknown as { link: Int32Array; lane: Uint8Array; next: Int32Array; state: Uint8Array }, was = new Map<number, [number, number, number]>();
+    for (let s = 0; s < 40 / TICK; s++) {
+      t.step(eye); for (let i = 0; i < 1500; i++) {
+        if (h.state[i] !== 1) { was.delete(i); continue; } const o = was.get(i), d = h.link[i]!;
+        if (o && o[0] !== d && o[2] === d) {
+          const say = net.cls[o[0] >> 1] === 2 ? 0 : net.arrow[o[0]]! >> 3 * o[1] & 7, a = way(d, false) - way(o[0], true), g = Math.atan2(Math.sin(a), Math.cos(a));
+          if (say) { went++; if (!(say & (Math.abs(g) < .7 ? 7 : g > 0 ? 1 : 4)) || say === 1 && g < -.5 || say === 4 && g > .5) wrong++; }
+        }
+        was.set(i, [d, h.lane[i]!, h.next[i]!]);
+      }
+    }
+  }
+  assert.ok(went > 300, `only ${went} vehicles seen at marked lanes`); assert.ok(wrong < went * .06, `${wrong} of ${went} went another way`); console.log(`${wrong} of ${went} vehicles went another way than the arrows in their lane`);
 });

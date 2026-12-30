@@ -2,12 +2,12 @@ import type { Camera } from '../view/camera.ts';
 import { DEPTH, SAMPLES, type Layer, type Renderer, type Way } from '../engine/renderer.ts';
 import { SIMPLE } from '../engine/simple.ts';
 import { buildShapes, carLayout, lin, type Kind, type Shape, type ShapeTable } from './model.ts';
-import { buildPlan, type StationPlans } from './plans.ts';
-import { LINE_STOCK, STOCK, type Stock } from './stock.ts';
+import { stationShells, type Piece } from './stations.ts';
+import { LINE_STOCK, STOCK, type Stock } from './fleet.ts';
 
 export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: [number, number, string][] }
 export interface Tunnel { line: string; pts: [number, number, number][] }
-export interface Station { name: string; codes: string[]; lines: string[]; x: number; y: number; exits: [string, number, number, number][] }
+export interface Station { name: string; codes: string[]; lines: string[]; x: number; y: number; exits: [string, number, number, number, number?][]; roofed?: string[] }
 export interface RailData { v: string; lines: Record<string, { name: string; colour: string }>; routes: Route[]; tunnels: Tunnel[]; stations: Station[] }
 
 const CAR_SHADER = SIMPLE + /* wgsl */`
@@ -168,15 +168,15 @@ export class Rail implements Layer {
   private normalBind!: GPUBindGroup; private xrayBind!: GPUBindGroup; private staticBind!: GPUBindGroup; private pinBind!: GPUBindGroup; private signBaseBind!: GPUBindGroup; private signOwnBind!: GPUBindGroup;
   private normalData: Float32Array; private xrayData: Float32Array; private pinData: Float32Array; private stationPins = 0; private pinCount = 0; private signVerts = 0;
   private normalCount = 0; private xrayCount = 0; private normalStat = 0; private xrayStat = 0; private xrayStart = 0;
-  private planRanges: { cx: number; cy: number; nr: [number, number]; xr: [number, number] }[] = [];
-  private planNormalRuns: [number, number][] = []; private planXrayRuns: [number, number][] = [];
   private lineRgb: Record<string, [number, number, number]> = {};
+  readonly still: Layer = { prepare: () => {}, draw: (p, way) => this.drawStill(p, way) };
+  private mendCars?: GPURenderPipeline;
   private carPipes?: { normal: Record<Way, GPURenderPipeline[]>; xray: Record<Way, GPURenderPipeline>; statNormal: Record<Way, GPURenderPipeline>; statXray: Record<Way, GPURenderPipeline>; pins: Record<Way, GPURenderPipeline> };
   private signPipes?: Record<Way, GPURenderPipeline>;
   /** Height the tunnel layer and station markers are built for. */
   private defaultLine = '#708270';
 
-  constructor(r: Renderer, data: RailData, wake: () => void, plans?: StationPlans | null) {
+  constructor(r: Renderer, data: RailData, wake: () => void) {
     this.r = r; this.data = data; this.table = buildShapes();
     const { device } = r, U = GPUBufferUsage;
     this.shapesBuf = device.createBuffer({ label: 'rail shapes', size: Math.max(16, this.table.shapes.byteLength), usage: U.STORAGE | U.COPY_DST });
@@ -222,16 +222,6 @@ export class Rail implements Layer {
     this.portals(normal);
     const nv = normal.a.length / 10, xv = xray.a.length / 10;
     this.normalStat = nv; this.xrayStat = xv; this.xrayStart = nv;
-    // Station plans: floors, walls, platforms, gates, columns, stairs, escalators and lifts, shown near the camera.
-    if (plans) {
-      for (const p of Object.values(plans)) {
-        const m = buildPlan(p), hasN = m.normal.length / 10, hasX = m.xray.length / 10;
-        const nf = normal.a.length / 10, xf = xray.a.length / 10;
-        for (let i = 0; i < m.normal.length; i++) normal.a.push(m.normal[i]!);
-        for (let i = 0; i < m.xray.length; i++) xray.a.push(m.xray[i]!);
-        this.planRanges.push({ cx: m.cx, cy: m.cy, nr: [nf, hasN], xr: [nf + hasN + xf, hasX] });
-      }
-    }
     const both = new Float32Array(normal.a.length + xray.a.length);
     both.set(normal.a, 0); both.set(xray.a, normal.a.length);
     this.staticBuf = device.createBuffer({ label: 'rail static', size: Math.max(40, both.byteLength), usage: U.VERTEX | U.COPY_DST });
@@ -267,6 +257,7 @@ export class Rail implements Layer {
         multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: write, depthCompare: depth } });
 
     void (async () => {
+      this.mendCars = await r.mendPipe(carModule, carLayoutG, 'vsCar', false);
       const normalCarPipes = await r.layerPipes(carModule, carLayoutG, ['vsCar'], false);
       const [nq, ns, no] = await Promise.all([make(carModule, carLayoutG, 'vsCar', 'fsXray', 1, 'always', false, []), make(carModule, carLayoutG, 'vsCar', 'fsXray', SAMPLES, 'always', false, []), make(carModule, carLayoutG, 'vsCar', 'fsXray', SAMPLES, 'always', false, [])]);
       const sn = { quick: await make(statModule, statLayout, 'vsStatic', 'fs', 1, 'greater-equal', true, [attr]), smooth: await make(statModule, statLayout, 'vsStatic', 'fs', SAMPLES, 'greater-equal', true, [attr]), over: await make(statModule, statLayout, 'vsStatic', 'fs', SAMPLES, 'greater-equal', false, [attr]) };
@@ -314,40 +305,26 @@ export class Rail implements Layer {
     return tex;
   }
 
-  /** Platform, canopy and station name boards at stations whose line runs above ground. */
+  /** Platforms, roof and name boards at stations whose line runs above ground. Where the map's own building roofs a station, only the platforms. */
   private stationShells(p: Pile, signs: SignPile) {
-    const shell = new Map<number, { x: number; y: number; z: number; yaw: number; line: string }>();
-    const pos = { x: 0, y: 0, z: 0, yaw: 0, above: false };
-    for (const route of this.data.routes) for (const st of route.stops) {
-      if (shell.has(st[1])) continue; sample(route, st[0], pos); if (!pos.above) continue;
-      shell.set(st[1], { x: pos.x, y: pos.y, z: pos.z, yaw: pos.yaw, line: route.line });
-    }
-    const concrete = rgba('#b7bab6'), yellow = rgba('#e2b52a'), roofCol = rgba('#d8dde0'), ridge = rgba('#a9b4ba'), steel = rgba('#8d9497'), edge = rgba('#e9e7de');
-    for (const [si, sh] of shell) {
-      const s = this.data.stations[si]; if (!s) continue;
-      const { x, y, z, yaw, line } = sh, lrt = ['BP', 'SK', 'PG', 'SE'].includes(line), L = line === 'SE' ? 26 : lrt ? 52 : 138;
-      const fx = Math.cos(yaw), fy = Math.sin(yaw), lx = -fy, ly = fx, col = rgba(this.data.lines[line]?.colour ?? this.defaultLine);
-      const at = (al: number, ac: number): [number, number] => [x + fx * al + lx * ac, y + fy * al + ly * ac];
-      const box = (al: number, ac: number, z0: number, z1: number, along: number, across: number, c: [number, number, number, number]) => { const [bx, by] = at(al, ac); p.box(bx, by, z0, z1, yaw, along, across, c); };
-      const top = z + 1.1, inner = lrt ? 1.75 : 2.15, slabW = lrt ? 2.2 : 3.2, roofW = lrt ? 9.6 : 14.4, roofZ = top + 4.6;
-      for (const side of [-1, 1]) {
-        const lat = side * (inner + slabW / 2);
-        box(0, lat, top - .55, top, L - 5, slabW, concrete);
-        box(0, side * (inner + .13), top, top + .03, L - 11, .24, yellow);
+    const concrete = rgba('#b7bab6'), yellow = rgba('#e2b52a'), roofCol = rgba('#d8dde0'), steel = rgba('#8d9497');
+    for (const sh of stationShells(this.data)) {
+      const col = rgba(this.data.lines[sh.line]?.colour ?? this.defaultLine);
+      const box = (q: Piece, ac: number, z0: number, z1: number, along: number, across: number, c: [number, number, number, number]) => p.box(q.x - Math.sin(q.yaw) * ac, q.y + Math.cos(q.yaw) * ac, z0, z1, q.yaw, along, across, c);
+      sh.platforms.forEach((q, i) => {
+        const top = q.z + 1.1;
+        box(q, 0, top - .55, top, q.len + .1, q.width, concrete);
+        for (const side of [-1, 1]) box(q, side * (q.width / 2 - .2), top, top + .03, q.len + .1, .24, yellow);
+        if (!sh.roofed && i % 4 === 1) box(q, 0, top, q.z + 5.7, .42, .42, steel);
+      });
+      if (sh.roofed) continue;
+      for (const q of sh.roof) {
+        const z = q.z + 5.7;
+        box(q, 0, z, z + .32, q.len + .1, q.width, roofCol);
+        for (const side of [-1, 1]) box(q, side * (q.width / 2 - .1), z - .06, z + .44, q.len + .1, .22, col);
       }
-      box(0, 0, roofZ, roofZ + .32, L, roofW, roofCol);
-      box(0, 0, roofZ + .32, roofZ + .52, L * .92, roofW * .38, ridge);
-      for (const side of [-1, 1]) box(0, side * (roofW / 2 - .1), roofZ - .06, roofZ + .44, L + .5, .22, col);
-      const cols = Math.max(3, Math.round((L - 8) / 14) + 1);
-      for (let i = 0; i < cols; i++) {
-        const al = -L / 2 + 4 + i * (L - 8) / Math.max(1, cols - 1);
-        for (const side of [-1, 1]) box(al, side * (inner + slabW * .55), top, roofZ, .42, .42, steel);
-      }
-      for (const side of [-1, 1]) {
-        const syaw = yaw + side * Math.PI / 2;
-        signs.sign(x, y, roofZ - 1.42, roofZ - .12, syaw, roofW / 2 + .14, 3.45, si);
-      }
-      box(0, 0, top - .6, top - .55, L - 8, .35, edge);
+      const q = sh.roof[sh.roof.length >> 1];
+      if (q) for (const side of [-1, 1]) signs.sign(q.x, q.y, q.z + 4.28, q.z + 5.58, q.yaw + side * Math.PI / 2, q.width / 2 + .14, 3.45, sh.station);
     }
   }
 
@@ -357,7 +334,8 @@ export class Rail implements Layer {
     for (let si = 0; si < this.data.stations.length; si++) {
       const s = this.data.stations[si]!; if (!s.lines.length || !s.exits.length) continue;
       const bands = s.lines.slice(0, 2).map((l) => rgba(this.data.lines[l]?.colour ?? this.defaultLine));
-      for (const [, x, y, z] of s.exits) {
+      for (const [, x, y, z, indoors] of s.exits) {
+        if (indoors) continue;                       // the way out is inside a building, which the map already draws
         const yaw = Math.atan2(y - s.y, x - s.x), fx = Math.cos(yaw), fy = Math.sin(yaw), lx = -fy, ly = fx;
         const at = (al: number, ac: number): [number, number] => [x + fx * al + lx * ac, y + fy * al + ly * ac];
         const box = (al: number, ac: number, z0: number, z1: number, along: number, across: number, c: [number, number, number, number]) => { const [bx, by] = at(al, ac); p.box(bx, by, z0, z1, yaw, along, across, c); };
@@ -461,15 +439,6 @@ export class Rail implements Layer {
 
   prepare(cam?: Camera) {
     this.due = false; if (!this.carPipes) return;
-    // Show the researched station interiors only when the camera is close to a station.
-    this.planNormalRuns = []; this.planXrayRuns = [];
-    if (cam && this.planRanges.length && cam.cur.dist < 900) {
-      for (const q of this.planRanges) {
-        if (Math.hypot(q.cx - cam.cur.x, q.cy - cam.cur.y) > 460) continue;
-        if (q.nr[1]) this.planNormalRuns.push(q.nr);
-        if (q.xr[1]) this.planXrayRuns.push(q.xr);
-      }
-    }
     let nn = 0, nx = 0, np = this.stationPins; const pos = { x: 0, y: 0, z: 0, yaw: 0, above: true };
     for (const t of this.trains) {
       const shapes = this.table.offsets, route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5];
@@ -495,20 +464,27 @@ export class Rail implements Layer {
 
   draw(p: GPURenderPassEncoder, way: Way) {
     const pipes = this.carPipes; if (!pipes) return;
-    // normal: station markers, portals, then above-ground trains, with the city's depth
-    p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.staticBuf);
-    p.setPipeline(pipes.statNormal[way]!);
-    if (this.normalStat) p.draw(this.normalStat, 1, 0, 0);
-    for (const [first, count] of this.planNormalRuns) p.draw(count, 1, first, 0);
-    if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); p.draw(this.signVerts, 1, 0, 0); }
-    if (this.normalCount) { p.setBindGroup(0, this.normalBind); p.setPipeline(pipes.normal[way]![0]!); p.draw(this.table.maxVerts, this.normalCount, 0, 0); }
+    // above-ground trains, hidden by what stands in front of them. Over the kept picture they write depth to hide their own far side, then put the city's depth back.
+    if (this.normalCount) {
+      p.setBindGroup(0, this.normalBind); p.setPipeline(pipes.normal[way === 'over' ? 'smooth' : way]![0]!); p.draw(this.table.maxVerts, this.normalCount, 0, 0);
+      if (way === 'over') { this.r.mend(p, this.mendCars!); p.draw(this.table.maxVerts, this.normalCount, 0, 0); }
+    }
     // cutaway: tunnel tubes, then trains inside them
     p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.staticBuf);
     p.setPipeline(pipes.statXray[way]!);
-    if (this.xrayStat) p.draw(this.xrayStat, 1, 0, this.xrayStart);
-    for (const [first, count] of this.planXrayRuns) p.draw(count, 1, first, 0);
+    if (this.xrayStat) p.draw(this.xrayStat, 1, this.xrayStart);
     if (this.xrayCount) { p.setBindGroup(0, this.xrayBind); p.setPipeline(pipes.xray[way]!); p.draw(this.table.maxVerts, this.xrayCount, 0, 0); }
     if (this.pinCount) { p.setBindGroup(0, this.pinBind); p.setPipeline(pipes.pins[way]!); p.draw(6, this.pinCount, 0, 0); }
+  }
+
+  get deep() { return this.normalCount > 0 && !!this.mendCars; }
+
+  /** Stations, entrances, signs and portals. They never move, so they are drawn with the city and hide one another as it does. */
+  private drawStill(p: GPURenderPassEncoder, way: Way) {
+    if (!this.carPipes) return;
+    p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.staticBuf); p.setPipeline(this.carPipes.statNormal[way]!);
+    if (this.normalStat) p.draw(this.normalStat, 1, 0, 0);
+    if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); p.draw(this.signVerts, 1, 0, 0); }
   }
 
   destroy() {

@@ -17,7 +17,6 @@ import type { Moored, Sailing } from './sea/fleet.ts';
 import type { Signals } from './street/signals.ts';
 import type { Vehicles } from './street/vehicles.ts';
 import type { Rail, RailData } from './rail/rail.ts';
-import type { StationPlans } from './rail/plans.ts';
 import { Walker } from './view/walk.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -349,13 +348,13 @@ async function start() {
   const railBtn = $<HTMLButtonElement>('rail'); railBtn.hidden = !m.rail; let rail: Rail | undefined;
   railBtn.onclick = async () => {
     open('');
-    if (rail) { rail.destroy(); rail = undefined; movers(); railBtn.setAttribute('aria-pressed', 'false'); invalidate(); return; }
+    if (rail) { r.scenery.splice(r.scenery.indexOf(rail.still), 1); rail.destroy(); rail = undefined; movers(); railBtn.setAttribute('aria-pressed', 'false'); invalidate(); return; }
     railBtn.disabled = true;
     try {
       const { Rail: Layer } = await import('./rail/rail.ts');
-      const [data, plans] = await Promise.all([fetchGzJson<RailData>(cityUrl('rail.bin', m.rail!)), m.station_plans ? fetchGzJson<StationPlans>(cityUrl('station_plans.bin', m.station_plans)) : Promise.resolve(null)]);
-      rail = new Layer(r, data, invalidate, plans); movers(); railBtn.setAttribute('aria-pressed', 'true');
-      say('Trains, tunnels and station exits are on. Zoom in to a station to see its halls, gates, escalators and platforms.', 8000); invalidate();
+      const data = await fetchGzJson<RailData>(cityUrl('rail.bin', m.rail!));
+      rail = new Layer(r, data, invalidate); r.scenery.push(rail.still); movers(); railBtn.setAttribute('aria-pressed', 'true');
+      say('Trains, tunnels and station exits are on.', 8000); invalidate();
     } catch (e) { console.error(e); say('The rail layer could not be loaded. Check your connection and try again.'); }
     railBtn.disabled = false;
   };

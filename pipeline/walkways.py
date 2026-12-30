@@ -9,6 +9,7 @@ import geopandas as gpd
 import numpy as np
 import shapely
 import sites
+from buildings.kit.bridge import runs
 from roads import passages
 from common import *
 
@@ -103,14 +104,33 @@ def passed(g):
 on_road = lambda x, y: len(KERB.query(shapely.Point(x, y), predicate='intersects')) > 0
 
 # --- footbridges. Height is shared out by distance: decks stay level and the stairs do the climbing.
+decks = defaultdict(list)
 deck = [i for i, t in enumerate(lt) if t.get('highway') in FOOT and yes(t, 'bridge') and not buried(t) and len(pts[i]) == len(nl[i]) and geo[i].length > 1]
 at = defaultdict(list)
 for i, t in enumerate(lt):
     if 'highway' in t and not buried(t) and len(pts[i]) == len(nl[i]):
         for n in set(nl[i]): at[n].append(i)
-def title(i): return next((n for n in (lt[i].get('name'), lt[i].get('bridge:name')) if n in sites.BRIDGES), '')
+OWN = {w: n for n, b in sites.BRIDGES.items() for c in b.ways for w in c}; osm = L.osm.values
+def title(i): return OWN.get(osm[i]) or next((n for n in (lt[i].get('name'), lt[i].get('bridge:name')) if n in sites.BRIDGES and not sites.BRIDGES[n].ways), '')
+# Bridges in buildings/ that know the shape of their own deck. Whatever joins them, even half way along, meets them at that height.
+own, held = {}, {}                                                  # way: bridge, and node: height of the deck there
+for name, b in sites.BRIDGES.items():
+    if not b.profile: continue
+    own.update({i: name for i in deck if title(i) == name}); byid = {osm[i]: i for i in own}
+    for c in b.ways or [[osm[i]] for i in own if own[i] == name]:
+        c = [byid[w] for w in c if w in byid]
+        if not c: continue
+        back = [len(c) > 1 and nl[c[0]][0] in (nl[c[1]][0], nl[c[1]][-1])]
+        for i, j in zip(c[:-1], c[1:]): back.append(nl[j][-1] == nl[i][0 if back[-1] else -1])
+        p = [pts[i][::-1] if r else pts[i] for i, r in zip(c, back)]; ids = [nl[i][::-1] if r else nl[i] for i, r in zip(c, back)]
+        p = np.concatenate([p[0]] + [v[1:] for v in p[1:]]); ids = sum([v[1:] for v in ids[1:]], list(ids[0]))
+        cut = [0, *(k for k in range(1, len(ids) - 1) if ids[k] in held), len(ids) - 1]                     # it may cross a deck laid before it
+        for v, w in zip(cut[:-1], cut[1:]):
+            r, e, d = resample(p[v:w + 1], 3.); r[-1], e[-1] = p[w], d[-1]; over = passed(shapely.LineString(p[v:w + 1]))
+            z = b.profile(r, T(r[:, 0], r[:, 1]), over, held.get(ids[v]), held.get(ids[w])); decks[name].append(np.c_[r, z])
+            for n, h in zip(ids[v:w + 1], np.interp(d, e, z)): held.setdefault(n, float(h))
 # A path mapped beside a road bridge is its pavement: it takes the road's height, and the paths and stairs joined to it run down from there.
-fixed, climb, joined = {}, {}, set()
+fixed, climb, joined = {}, dict(held), set()
 for i in deck:
     q, u, _ = resample(pts[i], 6.); z = road_top(q, 4.)
     if title(i) or np.isfinite(z).mean() < .6: continue
@@ -125,9 +145,10 @@ while todo:
     if h < climb[n]: continue
     for i in at[n]:
         t = lt[i]
-        if i in fixed and i not in joined or t['highway'] not in FOOT or yes(t, 'bridge') or t.get('footway') == 'crossing' or t.get('indoor') == 'yes': continue
+        if i in own or i in fixed and i not in joined or t['highway'] not in FOOT or yes(t, 'bridge') or t.get('footway') == 'crossing' or t.get('indoor') == 'yes': continue
         q, u, d = resample(pts[i], 6.); g = T(q[:, 0], q[:, 1]) + .22; s = np.abs(u - d[nl[i].index(n)])
-        z = np.maximum(h - s * (.6 if t['highway'] == 'steps' else .11), g)
+        z = np.maximum(h - s * (.6 if t['highway'] == 'steps' or 'step_count' in t else .11), g)
+        if nl[i][0] in held and nl[i][-1] in held: z = np.maximum(np.interp(u, [0, d[-1]], [held[nl[i][0]], held[nl[i][-1]]]), g)      # a short cut between two decks
         if (z - g).max() < .4: continue                               # as good as level: the path on the ground will do
         if i in joined: z = np.maximum(z, fixed[i][2])
         fixed[i] = (q, u, z); joined.add(i)
@@ -135,7 +156,7 @@ while todo:
             if v > climb.get(m, float(T(*pts[i][nl[i].index(m)])) + .4): climb[m] = float(v); heapq.heappush(todo, (-float(v), str(m), m))
 for i in joined:                                                    # keep only the part that is off the ground
     q, u, z = fixed[i]; k = np.nonzero(z - T(q[:, 0], q[:, 1]) > .25)[0]; k = slice(max(k[0] - 1, 0), k[-1] + 2); fixed[i] = (q[k], u[k], z[k])
-deck = [i for i in deck if i not in fixed]
+deck = [i for i in deck if i not in fixed and i not in own]
 ds, stairs, todo = set(deck), set(), [n for i in deck for n in nl[i]]
 seen = set(todo)
 while todo:
@@ -206,7 +227,7 @@ nd = nb = astray = 0; named, tips = defaultdict(list), defaultdict(list)        
 for i in ds:
     if title(i): tips[title(i)] += [pts[i][0], pts[i][-1]]
 for n, v in tips.items(): v = np.array(v); far = np.hypot(*(v[:, None] - v[None]).transpose(2, 0, 1)); tips[n] = v[list(np.unravel_index(far.argmax(), far.shape))]
-beside = [shapely.LineString(pts[i]).buffer(18) for i in ds if title(i)]; shown = []             # the decks of those bridges, and the footways along them, are drawn from as far away as their steel
+beside = [shapely.LineString(pts[i]).buffer(18) for i in [*ds, *own] if title(i)]; shown = []             # the decks of those bridges, and the footways along them, are drawn from as far away as their steel
 for i in [*use, *fixed]:
     p = pts[i]; t = lt[i]
     if i in fixed: q, u, zz = fixed[i]; z = np.zeros(2); ids, s = nl[i][:2], u[[0, -1]]
@@ -232,6 +253,7 @@ for i in [*use, *fixed]:
             left = max((p for p in shapely.get_parts(g.difference(r.buffer(.3))) if p.length > .5), key=lambda p: p.length, default=None); astray += 1
             if left is None or left.length < 2.5 or left.length < .35 * g.length: continue
             q = shapely.get_coordinates(left); zz = np.interp(np.r_[0, np.cumsum(np.hypot(*np.diff(q, axis=0).T))] / left.length, [0, 1], [zz[0], zz[-1]]); u = np.r_[0, np.cumsum(np.hypot(*np.diff(q, axis=0).T))]; rise = zz - T(q[:, 0], q[:, 1]); base = T(q[:, 0], q[:, 1])
+    near = np.zeros(len(q), bool)
     if steps(i) and abs(zz[-1] - zz[0]) > .4:
         k = max(2, int(abs(zz[-1] - zz[0]) / .2)); v = np.linspace(u[0], u[-1], k + 1); h = np.linspace(zz[0], zz[-1], k + 1)
         x = np.c_[np.interp(v, u, q[:, 0]), np.interp(v, u, q[:, 1])]; l, r, _ = sides(x, half)
@@ -241,11 +263,20 @@ for i in [*use, *fixed]:
         for e in (l, r): strip(SIDE, e, h - .35, e, h + .12)
         strip(SIDE, l, h - .35, r, h - .35); nb += 1
     else:
-        k = len(tris); slab(DECK, q, zz, half, np.maximum(zz - T(q[:, 0], q[:, 1]) + .4, .3) if i in fixed and not yes(t, 'bridge') else .55 if rise.max() > 1 or i in fixed else .3, SIDE); nd += 1
+        k = len(tris); nd += 1
+        ends = [u[-1] * (w > 0) for w in (0, 1) if i in joined and nl[i][-w] in held]
+        if ends:                                                    # it meets a raised walk: thin there, in short lengths, so that its own sides do not bar the way along that walk
+            v = np.unique(np.r_[u, *[np.abs(e - np.arange(0, min(4.5, u[-1]), .75)) for e in ends]]); v = v[np.r_[True, np.diff(v) > .05]]
+            q, zz, u = np.c_[np.interp(v, u, q[:, 0]), np.interp(v, u, q[:, 1])], np.interp(v, u, zz), v; near = np.min([np.abs(u - e) for e in ends], 0) < 3.8
+        th = np.maximum(zz - T(q[:, 0], q[:, 1]) + .4, .3) if i in fixed and not yes(t, 'bridge') else np.full(len(q), .55 if rise.max() > 1 or i in fixed else .3)
+        thin = near[1:] | near[:-1]
+        for a in np.nonzero(thin)[0]: slab(DECK, q[a:a + 2], zz[a:a + 2], half, .25, SIDE)
+        for g in np.split(np.arange(len(thin)), np.nonzero(np.diff(thin))[0] + 1):
+            if len(g) and not thin[g[0]]: slab(DECK, q[g[0]:g[-1] + 2], zz[g[0]:g[-1] + 2], half, th[g[0]:g[-1] + 2], SIDE)
         if i in ds and any(shapely.LineString(q).within(z) for z in beside): shown += [k, len(tris)]
     if name: named[name].append(np.c_[q, zz]); continue
     if i in joined:
-        k = np.nonzero(zz - T(q[:, 0], q[:, 1]) > .6)[0]
+        k = np.nonzero((zz - T(q[:, 0], q[:, 1]) > .6) & ~near)[0]
         if len(k) and k[-1] > k[0]: railing(q[k[0]:k[-1] + 1], zz[k[0]:k[-1] + 1], half - .05)
         continue
     railing(q, zz, half - .05)
@@ -254,6 +285,11 @@ for i in [*use, *fixed]:
         for v in np.unique(np.r_[np.arange(1., u[-1], 14.), max(u[-1] - 1, 1)]):
             x, y, h, g = [np.interp(v, u, w) for w in (q[:, 0], q[:, 1], zz, base)]
             if h - g > 2.4 and not on_road(x, y): posts.append((x, y, .3, float(T(x, y)) - .5, h - .4))
+for name, v in decks.items():
+    for p in v:
+        k = len(tris)
+        for q, w in runs(p, sites.BRIDGES[name].width(p) / 2): slab(DECK, q[:, :2], q[:, 2], w[:, None], .45, SIDE)      # thinner than what stops a walker, so that one run does not bar the way to the next
+        shown += [k, len(tris)]; named[name].append(p)
 print('pavements on road bridges', len(fixed)); print('stairs left out of the road', astray); print('footbridge decks', nd, 'stairs', nb, 'crossing something', len(tall))
 
 # --- covered walkways, outside buildings only

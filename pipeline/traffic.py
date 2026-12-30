@@ -264,40 +264,37 @@ def knit(E, trim, phase, light, inner):
         if x == y: still.add(j); continue
         if max(np.hypot(*(at[p] - at[q])[:2]) for p in spread[x] for q in spread[y]) > 70: continue       # not a whole row of them
         up[x] = y; spread[y] += spread.pop(x); still.add(j)
-    out = defaultdict(list)
+    out = defaultdict(list)                                                # the short roads inside, by the point they leave: directed road, point it goes to, length
     for j in still:
-        out[E[j][0]].append((E[j][1], size[j], 2 * j))
-        if not E[j][3][3]: out[E[j][1]].append((E[j][0], size[j], 2 * j + 1))
-    bad = barred(E, ends); ways = {}; by = {}; routes = {}
-    for n in real:
-        near = {n: 0.}; todo = [(0., str(n), n)]; back = by[n] = {}
+        out[E[j][0]].append((2 * j, E[j][1], size[j]))
+        if not E[j][3][3]: out[E[j][1]].append((2 * j + 1, E[j][0], size[j]))
+    bad, across = barred(E, ends); routes = {}
+    def ways(d, n):
+        """What a vehicle coming in by d at point n reaches through the roads inside, obeying every ban on the way: {point: [(metres, roads taken)]}."""
+        here = {n: [(0., ())]}; todo = [(0., d, n, ())]; seen = {d}
         while todo:
-            d, _, x = heapq.heappop(todo)
-            if d > near[x]: continue
-            for y, l, w in out[x]:
-                if d + l < near.get(y, 1e9): near[y] = d + l; back[y] = (x, w); heapq.heappush(todo, (d + l, str(y), y))
-        ways[n] = near
-    bans = []
+            l, w, x, by = heapq.heappop(todo)
+            for q, y, m in out[x]:
+                if q not in seen and q != w ^ 1 and (w, q) not in bad: seen.add(q); here.setdefault(y, []).append((l + m, by + (q,))); heapq.heappush(todo, (l + m, q, y, by + (q,)))
+        return here
+    bans = []; signed = 0
     for r, ns in spread.items():
         ins = [(2 * j + 1 - e, n) for n in ns for j, e in ends[n] if j not in still and (e or not E[j][3][3])]; outs = [(2 * j + e, n) for n in ns for j, e in ends[n] if j not in still and (not e or not E[j][3][3])]
         for d, n in ins:
-            some = []
+            some = []; here = ways(d, n)
             for q, m in outs:
                 if q == d ^ 1: continue
-                line = np.hypot(*(at[n] - at[m])[:2]); ok = m in ways[n] and ways[n][m] < 1.6 * line + 12 and not (n == m and (d, q) in bad); (some if ok else bans).append(q if ok else (d, q))
-                if m in ways[n] and n != m:
-                    x = m; go = []
-                    while x != n: x, w = by[n][x]; go.append(w)
-                    routes[d, q] = go[::-1]
+                far = 1.6 * np.hypot(*(at[n] - at[m])[:2]) + 12; go = next((by for l, by in sorted(here.get(m, []), key=lambda v: v[0]) if l < far and ((by[-1] if by else d), q) not in bad), None); ok = go is not None and (d, q) not in across; (some if ok else bans).append(q if ok else (d, q)); signed += (d, q) in across
+                if go: routes[d, q] = list(go)
             if not some and outs: bans = [b for b in bans if b[0] != d]            # better a doubtful turn than none
     new = []
     for j, (a, b, p, w) in enumerate(E): new.append([('in', j, 0), ('in', j, 1), p, w] if j in still else [root(a) if a in up else a, root(b) if b in up else b, p, w])
-    lit = {root(n) if n in up else n: g for n, g in light.items()}; print('junctions', len(spread), 'of', len(real), 'points; roads inside them', len(still), 'ways through ruled out', len(bans)); return new, lit, still, bans, routes
+    lit = {root(n) if n in up else n: g for n, g in light.items()}; print('junctions', len(spread), 'of', len(real), 'points; roads inside them', len(still), 'ways through ruled out', len(bans), 'of them by a sign at the far end of a road in between', signed); return new, lit, still, bans, routes
 
 
 def barred(E, ends):
-    """Turns that OSM forbids, as (directed road in, directed road out)."""
-    L, _, nodes, _ = bores.load(WORK); unit = lambda v: v / max(np.hypot(*v), 1e-6); row = {str(v).lstrip('w'): i for i, v in enumerate(L.osm if 'osm' in L else L.id)}; bad = set()
+    """Turns that OSM forbids, as (directed road in, directed road out): at a point where both meet, and those through a road in between."""
+    L, _, nodes, _ = bores.load(WORK); unit = lambda v: v / max(np.hypot(*v), 1e-6); row = {str(v).lstrip('w'): i for i, v in enumerate(L.osm if 'osm' in L else L.id)}; bad, across = set(), set()
     lead = {(j, e): unit((p[min(3, len(p) - 1)] - p[0] if not e else p[-min(4, len(p))] - p[-1])[:2]) for j, (_, _, p, _) in enumerate(E) for e in (0, 1)}
     def find(way, n):
         i = row.get(str(way))
@@ -307,11 +304,39 @@ def barred(E, ends):
     for o in osmium.FileProcessor(f'{RAW}/osm.pbf', osmium.osm.RELATION).with_filter(osmium.filter.KeyFilter('restriction')):
         kind = o.tags['restriction']; m = defaultdict(list)
         for x in o.members: m[x.role, x.type].append(x.ref)
-        via = m['via', 'n']
-        if kind == 'no_u_turn' or not via or via[0] not in ends: continue
+        via = m['via', 'n']; mid = m['via', 'w']
+        if mid and kind.startswith('no'):                                   # through a road in between: only its first and last road count
+            a, b = [{q for w in m[r, 'w'] for v in mid if str(v) in row for n in (nodes[row[str(v)]][0], nodes[row[str(v)]][-1]) if n in ends for q in find(w, n)} for r in ('from', 'to')]; across |= {(2 * j + 1 - e, 2 * i + f) for j, e in a for i, f in b if i != j}; continue
+        if not via or via[0] not in ends: continue
         n = via[0]; a, b = [{q for w in m[r, 'w'] for q in find(w, n)} for r in ('from', 'to')]
         if a and b: bad |= {(2 * j + 1 - e, 2 * i + f) for j, e in a for i, f in ends[n] if ((i, f) in b) != kind.startswith('only') and (i, f) != (j, e)}
-    return bad
+    return bad, across
+
+
+TURNS = {'left': 1, 'slight_left': 1, 'sharp_left': 1, 'through': 2, 'none': 2, '': 2, 'right': 4, 'slight_right': 4, 'sharp_right': 4, 'reverse': 4}
+
+
+def arrows(E):
+    """Which ways each lane may go at the end of a road, from OSM's turn:lanes: {directed road: three bits a lane (left, on, right), the leftmost lane lowest}."""
+    L, tags, nodes, _ = bores.load(WORK); unit = lambda v: v / max(np.hypot(*v), 1e-6); ends = defaultdict(list); out = {}
+    for j, (a, b, p, w) in enumerate(E): ends[b].append((2 * j, unit((p[-1] - p[-min(4, len(p))])[:2]))); ends[a].append((2 * j + 1, unit((p[0] - p[min(3, len(p) - 1)])[:2]))) if not w[3] else None
+    for i, t in enumerate(tags):
+        if not any(k.startswith('turn:lanes') for k in t): continue
+        p = shapely.get_coordinates(L.geometry.iloc[i]); one = t.get('oneway'); ways = []
+        if t.get('turn:lanes') and one in ('yes', '-1', 'true'): ways.append((one != '-1', t['turn:lanes']))
+        if t.get('turn:lanes:forward'): ways.append((True, t['turn:lanes:forward']))
+        if t.get('turn:lanes:backward'): ways.append((False, t['turn:lanes:backward']))
+        for on, said in ways:
+            said = [sum({TURNS.get(q, 2) for q in lane.split(';')}) for lane in said.split('|')]; said = [min(q, 7) for q in said]
+            if all(q == 2 for q in said): continue
+            n, v = (nodes[i][-1], unit(p[-1] - p[-2])) if on else (nodes[i][0], unit(p[0] - p[1]))
+            for d, h in ends.get(n, ()):
+                if h @ v < .9: continue
+                w = E[d >> 1][3]; have = w[2] if w[3] else max(1, w[2] // 2); lane = [0] * have
+                for k, q in enumerate(said): lane[min(int((k + .5) * have / len(said)), have - 1)] |= q      # a turning lane of a few metres was taken into the lane beside it
+                if len(said) < have: lane = [lane[k] or said[min(int((k + .5) * len(said) / have), len(said) - 1)] for k in range(have)]
+                out[d] = sum(q << 3 * k for k, q in enumerate(lane))
+    return out
 
 
 def ease(E, trim, phase, still):
@@ -338,7 +363,7 @@ def ease(E, trim, phase, still):
 
 def vias(E, trim, routes, still):
     """Points that the curve through a big junction must pass, where one sweep from road to road would leave the asphalt:
-    (road in, road out, x, y, z, heading, how far right and left of there a lane may lie). Also the ways through that would double back or loop, which nobody drives."""
+    (road in, road out, x, y, z, heading, how far right and left of there a lane may lie). Also the ways through that would double back or cross themselves, which nobody drives."""
     along = lambda d: E[d >> 1][2] if not d & 1 else E[d >> 1][2][::-1]; run = lambda p: np.r_[0, np.cumsum(np.hypot(*np.diff(p[:, :2], axis=0).T))]; out = []; count = Counter(); loops = []; left = Counter(d for d, _ in routes); other = defaultdict(set)
     for j, (a, b, _, w) in enumerate(E):
         if j not in still: other[a].add(2 * j); other[b] |= set() if w[3] else {2 * j + 1}
@@ -362,10 +387,11 @@ def vias(E, trim, routes, still):
             w[off] *= 3
         r = run(x); T1 = lambda v: (lambda t: t / max(np.hypot(*t), 1e-6))(np.array([np.interp(v + 1, r, x[:, c]) - np.interp(v - 1, r, x[:, c]) for c in (0, 1)])); X = lambda v: np.array([np.interp(v, r, x[:, c]) for c in (0, 1)]); path = shapely.LineString(x)
         h = np.arctan2(*np.diff(x, axis=0).T[::-1]); h = np.abs((np.diff(h) + math.pi) % (2 * math.pi) - math.pi).sum(); net = abs(math.atan2(t0[0] * t1[1] - t0[1] * t1[0], t0 @ t1))
-        if h > net + 1.5 and left[d] > 1: loops.append((d, q)); left[d] -= 1; continue
         for m in range(4):
             v = [r[-1] * k / (m + 1) for k in range(1, m + 1)]; k = [(X(0), t0), *[(X(c), T1(c)) for c in v], (X(r[-1]), t1)]
-            if shapely.distance(shapely.points(bez(k)), path).max() < .7: break
+            miss = shapely.distance(shapely.points(bez(k)), path).max()
+            if miss < .7: break
+        if h > net + 1.5 and left[d] > 1 and (not path.is_simple or net > 2.4 or miss > 1.5): loops.append((d, q)); left[d] -= 1; continue      # winding through a small roundabout or a staggered crossroads is fine
         count[m] += 1
         for c, (p, t) in zip(v, k[1:-1]):
             f = c / r[-1]; e = E[int(own[min(np.searchsorted(s, f * s[-1]), len(own) - 1)]) >> 1][3]; h = e[4] / 8; lo, hi = (-(h - 1.3), h - 1.3) if e[3] else (min(1., h / 2), h - 1.3); mid = max(h / 2, 0) if not e[3] else 0
@@ -397,24 +423,25 @@ def write(name, head, body):
 
 def traffic(E):
     """Writes the roads. Returns their checksum, and where traffic stops for lights."""
-    trim, phase, light, inner = junctions(E); E, light, still, bans, routes = knit(E, trim, phase, light, inner); trim = ease(E, trim, phase, still); via, loops = vias(E, trim, routes, still); bans += loops
-    stops = approaches(E, trim, phase, light, still)
+    said = arrows(E); trim, phase, light, inner = junctions(E); E, light, still, bans, routes = knit(E, trim, phase, light, inner); trim = ease(E, trim, phase, still); via, loops = vias(E, trim, routes, still); bans += loops
+    stops = approaches(E, trim, phase, light, still); still_ = set(still)
     key = lambda q: (int(q[2][0, 1] // 500), int(q[2][0, 0] // 500)); order = sorted(range(len(E)), key=lambda j: key(E[j])); E = [E[j] for j in order]; trim, phase = trim[order], phase[order]; inner = {k for k, j in enumerate(order) if j in inner}; still = {k for k, j in enumerate(order) if j in still}
     ids = {}; pts = []
     for a, b, p, _ in E:
         for n, q in ((a, p[0]), (b, p[-1])):
             if n not in ids: ids[n] = len(ids); pts.append(q)
     turned = {j: k for k, j in enumerate(order)}; bans = np.array([(2 * turned[a >> 1] + (a & 1), 2 * turned[b >> 1] + (b & 1)) for a, b in bans]).reshape(-1, 2); bans = bans[np.lexsort((bans[:, 1], bans[:, 0]))]; swap = lambda d: 2 * turned[d >> 1] + (d & 1); via = sorted(((swap(d), swap(q), *v) for d, q, *v in via), key=lambda v: v[:2]); V = np.array(via)
+    said = {swap(d): v for d, v in said.items() if d >> 1 not in still_}; arrow = np.array(sorted(said.items())); print('roads that end in lanes marked with arrows', len(arrow))
     pts = np.array(pts); q4 = lambda v: np.round(np.asarray(v) * 8).astype(int); q10 = lambda v: np.round((np.asarray(v) + 60) * 20).astype(int)
     # roads that meet need not do so at one point: an exit starts from its own lane
     beside = [q4(np.array([e[2][-k, c] for e in E])) - q4(pts[[ids[e[k]] for e in E], c]) for k in (0, 1) for c in (0, 1)]; tall = [q10(np.array([e[2][-k, 2] for e in E])) - q10(pts[[ids[e[k]] for e in E], 2]) for k in (0, 1)]; print('ends beside their junction', int((np.abs(beside).max(0) > 4).sum()))
     mid = [simplify(p)[1:-1] for _, _, p, _ in E]; m = np.concatenate(mid); A = np.array([a for *_, a in E])
     body = cols(q4(pts[:, 0]), q4(pts[:, 1]), q10(pts[:, 2]), [light.get(n, 0) for n in ids], [ids[e[0]] for e in E], [ids[e[1]] for e in E], [len(k) for k in mid],
                 A[:, 0] | A[:, 3] << 2 | np.array([j in inner for j in range(len(E))]) << 3 | np.array([j in still for j in range(len(E))]) << 4, A[:, 1], A[:, 2], A[:, 4], *np.round(trim.T * 4).astype(int), *phase.T, *beside, *tall, q4(m[:, 0]), q4(m[:, 1]), q10(m[:, 2]), bans[:, 0], bans[:, 1],
-                V[:, 0], V[:, 1], q4(V[:, 2]), q4(V[:, 3]), q10(V[:, 4]), np.round(V[:, 5] * 1000), q4(V[:, 6]), q4(V[:, 7]))
+                V[:, 0], V[:, 1], q4(V[:, 2]), q4(V[:, 3]), q10(V[:, 4]), np.round(V[:, 5] * 1000), q4(V[:, 6]), q4(V[:, 7]), arrow[:, 0], arrow[:, 1] & 4095, arrow[:, 1] >> 12)
     km = np.array([np.hypot(*np.diff(p[:, :2], axis=0).T).sum() for _, _, p, _ in E]) / 1000
     print('roads', len(E), 'km', km.sum().round(), 'by class', [round(km[A[:, 0] == c].sum()) for c in range(3)], 'junctions and crossings with lights', len(set(light.values())))
-    return write('traffic.bin', [0x33524654, len(pts), len(E), len(m), len(bans), len(V)], body), stops
+    return write('traffic.bin', [0x34524654, len(pts), len(E), len(m), len(bans), len(V), len(arrow)], body), stops
 
 
 def feet(p, N, lines, tree):

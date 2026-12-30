@@ -1,77 +1,103 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import { stationShells } from '../../src/rail/stations.ts';
+import type { RailData } from '../../src/rail/rail.ts';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { buildShapes, carLayout } from '../../src/rail/model.ts';
-import { buildPlan, type PlanStation } from '../../src/rail/plans.ts';
-import { LINE_STOCK, STOCK } from '../../src/rail/stock.ts';
+import { LINE_STOCK, STOCK, section } from '../../src/rail/fleet.ts';
+import { buildCar, buildShapes, carLayout, KINDS } from '../../src/rail/model.ts';
 
-test('every stock has a usable model spec and every line has stock that runs on it', () => {
-  const ids = Object.keys(STOCK);
-  assert.ok(ids.length >= 16, `only ${ids.length} stocks`);
-  for (const id of ids) {
+/** Published figures, as cited in docs/trains.md: car without cab, car with cab, width, height, doors a side, cars. */
+const PUBLISHED: Record<string, [number, number, number, number, number, number]> = {
+  C151A: [22.8, 23.83, 3.2, 3.7, 4, 6], C151B: [22.8, 23.83, 3.2, 3.7, 4, 6], C151C: [22.8, 23.83, 3.2, 3.7, 4, 6], R151: [22.8, 23.83, 3.2, 3.7, 4, 6],
+  C751A: [22.8, 23.65, 3.2, 3.7, 4, 6], C751C: [22.8, 23.65, 3.2, 3.7, 4, 6], C851E: [22.8, 23.65, 3.2, 3.7, 4, 6],
+  C830: [22.8, 23.65, 3.21, 3.68, 4, 3], C830C: [22.8, 23.65, 3.2, 3.7, 4, 3], C851EC: [22.8, 23.65, 3.2, 3.7, 4, 3],
+  C951: [22.8, 23.65, 3.2, 3.68, 4, 3], T251: [22.8, 23.65, 3.2, 3.7, 5, 4],
+  C801A: [12.8, 12.8, 2.8, 3.4, 2, 2], C801B: [12.8, 12.8, 2.8, 3.4, 2, 2],
+  C810: [11.84, 11.84, 2.69, 3.615, 2, 1], C810A: [11.84, 11.84, 2.69, 3.615, 2, 2], C810D: [11.75, 11.75, 2.69, 3.615, 2, 2],
+};
+
+const extent = (mesh: Float32Array, axis: number) => {
+  let lo = Infinity, hi = -Infinity;
+  for (let i = axis; i < mesh.length; i += 12) { lo = Math.min(lo, mesh[i]!); hi = Math.max(hi, mesh[i]!); }
+  return [lo, hi] as const;
+};
+const near = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) < .005, `${what}: ${a} is not ${b}`);
+
+test('train figures and mesh sizes match the published ones', () => {
+  for (const [id, [mid, end, width, height, doors, cars]] of Object.entries(PUBLISHED)) {
     const s = STOCK[id]!;
-    assert.ok(s.cars >= 1 && s.cars <= 6, `${id}: cars ${s.cars}`);
-    assert.ok(s.width > 2 && s.width < 4 && s.height > 3 && s.height < 4.5, `${id}: size`);
-    assert.ok(s.carLen > 8 && s.carLen < 26 && s.module >= s.carLen * .95, `${id}: length`);
-    assert.ok(s.doorPitch.length === s.doors, `${id}: ${s.doorPitch.length} door positions for ${s.doors} doors`);
-    assert.ok(s.bands.length > 0 && s.bands.every((b) => b[1] > b[0]), `${id}: bands`);
-    assert.ok(s.profile.length >= 2 && s.profile[0]![1] < s.profile[s.profile.length - 1]![1], `${id}: profile`);
-    assert.ok(s.nose > 0 && s.noseW > 0 && s.noseW <= 1 && s.noseH > 0 && s.noseH <= 1, `${id}: nose`);
-    assert.ok(s.lines.length > 0);
-  }
-  for (const [line, list] of Object.entries(LINE_STOCK)) {
-    assert.ok(list.length > 0, `${line}: no stock`);
-    for (const id of list) { assert.ok(STOCK[id], `${line}: unknown stock ${id}`); assert.ok(STOCK[id]!.lines.includes(line), `${line}: ${id} does not run on it`); }
-  }
-  assert.ok(LINE_STOCK.NS!.includes('R151') && LINE_STOCK.DT!.includes('C951') && LINE_STOCK.TE!.includes('T251'), 'line stock missing');
-});
-
-test('every car layout is centred and fits its stock', () => {
-  for (const id of Object.keys(STOCK)) {
-    const s = STOCK[id]!, lay = carLayout(s);
-    assert.equal(lay.length, s.cars, `${id}: layout length`);
-    assert.ok(Math.abs(lay.reduce((a, c) => a + c.offset, 0)) < 1e-6, `${id}: not centred`);
-    for (let i = 1; i < lay.length; i++) assert.ok(Math.abs(lay[i]!.offset - lay[i - 1]!.offset - s.module) < 1e-6, `${id}: spacing`);
-    if (s.lrt) assert.ok(lay.every((c) => c.kind === 'both'));
-    else if (lay.length > 1) { assert.equal(lay[0]!.kind, 'back'); assert.equal(lay[lay.length - 1]!.kind, 'front'); }
-    else assert.equal(lay[0]!.kind, 'both');
-  }
-});
-
-test('station plan geometry builds floors, gates, moves, columns and rooms, above and below ground', () => {
-  const ring = [[-20, -10], [20, -10], [20, 10], [-20, 10]];
-  const mk = (y: number): PlanStation => ({
-    slug: 'test', name: 'Test', structure: 'underground', lines: ['EW'], world: [30000, 30000, 10, 1, 0, 0, 1],
-    levels: [{ id: 'H', kind: 'concourse', y, h: 4, floors: [ring], pieces: [ring] }],
-    moves: [
-      { kind: 'stair', from: [10, y, 0], yaw: 0, rise: 5, run: 8, width: 2.2, lvl0: 'H', lvl1: 'P' },
-      { kind: 'escalator', from: [10, y, 3], yaw: 0, rise: 5, run: 8, width: 1.7, lvl0: 'H', lvl1: 'P' },
-      { kind: 'lift', from: [-10, Math.min(y, y + 5), 0], yaw: 0, rise: 5, run: 0, width: 2.3, lvl0: 'H', lvl1: 'P' },
-    ],
-    gates: [{ level: 'H', s: -8, t: 0, yaw: 0, count: 4 }],
-    rooms: [{ level: 'H', s: -15, t: 6, yaw: 0, w: 3, d: 2 }],
-    columns: [{ level: 'H', s: 8, t: 6, r: .3 }],
-    platforms: [],
-  });
-  const up = buildPlan(mk(5)), down = buildPlan(mk(-6));
-  for (const m of [up, down]) {
-    assert.ok(m.normal.length + m.xray.length > 0, 'nothing built');
-    assert.ok(m.normal.every(Number.isFinite) && m.xray.every(Number.isFinite), 'not finite');
-    assert.equal(m.cx, 30000);
-  }
-  assert.ok(up.normal.length > 0 && up.xray.length === 0, 'above-ground hall should be normal geometry');
-  assert.ok(down.xray.length > 0 && down.normal.length === 0, 'underground hall should be cutaway geometry');
-});
-
-test('all stock shapes build, are finite, and stay within a car triangle budget', () => {
-  const table = buildShapes();
-  assert.ok(table.totalVerts > 0 && table.maxVerts > 0);
-  assert.ok(table.shapes.every(Number.isFinite), 'a vertex is not finite');
-  for (const id of Object.keys(STOCK)) {
-    for (const kind of ['mid', 'front', 'back', 'both'] as const) {
-      const sh = table.offsets.get(id + ':' + kind);
-      assert.ok(sh && sh.count > 0, `${id}:${kind} missing`);
-      assert.ok(sh!.count / 6 <= 400, `${id}:${kind} is ${sh!.count / 6} triangles`);
-      assert.ok(sh!.first >= 0 && sh!.first + sh!.count <= table.totalVerts);
+    assert.deepEqual([s.length, s.endLength, s.width, s.height, s.doors, s.cars], [mid, end, width, height, doors, cars], id);
+    for (const kind of KINDS) {
+      const mesh = buildCar(s, kind), len = kind === 'mid' ? mid : end, [x0, x1] = extent(mesh, 0), [y0, y1] = extent(mesh, 1), [z0, z1] = extent(mesh, 2);
+      near(x0, -len / 2, `${id} ${kind} tail`); near(x1, len / 2, `${id} ${kind} head`);
+      near(y0, -width / 2, `${id} ${kind} right`); near(y1, width / 2, `${id} ${kind} left`);
+      near(z1, height, `${id} ${kind} roof`); assert.ok(z0 >= 0, `${id} ${kind} dips below the rail`);
     }
   }
+});
+
+test('the monorail matches its published width and train length', () => {
+  for (const id of LINE_STOCK.SE!) assert.deepEqual([STOCK[id]!.width, STOCK[id]!.endLength * STOCK[id]!.cars], [2.7, 25], id);
+});
+
+test('every vertex is finite, normals are unit length and each car is within budget', () => {
+  const table = buildShapes();
+  assert.equal(table.shapes.length, table.totalVerts * 12);
+  assert.ok(table.shapes.every(Number.isFinite));
+  for (let i = 0; i < table.shapes.length; i += 12) near(Math.hypot(table.shapes[i + 4]!, table.shapes[i + 5]!, table.shapes[i + 6]!), 1, 'normal');
+  for (const [key, shape] of table.offsets) assert.ok(shape.count % 3 === 0 && shape.count / 3 <= 400, `${key} has ${shape.count / 3} triangles`);
+});
+
+test('every line has a train and every train a shape of each kind', () => {
+  const table = buildShapes();
+  for (const line of ['NS', 'EW', 'NE', 'CC', 'DT', 'TE', 'BP', 'SK', 'PG', 'SE']) {
+    assert.ok(LINE_STOCK[line]?.length, line);
+    for (const id of LINE_STOCK[line]!) for (const kind of KINDS) assert.ok(table.offsets.get(`${id}:${kind}`), `${id}:${kind}`);
+  }
+});
+
+test('cars are laid out back to front, touching and centred', () => {
+  for (const s of Object.values(STOCK)) {
+    const cars = carLayout(s), len = (i: number) => (cars[i]!.kind === 'mid' ? s.length : s.endLength);
+    assert.equal(cars.length, s.cars);
+    near(cars[0]!.offset - len(0) / 2, -(cars.at(-1)!.offset + len(cars.length - 1) / 2), `${s.id} centre`);
+    for (let i = 1; i < cars.length; i++) near(cars[i]!.offset - len(i) / 2, cars[i - 1]!.offset + len(i - 1) / 2, `${s.id} coupling`);
+    assert.deepEqual([cars[0]!.kind, cars.at(-1)!.kind], s.cars === 1 ? ['both', 'both'] : ['back', 'front']);
+  }
+});
+
+test('no gap between body and nose', () => {
+  for (const s of Object.values(STOCK)) {
+    const mesh = buildCar(s, 'front'), t = section(s), base = s.endLength / 2 - s.look.face.length;
+    // Every corner of the body's cross-section where the nose begins is met by triangles from both sides of it.
+    for (const [y, z] of [[t.half, t.bottom], [t.half, t.shoulder], [t.half - t.inset, t.roof]]) for (const k of [-1, 1]) {
+      let body = false, nose = false;
+      for (let i = 0; i < mesh.length; i += 36) {
+        const corners = [0, 12, 24].map((o) => [mesh[i + o]!, mesh[i + o + 1]!, mesh[i + o + 2]!] as const);
+        if (!corners.some((c) => Math.abs(c[0] - base) < 1e-4 && Math.abs(c[1] - k * y!) < 1e-4 && Math.abs(c[2] - z!) < 1e-4)) continue;
+        if (corners.some((c) => c[0] < base - .05)) body = true;
+        if (corners.some((c) => c[0] > base + .05)) nose = true;
+      }
+      assert.ok(body && nose, `${s.id} is open at y=${k * y!} z=${z}`);
+    }
+  }
+});
+
+test('no platform at any station comes into a train\'s way', (t) => {
+  const file = new URL('../../public/city/rail.bin', import.meta.url);
+  if (!existsSync(file)) return t.skip('no rail data built');
+  const data = JSON.parse(gunzipSync(readFileSync(file)).toString()) as RailData;
+  const shells = stationShells(data);
+  assert.ok(shells.length > 60, `only ${shells.length} above-ground stations`);
+  const bad: string[] = [];
+  for (const sh of shells) for (const q of sh.platforms) for (const r of data.routes) for (let i = 0; i + 1 < r.pts.length; i++) {
+    const a = r.pts[i]!, b = r.pts[i + 1]!;
+    if ((a[3] !== 1 && b[3] !== 1) || Math.abs(a[0] - q.x) > 60 || Math.abs(a[1] - q.y) > 60 || Math.abs((a[2] + b[2]) / 2 - q.z) > 2) continue;
+    for (let k = 0; k <= 6; k++) {   // points along the track, in the platform's own frame
+      const x = a[0] + (b[0] - a[0]) * k / 6 - q.x, y = a[1] + (b[1] - a[1]) * k / 6 - q.y, u = x * Math.cos(q.yaw) + y * Math.sin(q.yaw), v = -x * Math.sin(q.yaw) + y * Math.cos(q.yaw);
+      if (Math.abs(u) < q.len / 2 && Math.abs(v) < q.width / 2 + 1.45) bad.push(data.stations[sh.station]!.name);
+    }
+  }
+  assert.deepEqual([...new Set(bad)], []);
 });

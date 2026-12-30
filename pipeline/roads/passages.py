@@ -1,4 +1,4 @@
-"""Where a main road runs through a building's outline: a station, a link bridge or a checkpoint that really stands over the road.
+"""Where a main road or a railway runs through a building's outline: a station, a link bridge or a checkpoint that really stands over the road.
 The building is opened there, so that the road passes through."""
 import pickle
 
@@ -6,16 +6,18 @@ import numpy as np
 import shapely
 from common import WORK
 
+TRACK = 4.0                            # half the width opened about a track: the train and the platform beside it
 CLEAR, BESIDE, DECK = 4.7, 1.5, 1.2     # metres from the road to the underside, of pavement kept open on each side, and of a raised road's own thickness
 
 
-def roads(minor=False):
+def roads(minor=False, rail=False):
     """Every main road as its lanes run, in short lengths: [middle, half width, places and heights, whether it is covered, the mapped line]."""
     out = []
     for w in pickle.load(open(f'{WORK}/network.pkl', 'rb')).values():
-        if w['cls'] == 'rail' or len(w['xy']) < 2 or not minor and w['cls'] not in ('express', 'major') and not w['tags'].get('highway', '').startswith('tertiary'): continue
-        at = np.r_[0, np.cumsum(np.hypot(*np.diff(w['xy'], axis=0).T))]; xy, half = w['xy'], float(np.max(w['half']))
-        if w['lane'] is not None:                                        # the lanes do not always lie evenly about the mapped line
+        train = w['cls'] == 'rail'
+        if train and not rail or len(w['xy']) < 2 or not train and not minor and w['cls'] not in ('express', 'major') and not w['tags'].get('highway', '').startswith('tertiary'): continue
+        at = np.r_[0, np.cumsum(np.hypot(*np.diff(w['xy'], axis=0).T))]; xy, half = w['xy'], TRACK if train else float(np.max(w['half']))
+        if not train and w['lane'] is not None:                                        # the lanes do not always lie evenly about the mapped line
             u, l, r = w['lane']; v = np.gradient(xy, axis=0); v /= np.maximum(np.hypot(*v.T), 1e-9)[:, None]; xy = xy + np.c_[-v[:, 1], v[:, 0]] * ((np.interp(at, u, l) - np.interp(at, u, r)) / 2)[:, None]; half = float(np.median(l + r)) / 2
         n = max(1, round(at[-1] / 30))
         for k in range(n):
@@ -77,8 +79,8 @@ def split(g, z0, z1, holes):
 
 
 def find(B, rows, ground):
-    """{row: (metres to raise the whole of it, height of its top, its blocks)} for each building that a main road runs through."""
-    R = roads(); tree = shapely.STRtree([shapely.buffer(r[0], r[1], cap_style='flat') for r in R]); q, k = tree.query(B.geometry.values[rows], predicate='intersects'); at, out = {}, {}
+    """{row: (metres to raise the whole of it, height of its top, its blocks)} for each building that a main road or a railway runs through."""
+    R = roads(rail=True); tree = shapely.STRtree([shapely.buffer(r[0], r[1], cap_style='flat') for r in R]); q, k = tree.query(B.geometry.values[rows], predicate='intersects'); at, out = {}, {}
     for a, b in zip(q, k): at.setdefault(rows[a], []).append(R[b])
     for row, near in at.items():
         b = B.iloc[row]; g = shapely.simplify(shapely.make_valid(b.geometry), .12); v = shapely.get_coordinates(b.geometry); z = ground(v[:, 0], v[:, 1]); g0 = float(np.median(z)); roof = b.kind == 'roof'

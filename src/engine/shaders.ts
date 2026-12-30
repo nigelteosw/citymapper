@@ -693,7 +693,7 @@ fn water(rel: vec3f, p: vec2f, tint: vec3f) -> vec3f {
 @fragment fn fsGround(f: FaceV) -> @location(0) vec4f {
   let v = faceIn(f);
   let fw = fwidth(v.soft.xy);
-  if (v.mat == 11u) { return finish(water(v.rel, v.uv, SEA), v.rel); }
+  if (v.mat == 11u) { return vec4f(finish(water(v.rel, v.uv, SEA), v.rel).rgb, 0.0); }   // alpha 0 marks water, for the reflections (reflections.ts)
   if (v.mat == 23u) { return finish(water(v.rel, v.uv, POND), v.rel); }
   let g = (v.uv + 30000.0 - scene.grid.xy) / scene.grid.z; let sz = vec2f(textureDimensions(heightMap));
   let e = 1.0 / sz; let t = (g + 0.5) / sz;
@@ -745,7 +745,7 @@ struct Sea { @builtin(position) pos: vec4f, @location(0) p: vec3f, @location(1) 
   let p = select(v.p, v.p * scene.eyeZ / (scene.eyeZ + 30.0), v.deep == 1u && scene.eyeZ > 0.0);       // where the line of sight meets sea level
   let at = p.xy + view.camFloor.xy + view.camFrac.xy; let t = ((at - scene.grid.xy) / scene.grid.z + 0.5) / vec2f(textureDimensions(heightMap));
   if ((textureSampleLevel(heightMap, linSamp, t, 0.0).r > 0.3) != (v.deep == 1u)) { discard; }
-  return finish(water(p, at - 30000.0, SEA), p);
+  return vec4f(finish(water(p, at - 30000.0, SEA), p).rgb, 0.0);   // water, as in fsGround
 }
 @vertex fn vsSky(@builtin(vertex_index) vi: u32) -> Bg {
   let c = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u)) * 2.0 - 1.0;

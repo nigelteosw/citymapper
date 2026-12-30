@@ -362,7 +362,7 @@ async function start() {
     try {
       const { Rail: Layer } = await import('./rail/rail.ts');
       const data = await fetchGzJson<RailData>(cityUrl('rail.bin', m.rail!));
-      rail = new Layer(r, data, invalidate, { walker, ground: (x, y) => terrain.at(x, y) }); r.scenery.push(rail.still); movers(); railBtn.setAttribute('aria-pressed', 'true');
+      rail = new Layer(r, data, invalidate, { walker, bare: (x, y) => terrain.at(x, y), street: (x, y, z) => surfaces.at(x, y, z, 1).z }); r.scenery.push(rail.still); movers(); railBtn.setAttribute('aria-pressed', 'true');
       say('Trains, tunnels and station exits are on.', 8000); invalidate();
     } catch (e) { console.error(e); say('The rail layer could not be loaded. Check your connection and try again.'); }
     railBtn.disabled = false;
@@ -411,7 +411,7 @@ async function start() {
   void Promise.all(["600 13px 'Hanken Grotesk'", "650 13px 'Hanken Grotesk'", "700 13px 'Hanken Grotesk'", "700 18px 'Alegreya Sans'"].map((f) => document.fonts.load(f))).then(() => { labels.remeasure(); invalidate(); });
   const tour = new Map(TOUR.map(([n, d, p]): [Entry, Pose] => [[n, d, p.x, p.y, 'tour', 0, 0], p]));
   bindSearch($<HTMLInputElement>('q'), $('results'), entries, [...tour.keys()], (e) => { const p = tour.get(e); if (p) visit(p); else visitEntry(e); });
-  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, surfaces, spot, land, ground: (x: number, y: number) => terrain.at(x, y), plan, get cars() { return cars; }, get ships() { return ships; }, get moored() { return moored; }, get drive() { return drive; } } });
+  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, surfaces, spot, land, ground: (x: number, y: number) => terrain.at(x, y), plan, get cars() { return cars; }, get ships() { return ships; }, get moored() { return moored; }, get drive() { return drive; }, get rail() { return rail; } } });
 }
 
 start().catch((e: Error) => {

@@ -1,0 +1,92 @@
+/** Fits sg-mrt's description of the network to this map: the same place on our grid, our street heights, and our viaducts. Its planner then lays the
+ * station out between our street and our tracks, so stairs end at the pavement and platforms lie beside the trains. Pure, no drawing. */
+import type { Facts, Net, NetPath, NetStation, P3, StationPlan } from '../../../vendor/sg-mrt/index.js';
+import type { RailData, Route } from '../rail.ts';
+
+/** sg-mrt counts metres east and south from 103.8198 E, 1.3521 N; this is that point in SVY21. */
+export const EAST = 26495.5, NORTH = 37133.9;
+export const toMap = (x: number, z: number): [number, number] => [EAST + x, NORTH - z];
+/** Which of our lines runs on a path of theirs. */
+export const LINE: Record<string, string> = { NS: 'NS', EW: 'EW', CG: 'EW', NE: 'NE', CC: 'CC', CE: 'CC', DT: 'DT', TE: 'TE', BP: 'BP', BPL: 'BP', SE: 'SK', SW: 'SK', PE: 'PG', PW: 'PG' };
+/** Stations drawn too closely to their own street to take ours whole. `exits`: the exits keep their heights relative to each other. `all`: the platform's height
+ * over the street is kept too, so the hall may lie a little off our pavement. test/tools/stationcheck.ts shows what fails without this. */
+export const KEEP: Record<string, 'exits' | 'all'> = { macpherson: 'exits', cantonment: 'exits', 'bukit-panjang': 'exits', phoenix: 'all', 'teck-whye': 'all' };
+type Ground = (x: number, y: number) => number;
+
+/** Our stations by the names sg-mrt uses. */
+export const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+export function slugs(net: Net): Map<string, string> { return new Map(Object.keys(net.stations).map((k) => [plain(k), k])); }
+
+/** Height of the track our trains run on, above ground, nearest to a point; NaN if none passes within 12 m. */
+export function deck(routes: Route[], line: string, x: number, y: number): number {
+  let best = 12, z = NaN;
+  for (const r of routes) if (r.line === line) for (const p of r.pts) { if (!p[3]) continue; const d = Math.hypot(p[0] - x, p[1] - y); if (d < best) { best = d; z = p[2]; } }
+  return z;
+}
+
+/** The network with one station, and the tracks that pass it, at our heights. */
+export function refit(net: Net, slug: string, routes: Route[], ground: Ground, how: string | undefined = KEEP[slug]): Net {
+  const keep = how === 'none' ? undefined : how;
+  const st = net.stations[slug]!, at = (x: number, z: number) => ground(...toMap(x, z)), shift = new Map<string, number>();
+  const lead = st.platforms[0]!, over = keep === 'all' && lead.y > lead.ground + 1 ? deck(routes, LINE[lead.path] ?? lead.line, ...toMap(lead.x, lead.z)) - lead.y : NaN, here = Number.isNaN(over) ? at(st.x, st.z) : st.ground + over;
+  const platforms = st.platforms.map((p) => {
+    // an open platform goes to our track, a covered one keeps its depth below the street
+    const up = p.y > p.ground + 1, z = up ? deck(routes, LINE[p.path] ?? p.line, ...toMap(p.x, p.z)) : NaN, by = Number.isNaN(z) ? here - st.ground : z - p.y;
+    if (!shift.has(p.path)) shift.set(p.path, by);
+    return { ...p, y: p.y + shift.get(p.path)!, ground: keep ? p.ground + here - st.ground : at(p.x, p.z) };
+  });
+  const own: NetStation = { ...st, ground: here, platforms, exits: st.exits.map((e) => ({ ...e, ground: keep ? e.ground + here - st.ground : at(e.x, e.z) })) };
+  const path = (p: NetPath): NetPath => {
+    const by = shift.get(p.id) ?? here - st.ground;
+    if (!p.tracks.some((t) => t.some((q) => Math.abs(q[0] - st.x) < 700 && Math.abs(q[1] - st.z) < 700))) return p;
+    return { ...p, tracks: p.tracks.map((t) => t.map((q): P3 => Math.abs(q[0] - st.x) < 700 && Math.abs(q[1] - st.z) < 700 ? [q[0], q[1], q[2] + by] : q)) };
+  };
+  return { ...net, stations: { ...net.stations, [slug]: own }, lines: Object.fromEntries(Object.entries(net.lines).map(([k, l]) => [k, { ...l, paths: l.paths.map(path) }])) };
+}
+
+/** A station planned at our heights. Where the drawing of a buried hall was fitted to its platform by hand (openings, railings, shops), the hall must keep
+ * its height over the platform: it is taken from the plan at sg-mrt's own heights, and the ways up to the street take up the difference. */
+export function plan(kit: Pick<typeof import('../../../vendor/sg-mrt/index.js'), 'planStation'>, net: Net, facts: Facts, slug: string, routes: Route[], ground: Ground, keep: string | undefined = KEEP[slug]): { net: Net; plan: StationPlan } {
+  const own = kit.planStation(slug, net, facts), hold: Record<string, number> = {}, fit = refit(net, slug, routes, ground, keep);
+  for (const b of own.bodies) if (!b.up && !b.street && b.plats.length) hold[b.id] = b.yc - Math.min(...own.platforms.filter((p) => b.plats.includes(p.id)).map((p) => p.y));
+  return { net: fit, plan: kit.planStation(slug, fit, facts, { hold }) };
+}
+
+/** Station frame (s along, t to the right, y up from the street at its middle) to the map, and back. */
+export const mapOf = (plan: StationPlan) => {
+  const f = plan.frame, c = Math.cos(f.yaw), n = Math.sin(f.yaw), [ox, oy] = toMap(f.x, f.z);
+  return { origin: [ox, oy] as [number, number], ground: plan.ground,
+    out: (s: number, t: number): [number, number] => [ox + c * s - n * t, oy - n * s - c * t],
+    in: (x: number, y: number): [number, number] => [c * (x - ox) - n * (y - oy), -n * (x - ox) - c * (y - oy)] };
+};
+
+/** Bends our tracks onto the platforms of a planned station, eases them back over a distance that keeps the added slope under 4%, and moves the
+ * stops to the platforms' stopping points. Changes `data` in place. */
+export function settle(data: RailData, station: number, plan: StationPlan) {
+  const m = mapOf(plan), smooth = (q: number) => { const k = Math.min(1, Math.max(0, q)); return k * k * (3 - 2 * k); };
+  for (const r of data.routes) {
+    const stop = r.stops.find((q) => q[1] === station); if (!stop) continue;
+    const n = r.pts.length, step = r.len / (n - 1), wrap = (i: number) => r.loop ? (i % (n - 1) + n - 1) % (n - 1) : i, mid = Math.round(stop[0] / step), P = r.pts[Math.min(n - 1, wrap(mid))]!, height = P[2] - m.ground;
+    // the platform track this route stops at: beside the stop, on the right line, nearest across and in height
+    let best = 9e9, pick: { p: StationPlan['platforms'][number]; edge: P3[]; stop: number } | undefined;
+    const local = (p: StationPlan['platforms'][number], x: number, y: number): [number, number] => { const [s, t] = m.in(x, y), a = s - p.s, b = t - p.t, c = Math.cos(p.yaw), k = Math.sin(p.yaw); return [c * a + k * b, -k * a + c * b]; };
+    const across = (edge: P3[], u: number): [number, number] => { let i = 1; while (i < edge.length - 1 && edge[i]![0] < u) i++; const a = edge[i - 1]!, b = edge[i]!, k = Math.min(1.5, Math.max(-.5, (u - a[0]) / (b[0] - a[0] || 1))); return [a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]; };
+    for (const p of plan.platforms) for (const t of p.tracks) {
+      if (LINE[t.path] !== r.line || !t.edge?.length) continue; const [u, v] = local(p, P[0], P[1]), [off, y] = across(t.edge, u), score = Math.abs(v - off) * 4 + Math.abs(y - height) + Math.abs(u) * .1;
+      if (score < best) { best = score; pick = { p, edge: t.edge, stop: t.stop }; }
+    }
+    if (!pick || best > 90) continue;
+    const { p, edge } = pick, flat = p.length / 2 + 15, reach = 320, c = Math.cos(p.yaw), k = Math.sin(p.yaw), span = Math.ceil((reach * 3) / step), done = new Set<number>();
+    const lift = across(edge, 0)[1] + m.ground - P[2], ease = Math.max(220, 45 * Math.abs(lift)), first = local(p, r.pts[Math.min(n - 1, wrap(mid - 2 < 0 && !r.loop ? 0 : mid - 2))]![0], r.pts[Math.min(n - 1, wrap(mid - 2 < 0 && !r.loop ? 0 : mid - 2))]![1])[0], last = local(p, r.pts[Math.min(n - 1, wrap(mid + 2))]![0], r.pts[Math.min(n - 1, wrap(mid + 2))]![1])[0];
+    const at = local(p, P[0], P[1])[0], dir = last > first ? 1 : -1;
+    for (let j = -span; j <= span; j++) {
+      const i = wrap(mid + j); if (i < 0 || i >= n || done.has(i)) continue; done.add(i); const q = r.pts[i]!, [u, v] = local(p, q[0], q[1]), far = Math.abs(j * step + dir * at);
+      const w = smooth((flat + 160 - Math.abs(u)) / 160) * (far < flat + 200 ? 1 : 0), wz = smooth((flat + ease - far) / ease), [off, y] = across(edge, Math.max(-p.length / 2 - 40, Math.min(p.length / 2 + 40, u)));
+      if (w > 0 && Math.abs(v - off) < 12) { const nv = v + (off - v) * w, s = p.s + c * u - k * nv, t = p.t + k * u + c * nv; [q[0], q[1]] = m.out(s, t); }
+      q[2] += (Math.abs(u) < flat ? y + m.ground - q[2] : lift) * wz;
+    }
+    if (r.loop && r.pts[0] && r.pts[n - 1]) { const a = r.pts[0]!, b = r.pts[n - 1]!; if (done.has(0)) { b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; } }
+    stop[0] += dir * (pick.stop - at) + (mid * step - stop[0]);
+    if (!r.loop) stop[0] = Math.max(0, Math.min(r.len, stop[0]));
+  }
+}

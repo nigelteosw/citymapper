@@ -263,7 +263,21 @@ def main():
             z = np.convolve(np.pad(z, k // 2, mode='edge'), np.ones(k) / k, 'valid')
         tunnels.append(dict(line=line, pts=[[round(float(qx[k]), 1), round(float(qy[k]), 1), round(float(z[k]), 1)] for k in range(n)]))
 
-    stations_out = [dict(name=s['name'], codes=s['codes'], lines=s['lines'], x=s['x'], y=s['y'], exits=s['exits']) for s in stations]
+    # What the map's own buildings already cover: an exit inside one gets no canopy, and a station under one gets no roof.
+    B = gpd.read_parquet(f'{WORK}/buildings.parquet', columns=['geometry', 'h', 'base', 'kind', 'keep'])
+    B = B[B.keep]; tree = shapely.STRtree(B.geometry.values); heights = B.h.values
+    for s in stations:
+        for e in s['exits']:
+            if len(tree.query(shapely.Point(e[1], e[2]), predicate='within')): e.append(1)
+    roofed = defaultdict(set)
+    for route in routes:
+        for d, si, _ in route['stops']:
+            at = np.r_[[p[:3] for p in route['pts']]]; u = np.linspace(0, route['len'], len(at)); q = np.linspace(d - 50, d + 50, 11)
+            x, y, z = (np.interp(q, u, at[:, k]) for k in range(3))
+            hit, b = tree.query(shapely.points(x, y), predicate='within')
+            covered = {int(i) for i, k in zip(hit, b) if T(x[i], y[i]) + heights[k] > z[i] + 4.5}
+            if len(covered) > 5: roofed[si].add(route['line'])
+    stations_out = [dict(name=s['name'], codes=s['codes'], lines=s['lines'], x=s['x'], y=s['y'], exits=s['exits'], **({'roofed': sorted(roofed[i])} if i in roofed else {})) for i, s in enumerate(stations)]
     doc = dict(v=MAGIC, lines={k: {'name': v[0], 'colour': v[1]} for k, v in LINES.items()}, routes=routes, tunnels=tunnels, stations=stations_out)
     raw = gzip.compress(json.dumps(doc, separators=(',', ':'), ensure_ascii=False).encode(), 9, mtime=0)
     open(RAIL + '.next', 'wb').write(raw); os.replace(RAIL + '.next', RAIL)

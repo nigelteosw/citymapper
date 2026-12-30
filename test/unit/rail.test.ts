@@ -1,3 +1,7 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import { stationShells } from '../../src/rail/stations.ts';
+import type { RailData } from '../../src/rail/rail.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LINE_STOCK, STOCK, section } from '../../src/rail/fleet.ts';
@@ -78,4 +82,22 @@ test('no gap between body and nose', () => {
       assert.ok(body && nose, `${s.id} is open at y=${k * y!} z=${z}`);
     }
   }
+});
+
+test('no platform at any station comes into a train\'s way', (t) => {
+  const file = new URL('../../public/city/rail.bin', import.meta.url);
+  if (!existsSync(file)) return t.skip('no rail data built');
+  const data = JSON.parse(gunzipSync(readFileSync(file)).toString()) as RailData;
+  const shells = stationShells(data);
+  assert.ok(shells.length > 60, `only ${shells.length} above-ground stations`);
+  const bad: string[] = [];
+  for (const sh of shells) for (const q of sh.platforms) for (const r of data.routes) for (let i = 0; i + 1 < r.pts.length; i++) {
+    const a = r.pts[i]!, b = r.pts[i + 1]!;
+    if ((a[3] !== 1 && b[3] !== 1) || Math.abs(a[0] - q.x) > 60 || Math.abs(a[1] - q.y) > 60 || Math.abs((a[2] + b[2]) / 2 - q.z) > 2) continue;
+    for (let k = 0; k <= 6; k++) {   // points along the track, in the platform's own frame
+      const x = a[0] + (b[0] - a[0]) * k / 6 - q.x, y = a[1] + (b[1] - a[1]) * k / 6 - q.y, u = x * Math.cos(q.yaw) + y * Math.sin(q.yaw), v = -x * Math.sin(q.yaw) + y * Math.cos(q.yaw);
+      if (Math.abs(u) < q.len / 2 && Math.abs(v) < q.width / 2 + 1.45) bad.push(data.stations[sh.station]!.name);
+    }
+  }
+  assert.deepEqual([...new Set(bad)], []);
 });

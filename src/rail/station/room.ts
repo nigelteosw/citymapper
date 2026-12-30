@@ -3,7 +3,7 @@
 import type { Camera } from '../../view/camera.ts';
 import { DEPTH, SAMPLES, type Layer, type Renderer, type Way } from '../../engine/renderer.ts';
 import { SIMPLE } from '../../engine/simple.ts';
-import type { Built, Material, Object3D } from '../../../vendor/sg-mrt/index.js';
+import { Vector3, type Built, type Material, type Object3D } from '../../../vendor/sg-mrt/index.js';
 import { Rooms, within } from './space.ts';
 
 const HEAD = SIMPLE + /* wgsl */`
@@ -133,10 +133,18 @@ interface Draw { sort: Sort; first: number; count: number; base: number; inst: n
 /** Bytes in a corner: place, facing, pattern coordinates, colour, material, joint spacing. */
 const CORNER = 36, /** how far under the ground a floor may lie and still be meant to be on it, and how far roads and grass are lifted off it (m) */ SINK = .9, PAINT = .2, MOST = 24, CARMAX = 48;
 
+/** Write where one copy of a mesh stands, as three rows of four; a hidden one shrinks to nothing. */
+function place(out: Float32Array, at: number, o: Object3D, i: number) {
+  const W = o.matrixWorld.elements, I = o.isInstancedMesh ? o.instanceMatrix!.array : null, b = i * 16; let on = true; for (let q: Object3D | null = o; q; q = q.parent) if (!q.visible) { on = false; break; }
+  for (let row = 0; row < 3; row++) for (let k = 0; k < 4; k++) out[at * 12 + row * 4 + k] = !on ? 0 : I ? W[row]! * I[b + k * 4]! + W[4 + row]! * I[b + k * 4 + 1]! + W[8 + row]! * I[b + k * 4 + 2]! + W[12 + row]! * I[b + k * 4 + 3]! : W[k * 4 + row]!;
+}
+
 export class Room implements Layer {
   readonly plan: Rooms;
   /** The city's own drawing of the station, as `Renderer.away` takes it. */
   readonly away: number;
+  /** Parts that move by themselves: escalator steps, lifts, gates, doors. Each has a run of `placed`, twelve numbers a copy, which `live` keeps up to date. */
+  private movers: { o: Object3D; group: Object3D; first: number; count: number }[] = []; private placed = new Float32Array(0); private clock = 0;
   private r: Renderer; private fleet: Fleet; private built: Built; private draws: Draw[] = []; private bufs: GPUBuffer[] = []; private texs: GPUTexture[] = [];
   private corners!: GPUBuffer; private index!: GPUBuffer; private insts!: GPUBuffer; private st!: GPUBuffer; private carBuf!: GPUBuffer;
   private bind!: GPUBindGroup; private carBind!: GPUBindGroup; private carData = new Float32Array(CARMAX * 12); private cars = 0; private at: readonly number[] = [0, 0, 0];
@@ -164,6 +172,8 @@ export class Room implements Layer {
       l = { buf: buffer('room', new Float32Array([box.x, box.y, box.z, box.w, warm.r, warm.g, warm.b, u['uLevel']!.value, floor.r, floor.g, floor.b, inside, y.x, y.y, 0, 0]), U.UNIFORM), tex: inside && img.data instanceof Uint16Array ? this.flat(img.data, img.width, img.height, 'r16float', 2) : white }; lights.set(key, l); return l;
     };
     const meshes: { o: Object3D; count: number }[] = []; let nv = 0, ni = 0, nn = 0; const geos = new Map<unknown, { first: number; count: number; base: number }>();
+    this.turn(0, null);   // the first turn puts every moving part in its place
+    const groups = new Map<Object3D, Object3D>(); for (const { g } of built.kit.dyn) g.traverse((o) => groups.set(o, g));
     built.root.updateMatrixWorld(true); built.root.traverse((o) => { if (!o.isMesh || !o.geometry!.index.count) return; meshes.push({ o, count: o.isInstancedMesh ? o.count! : 1 }); nn += o.isInstancedMesh ? o.count! : 1; if (!geos.has(o.geometry)) { geos.set(o.geometry, { first: ni, count: o.geometry!.index.count, base: nv }); ni += o.geometry!.index.count; nv += o.geometry!.attributes['position']!.count; } });
     const vb = new ArrayBuffer(nv * CORNER), vf = new Float32Array(vb), vs = new Int8Array(vb), v8 = new Uint8Array(vb), v16 = new Uint16Array(vb), ib = new Uint32Array(ni), inst = new Float32Array(nn * 12);
     // a floor a little under this map's ground would have grass showing through it: lay it on the ground, except in a stairwell
@@ -173,12 +183,11 @@ export class Room implements Layer {
       const A = g.attributes, [p, q, uv, col, mt, sz] = ['position', 'normal', 'uv', 'aCol', 'aM', 'aS'].map((k) => A[k]!.array) as [Float32Array, Int8Array, Float32Array, Uint8Array, Uint8Array, Uint16Array], N = A['position']!.count; ib.set(g.index.array, at.first);
       for (let i = 0; i < N; i++) { const o = (at.base + i) * CORNER, w = o / 4; for (let k = 0; k < 3; k++) { vf[w + k] = p[i * 3 + k]!; vs[o + 12 + k] = q[i * 4 + k]!; } vf[w + 4] = uv[i * 2]!; vf[w + 5] = uv[i * 2 + 1]!; if (flatOnes.has(g) && q[i * 4 + 1]! > 120) vf[w + 1] = onto(vf[w]!, vf[w + 1]!, vf[w + 2]!); for (let k = 0; k < 4; k++) { v8[o + 24 + k] = col[i * 4 + k]!; v8[o + 28 + k] = mt[i * 4 + k]!; } v16[o / 2 + 16] = sz[i * 2]!; v16[o / 2 + 17] = sz[i * 2 + 1]!; }
     }
-    let at = 0;
+    this.placed = inst; let at = 0;
     for (const { o, count } of meshes) {
-      const W = o.matrixWorld.elements, first = at; let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; const s = o.geometry!.boundingSphere;
+      const first = at, group = groups.get(o); if (group) this.movers.push({ o, group, first, count }); let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; const s = o.geometry!.boundingSphere;
       for (let i = 0; i < count; i++, at++) {
-        const I = o.isInstancedMesh ? o.instanceMatrix!.array.subarray(i * 16, i * 16 + 16) : null;
-        for (let row = 0; row < 3; row++) for (let k = 0; k < 4; k++) inst[at * 12 + row * 4 + k] = I ? W[row]! * I[k * 4]! + W[4 + row]! * I[k * 4 + 1]! + W[8 + row]! * I[k * 4 + 2]! + W[12 + row]! * I[k * 4 + 3]! : W[k * 4 + row]!;
+        place(inst, at, o, i);
         for (let row = 0; row < 3; row++) { const b = at * 12 + row * 4, v = inst[b]! * s.center.x + inst[b + 1]! * s.center.y + inst[b + 2]! * s.center.z + inst[b + 3]!; lo[row] = Math.min(lo[row]!, v); hi[row] = Math.max(hi[row]!, v); }
       }
       const mat = o.material!, tex = mat.uniforms['uTex']?.value, sort: Sort = tex ? 'sign' : mat.transparent ? 'glass' : 'solid', light = lightOf(mat), key = id(light) + ':' + (tex ? id(tex) : '');
@@ -210,6 +219,26 @@ export class Room implements Layer {
     this.texs.push(t); return t;
   }
 
+  /** Let time pass for the moving parts: `eye` in the station's own frame, so that those far away can rest; null moves all. */
+  private turn(dt: number, eye: Vector3 | null) { this.clock += dt; for (const f of this.built.kit.ticks) f(dt, this.clock, { eye }); }
+  /** Open the platform doors where a train stands, and shut the others. `trains` holds the middle of each standing train and how far its doors are open, 0 to 1. */
+  berth(trains: readonly (readonly [x: number, y: number, z: number, open: number])[]) {
+    const { m } = this.plan, here = trains.map(([x, y, z, open]) => { const [s, t] = m.in(x, y); return { s, t, y: z - m.ground, open }; });
+    for (const p of this.plan.plan.platforms) for (const q of p.tracks) {
+      const c = Math.cos(p.yaw), n = Math.sin(p.yaw), v = q.edge[12]![1] + q.side * 1.6, s = p.s + c * q.stop - n * v, t = p.t + n * q.stop + c * v;
+      this.built.doors(p.id, q.side, Math.max(0, ...here.map((e) => Math.hypot(e.s - s, e.t - t) < 5 && Math.abs(e.y - p.y) < 3 ? e.open : 0)));
+    }
+  }
+  /** Move escalators, lifts, gates and doors on. True if any part near the eye has moved, so that a new picture is due. */
+  live(dt: number, cam: Camera): boolean {
+    if (!this.pipes) return false; const { m } = this.plan, [s, t] = m.in(cam.eye[0]!, cam.eye[1]!), y = cam.eye[2]! - m.ground; this.turn(dt, new Vector3(s, y, t)); let any = false; const was = new Float32Array(12);
+    for (const { o, group, first, count } of this.movers) {
+      const e = group.matrix.elements; if (Math.hypot(e[12]! - s, e[13]! - y, e[14]! - t) > 60) continue; group.updateMatrixWorld(true); let moved = false;
+      for (let i = 0; i < count; i++) { const k = (first + i) * 12; was.set(this.placed.subarray(k, k + 12)); place(this.placed, first + i, o, i); if (!moved) for (let j = 0; j < 12; j++) if (was[j] !== this.placed[k + j]) { moved = true; break; } }
+      if (moved) { any = true; this.r.device.queue.writeBuffer(this.insts, first * 48, this.placed.buffer as ArrayBuffer, first * 48, count * 48); }
+    }
+    return any;
+  }
   get ready(): boolean { return !!this.pipes; }
   /** Is the view from below the street, where only the station can be seen? */
   holds(cam: Camera): boolean { return !!this.pipes && cam.walk && this.plan.under(cam.eye[0]!, cam.eye[1]!, cam.eye[2]! - 1.7); }

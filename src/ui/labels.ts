@@ -94,11 +94,13 @@ export class Labels {
   }
 
   /** True while names are still fading in or out. Signs follow the ones on the street: green name signs on a post for towns, brown for attractions, line-coloured codes for stations. Schools are plain blue text. */
-  draw(cam: Camera, night: boolean, now = performance.now()): boolean {
+  /** `hide` leaves the page clear: inside a station the city's names would show through its walls. */
+  draw(cam: Camera, night: boolean, hide = false, now = performance.now()): boolean {
     const step = Math.min(1, Math.max(0, now - this.drawn) / 180), first = now - this.drawn > 400 && !this.fades.size; this.drawn = now;
     const dpr = Math.min(devicePixelRatio, 2), W = Math.round(cam.w * dpr), H = Math.round(cam.h * dpr), g = this.g;
     if (this.c.width !== W || this.c.height !== H) { this.c.width = W; this.c.height = H; }
     g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, cam.w, cam.h);
+    if (hide) { this.shown = []; this.fades.clear(); return false; }
     g.textAlign = 'left'; g.textBaseline = 'middle'; g.lineJoin = 'round';
     const small = cam.w <= 700 || cam.h <= 500, most = small ? 16 : 60, boxes: [number, number, number, number][] = [...this.covered], high = cam.cur.dist, budget = small ? 4 : Math.max(5, Math.min(8, cam.w * cam.h / 150000));
     const measure = (font: string, s: string) => { g.font = font; const key = font + s; let w = this.width.get(key); if (w === undefined) this.width.set(key, w = g.measureText(s).width); return w; };

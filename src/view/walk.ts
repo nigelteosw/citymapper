@@ -12,6 +12,8 @@ export interface Space {
   walls(z: number): [number, number, number, number][];
   /** Where buildings do not stand in the way: on its own floors and at its doors. */
   owns(x: number, y: number, z: number): boolean;
+  /** Metres a second, east and north, that the floor carries whoever stands on it: an escalator. */
+  carry(x: number, y: number, z: number): [number, number] | null;
   /** The points to walk by for a click along a way up or down; null for an ordinary click. */
   along(x: number, y: number, z: number, eye: readonly number[], dir: readonly number[]): [number, number][] | null;
 }
@@ -122,7 +124,8 @@ export class Walker {
   stop() { this.target = null; this.next = []; }
   /** Advance a click-to-walk; true while under way. */
   tick(dt: number): boolean {
-    const t = this.target; if (!t) return false;
+    const c = this.space && this.cam.walk && !this.cam.mount && dt > 0 && !Number.isNaN(this.feet) ? this.space.carry(this.cam.goal.x, this.cam.goal.y, this.feet) : null, rode = !!c && this.move(c[0] * dt, c[1] * dt) > 0;
+    const t = this.target; if (!t) return rode;
     const g = this.cam.goal, dx = t[0] - g.x, dy = t[1] - g.y, d = Math.hypot(dx, dy), s = Math.min(d, t[2] * dt);
     if (d < .3) { this.target = null; const n = this.next.shift(); if (n) this.head(...n); }
     else if (this.move(dx / d * s, dy / d * s) < s * .15) this.stop();

@@ -27,7 +27,7 @@ export class Rooms implements Space {
   /** What one stands on at a point, coming from height y: a floor of the station, or the street (`f` null). */
   private stand(s: number, t: number, y: number): { y: number; f: Floor | null } | null {
     const g = this.pave(s, t, y), q = this.w.floorAt(s, t, y, Math.abs(g - y) < .3 && this.door(s, t, 9) ? KERB : UP);
-    if (q && q.y >= y - DOWN && (Number.isNaN(g) || q.y >= g - .4 || y < g - 1.2)) return q;
+    if (q && q.y >= y - DOWN && (Number.isNaN(g) || q.y >= g - .4 || y < g - .4)) return q;
     return !Number.isNaN(g) && g <= y + UP && g >= y - DOWN ? { y: g, f: null } : null;
   }
   private door(s: number, t: number, near: number) { return this.doors.some((e) => Math.hypot(e.top.s - s, e.top.t - t) < near); }
@@ -51,6 +51,12 @@ export class Rooms implements Space {
   /** On the station's floors, or at one of its doors: the walls of the building it stands in do not count. */
   owns(x: number, y: number, z: number): boolean { if (!Number.isNaN(this.floor(x, y, z))) return true; const [s, t] = this.m.in(x, y), h = z - this.m.ground; return this.doors.some((e) => Math.abs(e.top.y - h) < 2 && Math.hypot(e.top.s - s, e.top.t - t) < 5); }
   walls(): [number, number, number, number][] { return []; }
+
+  /** How fast the floor itself carries someone standing there, in metres a second east and north: escalators and moving walkways. Null where it stands still. */
+  carry(x: number, y: number, z: number): [number, number] | null {
+    const [s, t] = this.m.in(x, y), h = z - this.m.ground, f = this.w.floorAt(s, t, h, .3)?.f; if (!f?.carry || !f.from || !f.to) return null;
+    const a = f.to[0] - f.from[0], b = f.to[2] - f.from[2], k = f.carry * (f.rev ? -1 : 1) / (Math.hypot(a, b) || 1), [x0, y0] = this.m.out(0, 0), [x1, y1] = this.m.out(a * k, b * k); return [x1 - x0, y1 - y0];
+  }
 
   /** Where a ray first meets a floor of the station: a spot to walk to. From above, only through an opening in the street. */
   hit(eye: readonly number[], dir: readonly number[], far = 60): [number, number, number] | null { return this.meet(eye, dir, far)?.at ?? null; }

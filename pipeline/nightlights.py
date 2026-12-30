@@ -13,6 +13,7 @@ import geopandas as gpd
 import numpy as np
 import shapely
 from common import *
+from stations import mouths
 
 STEP, YARD, LIT = 35., 95., 42.          # metres between lights along a road, between masts in a yard, and within which a lamp counts as lighting a spot
 BAY, WALK = (28800, 28000, 32400, 31500), 24.            # where waterfront paths are lit, and metres between their lamps
@@ -40,7 +41,7 @@ L = gpd.read_parquet(f'{WORK}/lines.parquet'); A = gpd.read_parquet(f'{WORK}/are
 tags = [json.loads(t) for t in L.tags]; kind = [SIZE.get(str(t.get('highway')).removesuffix('_link'), -1) if t.get('service') != 'parking_aisle' and t.get('lit') != 'no' and not any(t.get(k, 'no') != 'no' for k in ('tunnel', 'bridge', 'covered', 'indoor')) else -1 for t in tags]
 kind = np.array(kind); lines = shapely.force_2d(L.geometry.values[kind >= 0]); kind = kind[kind >= 0]; area = [json.loads(t) for t in A.tags]
 pick = lambda f: A.geometry.values[[bool(f(t)) for t in area]]
-road = shapely.STRtree(shapely.make_valid(np.concatenate([P[k] for k in ('service', 'minor', 'major', 'express')]))); house = shapely.STRtree(gpd.read_parquet(f'{WORK}/footprints.parquet').geometry.values)
+road = shapely.STRtree(shapely.make_valid(np.concatenate([P[k] for k in ('service', 'minor', 'major', 'express')] + [mouths()]))); house = shapely.STRtree(gpd.read_parquet(f'{WORK}/footprints.parquet').geometry.values)
 dark = shapely.STRtree(np.concatenate([P[k] for k in ('forest', 'water', 'tidal', 'wetland', 'abroad')] + [pick(lambda t: t.get('leisure') == 'nature_reserve' or t.get('landuse') == 'cemetery')])); land = shapely.STRtree(np.array(P['land']))
 
 # along the roads

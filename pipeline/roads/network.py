@@ -26,6 +26,7 @@ RC = {'motorway': ('express', 14), 'trunk': ('express', 11), 'motorway_link': ('
 RAILS = ('rail', 'light_rail', 'subway', 'monorail', 'narrow_gauge')
 RANK = dict(path=0, service=1, minor=2, major=3, express=4, rail=5)
 GRADE = dict(service=.12, minor=.09, major=.07, express=.06, rail=.035)
+CLEAR = 7.                          # and how low one may come over a rise in the ground, where smoothing would lay it closer: trains and platforms have streets and halls beneath them
 RISE = dict(rail=9.)                 # usual height of a viaduct; roads take 6.5
 SURFACE = .24                        # top of the ground's road layers, see layer() in src/engine/shaders.ts
 STEP = 12.
@@ -209,7 +210,10 @@ class Network:
                     if deck[b] and comp[b] < 0: comp[b] = comp[k]; q.append(b)
             far.append(m)
         tall = np.where(deck, np.clip((np.array(far + [0.])[comp] - 30) / 70, 0, 1), 0) * rise; H = np.minimum(H, tall)
-        Z = np.where(deck, G + H, G); need = np.full(n, -np.inf)
+        Z = np.where(deck, G + H, G); need = np.full(n, -np.inf); track = np.zeros(n, bool)
+        for i in s.up:
+            if s.cls[i] == 'rail': track[s.idx[i]] = True
+        least = np.where(track & deck, G + np.minimum(np.minimum(H, CLEAR), run * .04), G)
         small = np.zeros(n, bool)
         for i in s.use: small[s.idx[i]] = s.cls[i] == 'service'
         side = s.beside(deck)[:2]
@@ -232,7 +236,7 @@ class Network:
                     hi, lo = np.where(Z[c] > Z[d], c, d), np.where(Z[c] > Z[d], d, c); k = Z[hi] - Z[lo] > .05; k &= (Z[hi] - Z[lo] < 1.5) | s.linked(hi, lo, k); np.maximum.at(Z, lo[k], Z[hi[k]].copy()); Z = s.spread(Z, set(lo[k].tolist()))
             free = deck | (Z > G + .02); free &= ~(ground & deck & (Z <= G + .02))
             a, b = side; high = Z > G + .5; k = (deck[a] != deck[b]) | (high[a] != high[b]) & (small[a] | small[b]); k &= ~s.linked(a, b, k, 300.); side = a[~k], b[~k]      # a ramp is not drawn down to a road beneath it that it never joins
-            Z = s.smooth(Z, free, np.maximum(G, need), side, 25)
+            Z = s.smooth(Z, free, np.maximum(least, need), side, 25)
         Z = s.curve(Z, side)
         s.Z = Z; s.free = free; s.need = need
         s.ways = {i: (s.d[i], s.P[s.idx[i]], Z[s.idx[i]], Z[s.idx[i]] - G[s.idx[i]]) for i in s.use}; s.deep = {i: s.drop[s.idx[i]] for i in s.use}

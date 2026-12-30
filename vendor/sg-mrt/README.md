@@ -6,9 +6,13 @@ from OpenStreetMap (ODbL). `public/licences.txt` carries all the notices and is 
 
 Only the files the stations need were copied. The data and fonts they fetch are in `public/sg-mrt`.
 
-Ours: `index.js`, `index.d.ts`, `base.js`, `base.d.ts` and this file.
+Ours: `index.js`, `index.d.ts`, `base.js`, `base.d.ts`, `js/station/subway.js`, `js/station/mouths.js` and this file.
 
 Changed in theirs:
 
 - `js/station/plan.js`: the option `hold` keeps a buried hall at a given height over its platform, so that hand-fitted openings still fit at our heights.
+- `js/station/plan.js`: a mapped underpass is one corridor, with stairs down its ends and up to the hall from its middle (`subway.js`).
+- `js/station/plan.js`: stairs to the street go to the nearest ground clear of our roads and buildings (`mouths.js`), and a passage always starts inside the hall it leaves.
+- `js/station/plan.js`: the option `streets` gives the street's height where each way in opens.
+- `js/station/ways-out.js`, `js/station/known.js`: the option `subSet` says which escalators and stairs lead from an underpass up to the hall (Tanah Merah: three escalators and stairs).
 - `js/parts/sign-core.js`, `js/parts/sign-maps.js`: fonts and data come from `base.js`, so that they are found wherever the map is published.

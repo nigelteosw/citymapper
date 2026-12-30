@@ -79,6 +79,18 @@ async function start() {
   let touched = performance.now();
   for (const k of ['pointermove', 'pointerdown', 'wheel', 'keydown'] as const) addEventListener(k, () => { touched = performance.now(); if (rail) wake(); }, { passive: true, capture: true });
 
+  const inUse = (now: number) => now - touched < (cam.walk ? 180_000 : 30_000);
+  /** With no train in view no frames are asked for, but the trains out of view go on, twice a second and undrawn, until one arrives. */
+  let expecting = false;
+  function expect() {
+    if (expecting || !rail) return; expecting = true;
+    setTimeout(() => {
+      expecting = false; if (running || !rail || document.hidden || !inUse(performance.now())) return;
+      let seen = false; for (let i = 0; i < 5; i++) seen = rail.advance(.1, cam) || seen;
+      if (seen) wake(); else expect();
+    }, 500);
+  }
+
   // Frames are drawn only while something changes. While moving, the picture is as good as the GPU can keep up with; at rest it is always full.
   function frame(now: number) { try { step(now); } catch (e) { running = false; throw e; } }   // one bad frame must not stop later ones
   function step(now: number) {
@@ -86,26 +98,28 @@ async function start() {
     if (r.inflight > 1) { requestAnimationFrame(frame); return; }   // the GPU is behind: queueing more would only add lag
     const gap = now - last, dt = Math.max(0, Math.min(.1, gap / 1000)); last = now;
     drive?.advance(dt); const more = loader.land(), walking = walker.tick(dt), moving = cam.update(dt) || walking, must = moving || dirty;
-    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), railing = !!rail && (now - touched < (cam.walk ? 180_000 : 30_000)) && rail.advance(dt, cam), live = driving || sailing || railing;   // something that moves is in sight, so frames go on while the view rests
+    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), railing = !!rail && inUse(now) && rail.advance(dt, cam), live = driving || sailing || railing;   // something that moves is in sight, so frames go on while the view rests
     if (must || live && !r.smooth) {
       dirty = false; frames++; let again = more;
       if (cam.walk && !cam.mount) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
       if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); void settled(); void rails(); }
       if (moving) { idle = 0; touched = now; if (resting) { resting = false; pace.begin(); } else pace.frame(gap, r.took); r.scale = pace.scale; r.smooth = pace.sharp; }
-      r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0); document.body.classList.toggle('under', r.inside); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
+      r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0, indoors()); document.body.classList.toggle('under', r.inside); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
       if (moving && now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
     } else if ((driving || ships?.due || railing && rail!.due) && live && now - shown > (driving ? calmly : Math.max(calmly, 30))) { shown = now; r.animate(cam); }
-    if (!must && fading) fading = labels.draw(cam, r.sun[2] < 0);
+    if (!must && fading) fading = labels.draw(cam, r.sun[2] < 0, indoors());
     if (must) idle = Math.min(idle, 10); else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
     else if (++idle === 8) { resting = true; if (!r.smooth) { r.scale = 1; r.smooth = true; dirty = true; } }
-    const on = moving || dirty || fading || idle < 10; if (on || live) requestAnimationFrame(frame); else running = false;
+    const on = moving || dirty || fading || idle < 10; if (on || live) requestAnimationFrame(frame); else { running = false; expect(); }
     if (!on && idle < 99) { idle = 99;   // just come to rest
       fps = 0; loader.look(); void lamps(); void farms(); void settled(); void rails(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
   }
   /** Moving traffic, while it is switched on. At rest it is drawn at most 60 times a second, or 30 on a phone, to spare the battery. */
   let cars: Vehicles | undefined, ships: Sailing | undefined, moored: Moored | undefined, shown = 0; const calmly = matchMedia('(pointer: coarse)').matches ? 30 : 12;
   const eye = () => { const [x, y, z] = cam.eye, l = Math.hypot(cam.fwd[0], cam.fwd[1]) || 1; return { x, y, z: z - terrain.at(x, y), dx: cam.fwd[0] / l, dy: cam.fwd[1] / l, wide: Math.atan(Math.tan(cam.fov / 2) * cam.w / cam.h), px: cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)) }; };
+  /** In a station, below the street or in a hall on it: the city's names would show through its walls. */
+  const indoors = () => r.inside || cam.walk && !!rail?.inside && !Number.isNaN(rail.inside.plan.floor(cam.goal.x, cam.goal.y, walker.feet));
   let barHtml = '';
   /** Name what is in view, and draw a scale bar for the middle of the screen. */
   function place() {
@@ -352,7 +366,7 @@ async function start() {
     carsBtn.disabled = false;
   }
   // --- at sea. Fish farms are part of the city and come with the lamps. Ships are fetched when switched on, and dropped when switched off.
-  // --- rail. Above-ground trains run on the solved track, underground lines appear as a cutaway with their trains.
+  // --- rail. Above-ground trains run on the solved track, underground ones are seen only from their stations.
   /** Below the street in a station: back up to the nearest way out. */
   const surface = () => {
     const room = rail?.inside, g = cam.goal; if (!cam.walk || !room?.plan.under(g.x, g.y, walker.feet)) return;
@@ -394,7 +408,7 @@ async function start() {
     <h3>Building heights</h3><table>${m.heightSources.map((n, i) => `<tr><td>${HEIGHT_SOURCES[i]}</td><td>${(n / tot * 100).toFixed(0)}%</td></tr>`).join('')}</table>
     <h3>Data, by date last updated</h3><table>${m.sources.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
     <p><small>The Master Plan layer is <a href="https://data.gov.sg/datasets/d_7a03324bed531cdff76a16239b0e84e1/view" target="_blank" rel="noreferrer">URA's Master Plan 2025 land use, with amendments</a>. It is indicative, drawn here on a 5 m grid. For decisions, check <a href="https://eservice.ura.gov.sg/maps/index.html?service=mp" target="_blank" rel="noreferrer">URA's own map</a>.</small></p>
-    <h3>What is illustrative</h3><p>Vehicles are simulated, not live: they keep to mapped lanes, speed limits, traffic lights and pedestrian crossings. Street lamps and traffic lights stand where LTA records them, or at the nearest edge of the road drawn there; their height and style are typical, and the lights' timings are made up. Where LTA has no lamps, as on Sentosa, in the ports and on private roads, their places are guessed too.</p><p>Ships and boats are illustrative too, and do not follow real vessels. Anchorages, ferry lines, marinas, fish farms and bases are where OpenStreetMap maps them; which vessels are there is made up, and the patrols and tours follow invented courses.</p><p>MRT and LRT routes, stations and station exits come from OpenStreetMap and LTA. Trains are simplified models of each stock, and their timings, stopping times and which stock runs a trip are illustrative, not a timetable. Underground tunnels and trains are shown as a translucent cutaway; their depths follow the mapped layer and are guesses, not surveyed.</p><p>Road edges and lane markings are LTA's survey where it has them. Bridge heights and tunnel depths are worked out from what crosses what, not surveyed. Windows and most trees are generated from the data. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
+    <h3>What is illustrative</h3><p>Vehicles are simulated, not live: they keep to mapped lanes, speed limits, traffic lights and pedestrian crossings. Street lamps and traffic lights stand where LTA records them, or at the nearest edge of the road drawn there; their height and style are typical, and the lights' timings are made up. Where LTA has no lamps, as on Sentosa, in the ports and on private roads, their places are guessed too.</p><p>Ships and boats are illustrative too, and do not follow real vessels. Anchorages, ferry lines, marinas, fish farms and bases are where OpenStreetMap maps them; which vessels are there is made up, and the patrols and tours follow invented courses.</p><p>MRT and LRT routes, stations and station exits come from OpenStreetMap and LTA. Trains are simplified models of each stock, and their timings, stopping times and which stock runs a trip are illustrative, not a timetable. Underground trains are seen from their stations; how deep they run is a guess from the mapped layer, not surveyed.</p><p>Road edges and lane markings are LTA's survey where it has them. Bridge heights and tunnel depths are worked out from what crosses what, not surveyed. Windows and most trees are generated from the data. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
     <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typefaces: Hanken Grotesk and, on the town signs, Alegreya Sans (SIL Open Font License). Stations use code from <a href="https://github.com/satviksinha/sg-mrt" target="_blank" rel="noreferrer">sg-mrt</a>, © 2026 Satvik Sinha (MIT). <a href="${import.meta.env.BASE_URL}licences.txt" target="_blank">All licences</a>.</small></p>`;
   $('about').onclick = () => info.showModal();
 

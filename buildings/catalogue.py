@@ -66,15 +66,20 @@ class Skyscraper(ShoppingMall):
 
 @dataclass(eq=False)
 class Bridge:
-    """make(line, width, ground) builds it along its centre line, an array of x, y and deck height. ground(x, y) is the height of the land."""
+    """make(line, width, ground) builds it along its centre line, an array of x, y and deck height. ground(x, y) is the height of the land.
+    With ways, make is given a list of such lines, one for each of them."""
     name: str
     make: Callable
     year: int
     where: str
-    wide: float                                   # of the deck
+    wide: Any                                     # of the deck, or a function of its centre line giving the width at each point
     level: float | None = None                    # deck height over water. None: that of an ordinary footbridge
     straight: bool = False                        # runs level from hilltop to hilltop
+    profile: Callable | None = None               # heights of the deck: profile(centre line, ground below it, roads below it as (distance, height), height at the start, at the end), the last two None where it meets the land
+    ways: tuple = ()                              # OpenStreetMap ids of its parts where its name does not say: (main line, side branch, ...), each the ids that follow one another
+    clear: float = 16.                            # how far trees keep from it
 
+    def width(self, line): return self.wide(line) if callable(self.wide) else self.wide
     def build(self, line, ground=lambda x, y: 0.): return self.make(line, self.wide, ground)
 
 

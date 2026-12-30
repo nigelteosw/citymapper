@@ -15,7 +15,10 @@ const L: Record<string, [number, number, number, number, number]> = {
   Fort_Canning_Centre: [103.84679, 1.29521, 180, 250, 22], Fort_Canning_Gate: [103.84585, 1.29497, 130, 14, 12], CHIJMES: [103.85187, 1.29527, 150, 60, 28],
   Bugis_Junction: [103.85593, 1.29985, 190, 300, 14], Chinese_Cultural_Centre: [103.84952, 1.27583, 190, 300, 12],
   Supreme_Court: [103.8507, 1.29041, 210, 320, 22], National_Library: [103.85425, 1.2976, 320, 140, 20], Old_Airport_Road_Food_Centre: [103.8858, 1.30826, 180, 320, 18],
-  Henderson_Waves: [103.81546, 1.27623, 300, 30, 18],
+  Henderson_Waves: [103.81546, 1.27623, 260, 20, 12], Henderson_Waves_North: [103.81546, 1.27623, 230, 215, 10], Alexandra_Arch: [103.8024, 1.2801, 150, 190, 10], Alexandra_Arch_South: [103.8024, 1.2801, 150, 20, 14],
+  Forest_Walk: [103.8033, 1.2801, 230, 330, 35], Forest_Walk_Terraces: [103.8093, 1.2787, 220, 20, 35], Canopy_Walk: [103.79355, 1.2809, 220, 230, 25],
+  SkyVille: [103.8099, 1.2956, 420, 328, 16], SkyVille_north: [103.8099, 1.2968, 420, 190, 12],
+  Stephen_Riady_Centre: [103.77255, 1.30462, 190, 240, 17], Stephen_Riady_Centre_Entrance: [103.77190, 1.30420, 90, 45, 22], Stephen_Riady_Centre_Above: [103.77245, 1.30455, 290, 0, 60],
   Pinnacle: [103.8413, 1.2771, 520, 60, 16], UOB_Plaza: [103.8505, 1.2855, 750, 200, 12],
 };
 const svy = (lon: number, lat: number) => execFileSync('.venv/bin/python', ['-c', `from pyproj import Transformer as T;print(*T.from_crs(4326,3414,always_xy=True).transform(${lon},${lat}))`], { encoding: 'utf8' }).trim().split(' ').map(Number);

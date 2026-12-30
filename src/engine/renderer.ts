@@ -171,12 +171,12 @@ export class Renderer {
   layerBind(layout: GPUBindGroupLayout, own: GPUBuffer[]): GPUBindGroup {
     return this.device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: this.viewBuf, size: 224 } }, { binding: 1, resource: { buffer: this.sceneBuf } }, { binding: 2, resource: this.shadows }, { binding: 3, resource: this.shadowSampler }, ...own.map((buffer, i) => ({ binding: 4 + i, resource: { buffer } }))] });
   }
-  /** One pipeline for each vertex function and way of drawing. Colours are premultiplied; those without cover add light. `light` is the entry that is only light, and so hides nothing. */
-  async layerPipes(module: GPUShaderModule, layout: GPUBindGroupLayout, entries: string[], cull: boolean, light = -1): Promise<Record<Way, GPURenderPipeline[]>> {
-    const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, pipes = (count: number, depthWrite = true) => Promise.all(entries.map((entryPoint, i) => this.device.createRenderPipelineAsync({
-      layout: this.device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module, entryPoint }, fragment: { module, entryPoint: 'fs', targets: [{ format: this.fmt, blend: { color: blend, alpha: blend } }] },
+  /** One pipeline for each vertex function and way of drawing. Unless `blend` says otherwise, colours are premultiplied and those without cover add light. `light` is the entry that is only light, and so hides nothing. */
+  async layerPipes(module: GPUShaderModule, layout: GPUBindGroupLayout, entries: string[], cull: boolean, light = -1, blend?: GPUBlendState): Promise<Record<Way, GPURenderPipeline[]>> {
+    const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, pipes = (count: number, depthWrite = true) => Promise.all(entries.map((entryPoint, i) => this.device.createRenderPipelineAsync({
+      layout: this.device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module, entryPoint }, fragment: { module, entryPoint: 'fs', targets: [{ format: this.fmt, blend: blend ?? { color: over, alpha: over } }] },
       primitive: { cullMode: cull ? 'back' : 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: depthWrite && i !== light, depthCompare: 'greater-equal' } })));
-    const [quick, smooth, over] = await Promise.all([pipes(1), pipes(SAMPLES), pipes(SAMPLES, false)]); return { quick, smooth, over };
+    const [quick, smooth, kept] = await Promise.all([pipes(1), pipes(SAMPLES), pipes(SAMPLES, false)]); return { quick, smooth, over: kept };
   }
   /** What a layer drawn over the kept picture needs to put the city's depth back: draw the same corners again with this. The cost is only the pixels it covers. */
   mendPipe(module: GPUShaderModule, layout: GPUBindGroupLayout, entryPoint: string, cull: boolean): Promise<GPURenderPipeline> {

@@ -10,7 +10,8 @@ const UP = .55, DOWN = 1.3, SUNK = .6;
 const BRUSH = .12;
 /** Highest step from the pavement onto a way in, whose own steps were drawn for a slightly different street (m). */
 const KERB = 1.25;
-const within = (r: P2[], x: number, y: number) => { let c = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const a = r[i]!, b = r[j]!; if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
+/** Is a point inside a ring? */
+export const within = (r: P2[], x: number, y: number) => { let c = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const a = r[i]!, b = r[j]!; if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
 
 export class Rooms implements Space {
   readonly plan: StationPlan; readonly m: ReturnType<typeof mapOf>;

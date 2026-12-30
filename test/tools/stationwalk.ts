@@ -1,15 +1,8 @@
-// Walks our own walking layer from the street at each exit to every platform. node test/tools/stationwalk.ts [--part=1/8] [--keep=none|exits|all] [slug ...]
-import { load } from './stationdata.ts'; import { plan as lay } from '../../src/rail/station/refit.ts'; import { Rooms } from '../../src/rail/station/space.ts';
-const { kit, net, facts, rail, ground } = await load(), data = rail(), args = process.argv.slice(2), only = args.filter((a) => !a.startsWith('--')), [part, of] = (args.find((a) => a.startsWith('--part='))?.slice(7) ?? '1/1').split('/').map(Number) as [number, number], keep = args.find((a) => a.startsWith('--keep='))?.slice(7) as 'exits' | undefined; let bad = 0, n = 0;
+// Which stations cannot be walked whole from the street. node test/tools/stationwalk.ts [--part=1/8] [--keep=level|middle|exits|all] [slug ...]
+import { load } from './stationdata.ts'; import { unreached } from './flood.ts'; import { plan as lay, type Keep } from '../../src/rail/station/refit.ts'; import { Rooms } from '../../src/rail/station/space.ts';
+const { kit, net, facts, rail, ground } = await load(), data = rail(), args = process.argv.slice(2), only = args.filter((a) => !a.startsWith('--')), arg = (k: string) => args.find((a) => a.startsWith(`--${k}=`))?.split('=')[1], [part, of] = (arg('part') ?? '1/1').split('/').map(Number) as [number, number], keep = arg('keep') as Keep | undefined; let bad = 0, n = 0;
 for (const slug of (only.length ? only : Object.keys(net.stations)).filter((_, i) => i % of === part - 1)) {
-  let fitted; try { fitted = lay(kit, net, facts, slug, data.routes, ground, ...(keep ? [keep] : [])); } catch (e) { bad++; console.log(slug, 'CRASH', (e as Error).message); continue; } const { net: fit, plan } = fitted, k = new kit.Kit({ text: new kit.Text() }); kit.draw(k, plan, { network: fit, facts }); const R = new Rooms(plan, k, (x, y) => ground(x, y), ground), miss: string[] = []; n++;
-  const goals = plan.platforms.flatMap((p) => p.tracks.map((t) => { const off = t.edge[12]![1], v = off - t.side * 2.6, u = t.stop + 1.5; return { id: `${p.id}/${t.side}`, s: p.s + Math.cos(p.yaw) * u - Math.sin(p.yaw) * v, t: p.t + Math.sin(p.yaw) * u + Math.cos(p.yaw) * v, z: p.y + plan.ground }; }));
-  for (const e of plan.exits) { if (e.lost || e.style === 'over' || e.style === 'lift') continue; const out = e.style === 'door' ? -1 : 6, [x0, y0] = R.m.out(e.top.s + Math.cos(e.top.yaw) * out, e.top.t + Math.sin(e.top.yaw) * out), z0 = e.style === 'door' ? R.floor(x0, y0, e.top.y + plan.ground + .3) : ground(x0, y0);
-    // a flood in quarter-metre steps on the station's own grid, with the walker's own rule for each step
-    const key = (i: number, j: number, z: number) => `${i},${j},${Math.round(z / 1.5)}`, seen = new Set<string>(), Q: [number, number, number][] = [[0, 0, z0]], left = new Set(goals.map((g) => g.id)); seen.add(key(0, 0, z0));
-    for (let q = 0; q < Q.length && q < 260000 && left.size; q++) { const [i, j, z] = Q[q]!, x = x0 + i * .3, y = y0 + j * .3, [s, t] = R.m.in(x, y); for (const g of goals) if (left.has(g.id) && Math.abs(g.z - z) < .4 && Math.hypot(g.s - s, g.t - t) < 1.2) left.delete(g.id);
-      for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]] as const) { if (Math.hypot(i + a, j + b) > 30 && Number.isNaN(R.floor(x, y, z))) continue; const h = R.tread(x, y, x + a * .3, y + b * .3, z), w = h === undefined ? ground(x + a * .3, y + b * .3) : h; if (Number.isNaN(w)) continue; const c = key(i + a, j + b, w); if (!seen.has(c)) { seen.add(c); Q.push([i + a, j + b, w]); } } }
-    if (left.size) miss.push(`${e.id}(${e.style}, step ${(e.top.y + plan.ground - z0).toFixed(1)}, ${seen.size}) misses ${[...left].join(' ')}`); }
-  if (miss.length) { bad++; console.log(slug, miss.join(' | ')); }
+  n++; const { net: fit, plan } = lay(kit, net, facts, slug, data.routes, ground, ...(keep ? [keep] : [])), k = new kit.Kit({ text: new kit.Text() }); kit.draw(k, plan, { network: fit, facts });
+  const miss = unreached(new Rooms(plan, k, (x, y) => ground(x, y), ground), ground); if (miss.length) { bad++; console.log(slug, '|', miss.join(' | ')); }
 }
-console.log(`${n} stations, ${bad} with an exit that does not reach every platform`);
+console.log(`${n} stations, ${bad} with a way in that does not reach every platform`);

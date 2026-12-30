@@ -18,10 +18,10 @@ export interface Built { root: Object3D; kit: Kit; plan: StationPlan; spots: Rec
 export function planStation(slug: string, net: Net, facts: Facts, options?: { hold?: Record<string, number> }): StationPlan;
 export function useLines(lines: unknown[]): void; export const LINES: unknown[];
 export function useData(net: Net, facts: Facts): void;
-export function buildStationSliced(plan: StationPlan, o: { network: Net; facts: Facts; shell?: boolean }): Promise<Built>;
-export function buildStation(plan: StationPlan, o: { network: Net; facts: Facts; shell?: boolean }): Built;
+export function buildStationSliced(plan: StationPlan, o: { network: Net; facts: Facts }): Promise<Built>;
+export function buildStation(plan: StationPlan, o: { network: Net; facts: Facts }): Built;
 export function buildShell(plan: StationPlan, detail?: 'near' | 'far'): Omit<Built, 'spots'>;
-export function draw(kit: Kit, plan: StationPlan, o: { network: Net; facts: Facts; shell?: boolean }): Omit<Built, 'root' | 'kit' | 'dispose'>;
+export function draw(kit: Kit, plan: StationPlan, o: { network: Net; facts: Facts }): Omit<Built, 'root' | 'kit' | 'dispose'>;
 export function check(plan: StationPlan, kit: Kit): { bad: string[] }; export function reach(plan: StationPlan, kit: Kit): { bad: string[]; n: number };
 export const Kit: new (o?: { text?: unknown }) => Kit; export const Text: new () => { pages: unknown[]; dispose(): void };
 export function doorOffsets(line: string): number[]; export function trainLength(line: string): number;

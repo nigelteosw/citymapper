@@ -4,7 +4,7 @@ import type { Camera } from '../../view/camera.ts';
 import { DEPTH, SAMPLES, type Layer, type Renderer, type Way } from '../../engine/renderer.ts';
 import { SIMPLE } from '../../engine/simple.ts';
 import type { Built, Material, Object3D } from '../../../vendor/sg-mrt/index.js';
-import { Rooms } from './space.ts';
+import { Rooms, within } from './space.ts';
 
 const HEAD = SIMPLE + /* wgsl */`
 struct St { at: vec4f, turn: vec4f, cuts: array<vec4f, 48> }   // origin x, y and ground height, how many cuts; cos, sin, alone; then for each cut: middle and height, half sizes and turn
@@ -131,17 +131,19 @@ export interface Fleet { shapesBuf: GPUBuffer; maxVerts: number; cars(): { data:
 type Sort = 'solid' | 'sign' | 'glass';
 interface Draw { sort: Sort; first: number; count: number; base: number; inst: number; n: number; bind: GPUBindGroup; x: number; y: number; z: number; r: number; street: boolean; down: boolean }
 /** Bytes in a corner: place, facing, pattern coordinates, colour, material, joint spacing. */
-const CORNER = 36, MOST = 24, CARMAX = 48;
+const CORNER = 36, /** how far under the ground a floor may lie and still be meant to be on it, and how far roads and grass are lifted off it (m) */ SINK = .9, PAINT = .2, MOST = 24, CARMAX = 48;
 
 export class Room implements Layer {
   readonly plan: Rooms;
+  /** The city's own drawing of the station, as `Renderer.away` takes it. */
+  readonly away: number;
   private r: Renderer; private fleet: Fleet; private built: Built; private draws: Draw[] = []; private bufs: GPUBuffer[] = []; private texs: GPUTexture[] = [];
   private corners!: GPUBuffer; private index!: GPUBuffer; private insts!: GPUBuffer; private st!: GPUBuffer; private carBuf!: GPUBuffer;
   private bind!: GPUBindGroup; private carBind!: GPUBindGroup; private carData = new Float32Array(CARMAX * 12); private cars = 0; private at: readonly number[] = [0, 0, 0];
   private pipes?: Record<'quick' | 'smooth', Record<Sort | 'down' | 'downSign' | 'cars', GPURenderPipeline>>;
 
-  constructor(r: Renderer, built: Built, plan: Rooms, bare: (x: number, y: number) => number, fleet: Fleet, wake: () => void) {
-    this.r = r; this.fleet = fleet; this.built = built; this.plan = plan; const { device } = r, U = GPUBufferUsage, m = plan.m;
+  constructor(r: Renderer, built: Built, plan: Rooms, bare: (x: number, y: number) => number, fleet: Fleet, away: number, wake: () => void) {
+    this.away = away; this.r = r; this.fleet = fleet; this.built = built; this.plan = plan; const { device } = r, U = GPUBufferUsage, m = plan.m;
     const buffer = (label: string, data: ArrayBufferView<ArrayBuffer>, usage: number) => { const b = device.createBuffer({ label, size: Math.max(64, Math.ceil(data.byteLength / 4) * 4), usage: usage | U.COPY_DST }); device.queue.writeBuffer(b, 0, data.buffer, data.byteOffset, data.byteLength & ~3); this.bufs.push(b); return b; };
     const both = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, uni = { type: 'uniform' as const }, sto = { type: 'read-only-storage' as const };
     // --- openings in the street
@@ -164,9 +166,12 @@ export class Room implements Layer {
     const meshes: { o: Object3D; count: number }[] = []; let nv = 0, ni = 0, nn = 0; const geos = new Map<unknown, { first: number; count: number; base: number }>();
     built.root.updateMatrixWorld(true); built.root.traverse((o) => { if (!o.isMesh || !o.geometry!.index.count) return; meshes.push({ o, count: o.isInstancedMesh ? o.count! : 1 }); nn += o.isInstancedMesh ? o.count! : 1; if (!geos.has(o.geometry)) { geos.set(o.geometry, { first: ni, count: o.geometry!.index.count, base: nv }); ni += o.geometry!.index.count; nv += o.geometry!.attributes['position']!.count; } });
     const vb = new ArrayBuffer(nv * CORNER), vf = new Float32Array(vb), vs = new Int8Array(vb), v8 = new Uint8Array(vb), v16 = new Uint16Array(vb), ib = new Uint32Array(ni), inst = new Float32Array(nn * 12);
+    // a floor a little under this map's ground would have grass showing through it: lay it on the ground, except in a stairwell
+    const flatOnes = new Set(meshes.filter((q) => !q.o.isInstancedMesh && q.o.matrixWorld.elements.every((v, i) => Math.abs(v - (i % 5 ? 0 : 1)) < 1e-6)).map((q) => q.o.geometry));
+    const onto = (s: number, y: number, t: number) => { if (y > 3 || y < -9) return y; const [px, py] = m.out(s, t), z = bare(px, py) - m.ground; return y > z + PAINT || y < z - SINK || cuts.some((c) => within(c.ring, s, t)) ? y : z + PAINT; };
     for (const [g, at] of geos as Map<NonNullable<Object3D['geometry']>, { first: number; count: number; base: number }>) {
       const A = g.attributes, [p, q, uv, col, mt, sz] = ['position', 'normal', 'uv', 'aCol', 'aM', 'aS'].map((k) => A[k]!.array) as [Float32Array, Int8Array, Float32Array, Uint8Array, Uint8Array, Uint16Array], N = A['position']!.count; ib.set(g.index.array, at.first);
-      for (let i = 0; i < N; i++) { const o = (at.base + i) * CORNER, w = o / 4; for (let k = 0; k < 3; k++) { vf[w + k] = p[i * 3 + k]!; vs[o + 12 + k] = q[i * 4 + k]!; } vf[w + 4] = uv[i * 2]!; vf[w + 5] = uv[i * 2 + 1]!; for (let k = 0; k < 4; k++) { v8[o + 24 + k] = col[i * 4 + k]!; v8[o + 28 + k] = mt[i * 4 + k]!; } v16[o / 2 + 16] = sz[i * 2]!; v16[o / 2 + 17] = sz[i * 2 + 1]!; }
+      for (let i = 0; i < N; i++) { const o = (at.base + i) * CORNER, w = o / 4; for (let k = 0; k < 3; k++) { vf[w + k] = p[i * 3 + k]!; vs[o + 12 + k] = q[i * 4 + k]!; } vf[w + 4] = uv[i * 2]!; vf[w + 5] = uv[i * 2 + 1]!; if (flatOnes.has(g) && q[i * 4 + 1]! > 120) vf[w + 1] = onto(vf[w]!, vf[w + 1]!, vf[w + 2]!); for (let k = 0; k < 4; k++) { v8[o + 24 + k] = col[i * 4 + k]!; v8[o + 28 + k] = mt[i * 4 + k]!; } v16[o / 2 + 16] = sz[i * 2]!; v16[o / 2 + 17] = sz[i * 2 + 1]!; }
     }
     let at = 0;
     for (const { o, count } of meshes) {
@@ -193,7 +198,7 @@ export class Room implements Layer {
       primitive: { cullMode: cull ? 'back' : 'none', frontFace: 'ccw' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: write, depthCompare: 'greater-equal', depthBias: bias, depthBiasSlopeScale: bias ? 2 : 0 } });
     const set = async (count: number) => { const [solid, sign, glass, down, downSign, cars] = await Promise.all([make(count, 'fsRoom', false, true), make(count, 'fsSign', true, true, true, 2), make(count, 'fsGlass', true, false, false), make(count, 'fsDown', false, true), make(count, 'fsDownSign', true, true, true, 2),
       device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [carLayout] }), vertex: { module: carModule, entryPoint: 'vs' }, fragment: { module: carModule, entryPoint: 'fsRoom', targets: [{ format: r.fmt }] }, primitive: { cullMode: 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' } })]); return { solid, sign, glass, down, downSign, cars }; };
-    void Promise.all([set(1), set(SAMPLES)]).then(([quick, smooth]) => { this.pipes = { quick, smooth }; wake(); }).catch(console.error);
+    void Promise.all([set(1), set(SAMPLES)]).then(([quick, smooth]) => { this.pipes = { quick, smooth }; r.away = away; wake(); }).catch(console.error);
   }
   private flat(data: Uint8Array | Uint16Array, w: number, h: number, format: GPUTextureFormat, bytes: number): GPUTexture {
     const t = this.r.device.createTexture({ size: [w, h], format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST }); this.r.device.queue.writeTexture({ texture: t }, data as Uint8Array<ArrayBuffer>, { bytesPerRow: w * bytes }, [w, h]); this.texs.push(t); return t;

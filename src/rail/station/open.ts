@@ -4,11 +4,12 @@ import { buildStationSliced, LINES, planStation, useLines, type Facts, type Net,
 import { BASE } from '../../../vendor/sg-mrt/base.js';
 import type { Renderer } from '../../engine/renderer.ts';
 import type { RailData } from '../rail.ts';
-import { plan as lay, plain, settle, slugs } from './refit.ts';
+import { mapOf, plan as lay, plain, settle, slugs } from './refit.ts';
 import { Room, type Fleet } from './room.ts';
 import { Rooms } from './space.ts';
 
-export interface Ground { /** the ground itself */ bare(x: number, y: number): number; /** what is underfoot near a height: ground, bridge or road */ street(x: number, y: number, z: number): number }
+export interface Ground { /** the ground itself */ bare(x: number, y: number): number; /** what is underfoot near a height: ground, bridge or road */ street(x: number, y: number, z: number): number;
+  /** the city's own buildings for a station, to put away while it is drawn */ marked(mark: string, x: number, y: number): Promise<number> }
 useLines(LINES);
 const SETS = ['NS', 'EW', 'NE', 'CC', 'DT', 'TE', 'LRT'];
 let kept: Promise<{ net: Net; facts: Facts }> | undefined;
@@ -21,7 +22,7 @@ export async function openStation(r: Renderer, data: RailData, station: number, 
   const { net, facts } = await files(), slug = slugs(net).get(plain(data.stations[station]!.name)); if (!slug) return null;
   let p = plans.get(slug); if (!p) { p = lay({ planStation }, net, facts, slug, data.routes, ground.bare); plans.set(slug, p); }
   // built in slices, so the picture keeps moving; the fonts for the signs are fetched on the way
-  const built = await buildStationSliced(p.plan, { network: p.net, facts });
+  const away = await ground.marked(`mrt:${slug}`, ...mapOf(p.plan).origin).catch(() => 0), built = await buildStationSliced(p.plan, { network: p.net, facts });
   settle(data, station, p.plan);
-  return new Room(r, built, new Rooms(p.plan, built.kit, ground.street, ground.bare), ground.bare, fleet, wake);
+  return new Room(r, built, new Rooms(p.plan, built.kit, ground.street, ground.bare), ground.bare, fleet, away, wake);
 }

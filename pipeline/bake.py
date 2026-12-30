@@ -14,6 +14,7 @@ import sites
 import skins
 from roads import passages
 import exits
+import stations
 import viaducts
 from split import BAKED, pack
 import numpy as np
@@ -204,10 +205,11 @@ def init():
     DM = np.r_[[d[0] for d in G['decks']], SX['mat']]; global DI, MT, SP; DI = np.r_[np.array([d[2] for d in G['decks']], 'u4'), np.zeros(len(SX['mat']), 'u4')]; global FAR; FAR = np.r_[np.zeros(len(G['decks']), bool), SX['far']]
     MT = np.floor((G['marks'][0].mean(1) - [X0, Y0]) / TILE).astype(int); SP = list(sites.bridges(SX['named'], TERR)); D = np.concatenate([np.array([d[1] for d in G['decks']]), SX['tris']]); G['D'] = D
     DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
-    PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TR = TR[away_from_exits(TR[:, :2])]; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
+    PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TR = TR[away_from_exits(TR[:, :2])]; TR = TR[stations.Stations(B).clear(TR[:, :2])]; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
     shapely.prepare(G['SG'])
     global ROOT_, TOP; ROOT_ = np.where(B.parent.values >= 0, B.parent.values, np.arange(len(B))); TOP = np.zeros(len(B)); np.maximum.at(TOP, ROOT_, np.where(B.keep.values, B.h.values, 0))      # the building each part belongs to, and how high that is
     global HO; HO = shapely.STRtree(G['holes'])
+    global MRT; MRT = stations.Stations(B)
     global PASS; PASS = pickle.load(open(f'{WORK}/passages.pkl', 'rb'))
     global SCHOOL, SCHOOLS; SCHOOLS = gpd.read_file(f'{WORK}/schools.gpkg'); SCHOOLS = SCHOOLS.iloc[np.argsort(SCHOOLS.area)].reset_index(drop=True); SCHOOL = shapely.STRtree(SCHOOLS.geometry.values)   # smallest grounds first
 
@@ -255,7 +257,16 @@ def bake(ij):
     rows = rows[np.argsort(morton((cen[:, 0] - s.x) / 16, (cen[:, 1] - s.y) / 16))] if len(rows) else rows
     W, WZ0, WZ1, WB, WL, RT, RB, RL = [[] for _ in range(8)]; halls = []
     bl.append((0x8f8d88 | KIND.index('infra') << 24, 0x8f8d88 | 4 << 24, 0, 0)); meta.append(0)
-    for r in rows:
+    own_, rest = MRT.rows((i, j), rows)                               # each station first, with the small buildings over its entrances straight after it
+    for r in [x for k, rs in own_ for x in (('open', k), *rs, ('shut', k))] + list(rest):
+        if isinstance(r, tuple):
+            k = r[1]
+            if r[0] == 'shut': meta[since:] = [list(MRT.where[k])] * (len(meta) - since); continue
+            since = len(meta); lead = MRT.list[k]; when = int(round(lead['ground'] * 10 + 600)) << 16
+            for rgb, tr, lod in MRT.parts[k]:
+                RT.append(tr); RB += [len(bl)] * len(tr); RL += [lod] * len(tr)
+                bl.append((rgb | KIND.index('transport') << 24 | 3 << 30, rgb | 3 << 24 | 1 << 30, int(round((MRT.top(k) - lead['ground']) * 10)) | 1 << 16, when)); meta.append(None)
+            continue
         b = B.iloc[r]; t = json.loads(b.t)
         own = sites.key(b.osm, b.geometry, b.blk, b.postal)
         if own in sites.OWNED:
@@ -309,7 +320,7 @@ def bake(ij):
             tr = roof(p, shape, top - rh, rh, rd)
             fl = np.ptp(tr[:, :, 2]) < 1e-6
             # flat roofs sit behind a parapet, and tall blocks carry a plant room
-            up = 0 if not fl or b.kind in ('roof', 'tank', 'construction') or p.area < 160 or b.h - b.base < 9 or 'man_made' in t or t.get('building') == 'stadium' else 1.
+            up = 0 if not fl or r in MRT.of or b.kind in ('roof', 'tank', 'construction') or p.area < 160 or b.h - b.base < 9 or 'man_made' in t or t.get('building') == 'stadium' else 1.
             if fl: tr[:, :, 2] = top - up
             if up:
                 for q in rings(shapely.simplify(p, .4)):

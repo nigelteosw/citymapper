@@ -173,7 +173,7 @@ export class Rail implements Layer {
   private normalCount = 0; private xrayCount = 0; private normalStat = 0; private xrayStat = 0; private xrayStart = 0;
   private lineRgb: Record<string, [number, number, number]> = {};
   readonly still: Layer = { prepare: () => {}, draw: (p, way) => this.drawStill(p, way) };
-  private eye: readonly number[] = [0, 0, 0];
+  private eye: readonly number[] = [0, 0, 0]; /** pixels the most visible train has moved since the last picture */ private crept = 0;
   private mendCars?: GPURenderPipeline; private wake: () => void;
   private carPipes?: { normal: Record<Way, GPURenderPipeline[]>; xray: Record<Way, GPURenderPipeline>; statNormal: Record<Way, GPURenderPipeline>; statXray: Record<Way, GPURenderPipeline>; pins: Record<Way, GPURenderPipeline> };
   private signPipes?: Record<Way, GPURenderPipeline>;
@@ -313,72 +313,26 @@ export class Rail implements Layer {
     return tex;
   }
 
-  /** Platforms, roof and name boards at stations whose line runs above ground. Where the map's own building roofs a station, only the platforms. */
+  /** Platforms, a plain roof and name boards for the Sentosa Express. Every other station's outside is part of the city: see pipeline/shells.ts. */
   private stationShells(p: Pile, signs: SignPile) {
     const concrete = rgba('#b7bab6'), yellow = rgba('#e2b52a'), roofCol = rgba('#d8dde0'), steel = rgba('#8d9497');
-    // Reference roofs of the East-West line: white concrete vaulted ribs east of the city, and Eunos' pitched terracotta tile roof.
-    const VAULT = new Set(['Tampines', 'Simei', 'Bedok', 'Kembangan', 'Tanah Merah', 'Pasir Ris', 'Paya Lebar', 'Aljunied', 'Kallang']);
-    const PITCH = new Set(['Eunos', 'Admiralty', 'Sembawang', 'Canberra', 'Yishun', 'Khatib']);
     for (const sh of stationShells(this.data)) {
-      const col = rgba(this.data.lines[sh.line]?.colour ?? this.defaultLine), name = this.data.stations[sh.station]?.name ?? '';
+      if (sh.line !== 'SE') continue; const col = rgba(this.data.lines[sh.line]?.colour ?? this.defaultLine);
       const box = (q: Piece, ac: number, z0: number, z1: number, along: number, across: number, c: [number, number, number, number]) => p.box(q.x - Math.sin(q.yaw) * ac, q.y + Math.cos(q.yaw) * ac, z0, z1, q.yaw, along, across, c);
-      const v0 = p.a.length / 10, s0 = signs.a.length / 8, done = () => this.ranges.push({ station: sh.station, verts: [v0, p.a.length / 10], signs: [s0, signs.a.length / 8] });
       sh.platforms.forEach((q, i) => {
         const top = q.z + 1.1;
         box(q, 0, top - .55, top, q.len + .1, q.width, concrete);
         for (const side of [-1, 1]) box(q, side * (q.width / 2 - .2), top, top + .03, q.len + .1, .24, yellow);
         if (!sh.roofed && i % 4 === 1) box(q, 0, top, q.z + 5.7, .42, .42, steel);
       });
-      const vault = VAULT.has(name), pitched = PITCH.has(name);
-      if (sh.roofed) { done(); continue; }
-      if (vault || pitched) {
-        const cream = rgba('#e9e6de'), rib = rgba('#f7f5ee'), tile = rgba('#9a573e'), ridgeC = rgba('#5c3d2f'), eave = rgba('#eee6d6');
-        for (const q of sh.roof) {
-          const c = Math.cos(q.yaw), s2 = Math.sin(q.yaw), P = (al: number, ac: number, dz: number): [number, number, number] => [q.x + c * al - s2 * ac, q.y + s2 * al + c * ac, q.z + dz];
-          const addQ = (a: [number, number, number], b: [number, number, number], c2: [number, number, number], d: [number, number, number], cc: [number, number, number, number]) => {
-            const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
-            let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l; if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
-            p.quad([a, b, c2, d], [nx, ny, nz], cc);
-          };
-          const half = q.width / 2 + .35, len = q.len + .08, h0 = -len / 2;
-          if (vault) {
-            const eaveZ = 4.15, rise = 2.15, N = 8;
-            for (let i = 0; i < N; i++) {
-              const ta = i / N, tb = (i + 1) / N, ac0 = -half + 2 * half * ta, ac1 = -half + 2 * half * tb;
-              const z0 = eaveZ + rise * Math.pow(Math.sin(Math.PI * ta), .72), z1 = eaveZ + rise * Math.pow(Math.sin(Math.PI * tb), .72);
-              for (const [a0, a1, cc] of [[h0, h0 + .42, rib], [h0 + .42, h0 + len, cream]] as [number, number, [number, number, number, number]][]) {
-                addQ(P(a0, ac0, z0), P(a1, ac0, z0), P(a1, ac1, z1), P(a0, ac1, z1), cc);
-              }
-            }
-            // eave beams: line-coloured fascia under the white vault, terracotta brown at Tampines as in photos
-            const fascia = name === 'Tampines' ? tile : col;
-            for (const side of [-1, 1]) {
-              box(q, side * (half - .12), q.z + eaveZ - .42, q.z + eaveZ - .02, len, .24, fascia);
-              box(q, side * (half - .12), q.z + eaveZ - .48, q.z + eaveZ - .42, len, .1, eave);
-            }
-            // deep terracotta beam over the platform edge (Tampines)
-            if (name === 'Tampines') box(q, 0, q.z + 4.55, q.z + 4.95, len, q.width * .55, tile);
-          } else {
-            const eaveZ = 4.15, ridgeZ = 6.05, ridge = eaveZ + (ridgeZ - eaveZ) * 1.05;
-            for (const side of [-1, 1]) {
-              addQ(P(h0, 0, ridge), P(h0 + len, 0, ridge), P(h0 + len, side * half, eaveZ), P(h0, side * half, eaveZ), tile);
-              // pale timber eave fascia and dark ridge cap
-              box(q, side * (half - .12), q.z + eaveZ - .32, q.z + eaveZ - .03, len, .22, eave);
-            }
-            box(q, 0, q.z + ridge - .05, q.z + ridge + .1, len, .28, ridgeC);
-            box(q, 0, q.z + 4.45, q.z + 4.7, len, q.width * .25, col);
-          }
-        }
-      } else {
-        for (const q of sh.roof) {
-          const z = q.z + 5.7;
-          box(q, 0, z, z + .32, q.len + .1, q.width, roofCol);
-          for (const side of [-1, 1]) box(q, side * (q.width / 2 - .1), z - .06, z + .44, q.len + .1, .22, col);
-        }
+      if (sh.roofed) continue;
+      for (const q of sh.roof) {
+        const z = q.z + 5.7;
+        box(q, 0, z, z + .32, q.len + .1, q.width, roofCol);
+        for (const side of [-1, 1]) box(q, side * (q.width / 2 - .1), z - .06, z + .44, q.len + .1, .22, col);
       }
       const q = sh.roof[sh.roof.length >> 1];
       if (q) for (const side of [-1, 1]) signs.sign(q.x, q.y, q.z + 4.28, q.z + 5.58, q.yaw + side * Math.PI / 2, q.width / 2 + .14, 3.45, sh.station);
-      done();
     }
   }
 
@@ -480,10 +434,16 @@ export class Rail implements Layer {
   }
 
   /** Move every train along its route, slowing and stopping at stations. */
-  advance(dt: number): boolean {
+  advance(dt: number, cam: Camera): boolean {
     if (this.inside && this.r.inside) this.serve(dt);
     for (const t of this.trains) this.step(t, dt);
-    this.due = true; return true;
+    // only a train in view keeps the picture moving, and a new one is due once the train that shows it most has gone half a pixel
+    const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }, [ex, ey, ez] = cam.eye as unknown as [number, number, number], px = cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)); let seen = false, fast = 0;
+    for (const t of this.trains) {
+      sample(t.route, t.s, at); const x = at.x - ex, y = at.y - ey, z = at.z - ez; if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -90)) continue;
+      seen = true; fast = Math.max(fast, t.v * px / Math.max(1, Math.hypot(x, y, z) - 90));
+    }
+    this.crept += fast * dt; if (this.crept > .5) this.due = true; return seen;
   }
   private step(t: Train, dt: number) {
     const L = t.route.len, stops = t.route.stops;
@@ -509,7 +469,7 @@ export class Rail implements Layer {
   }
 
   prepare(cam?: Camera) {
-    this.due = false; if (!this.carPipes) return;
+    this.due = false; this.crept = 0; if (!this.carPipes) return;
     if (cam) { this.eye = cam.eye; this.look(cam); }
     let nn = 0, nx = 0, np = this.stationPins; const pos = { x: 0, y: 0, z: 0, yaw: 0, above: true };
     for (const t of this.trains) {
@@ -549,7 +509,7 @@ export class Rail implements Layer {
     }).catch((e) => { console.error(e); this.none.add(si); this.loading = false; setTimeout(() => this.none.delete(si), 30_000); });
   }
   private leave() {
-    const old = this.inside; if (!old) return; this.inside = null; this.at = -1; this.hush = false; this.r.indoors = null; this.r.inside = false; if (this.foot) this.foot.walker.space = null;
+    const old = this.inside; if (!old) return; this.inside = null; this.at = -1; this.hush = false; this.r.indoors = null; this.r.inside = false; this.r.away = 0; if (this.foot) this.foot.walker.space = null; this.wake();
     if (this.gone) old.destroy(); else setTimeout(() => old.destroy(), 1200);   // let the last frames using its buffers finish first
   }
 

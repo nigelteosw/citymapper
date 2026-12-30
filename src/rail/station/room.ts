@@ -1,0 +1,239 @@
+/** Draws a station built by sg-mrt's kit with this map's renderer: its meshes, light maps and sign pages, among the city from the street and alone from
+ * below it. The surface patterns follow sg-mrt's shader. Loaded only near a station. */
+import type { Camera } from '../../view/camera.ts';
+import { DEPTH, SAMPLES, type Layer, type Renderer, type Way } from '../../engine/renderer.ts';
+import { SIMPLE } from '../../engine/simple.ts';
+import type { Built, Material, Object3D } from '../../../vendor/sg-mrt/index.js';
+import { Rooms, within } from './space.ts';
+
+const HEAD = SIMPLE + /* wgsl */`
+struct St { at: vec4f, turn: vec4f, cuts: array<vec4f, 48> }   // origin x, y and ground height, how many cuts; cos, sin, alone; then for each cut: middle and height, half sizes and turn
+@group(0) @binding(4) var<uniform> st: St;
+fn eye() -> vec3f { return view.camFrac.xyz + vec3f(view.camFloor.xy, 0.0); }
+`;
+const SHADER = HEAD + /* wgsl */`
+struct Zone { box: vec4f, warm: vec4f, floor: vec4f, y: vec4f }   // light map's place; colour and strength; floor colour and whether indoors; floor height and room height
+@group(1) @binding(0) var<uniform> zone: Zone;
+@group(1) @binding(1) var lit: texture_2d<f32>;
+@group(1) @binding(2) var page: texture_2d<f32>;
+@group(1) @binding(3) var soft: sampler;
+struct V { @location(0) p: vec3f, @location(1) n: vec4f, @location(2) uv: vec2f, @location(3) col: vec4f, @location(4) m: vec4u, @location(5) s: vec2u,
+  @location(6) i0: vec4f, @location(7) i1: vec4f, @location(8) i2: vec4f }
+struct F { @builtin(position) pos: vec4f, @location(0) l: vec3f, @location(1) n: vec3f, @location(2) col: vec3f, @location(3) uv: vec2f, @location(4) @interpolate(flat) m: vec4f, @location(5) @interpolate(flat) s: vec2f, @location(6) rel: vec3f }
+fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
+/** Station frame (along, up, right) to the map's directions. */
+fn out3(v: vec3f) -> vec3f { return vec3f(st.turn.x * v.x - st.turn.y * v.z, -st.turn.y * v.x - st.turn.x * v.z, v.y); }
+@vertex fn vs(v: V) -> F {
+  let q = vec4f(v.p, 1.0); let l = vec3f(dot(v.i0, q), dot(v.i1, q), dot(v.i2, q));
+  let n = vec3f(dot(v.i0.xyz, v.n.xyz), dot(v.i1.xyz, v.n.xyz), dot(v.i2.xyz, v.n.xyz));
+  let rel = out3(l) + (st.at.xyz - vec3f(view.camFloor.xy, 0.0)) - view.camFrac.xyz;
+  let c = select(v.col.rgb / 12.92, pow((v.col.rgb + 0.055) / 1.055, vec3f(2.4)), v.col.rgb > vec3f(0.04045));
+  return F(view.vp * vec4f(rel, 1.0), l, n, c, v.uv, vec4f(vec4u(v.m)) * vec4f(1.0, 1.0 / 255.0, 1.0 / 255.0, 1.0 / 16.0), vec2f(v.s) * 0.01, rel);
+}
+fn h21(q: vec2f) -> f32 { var p = fract(q * vec2f(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
+fn noise(p: vec2f) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); return mix(mix(h21(i), h21(i + vec2f(1, 0)), u.x), mix(h21(i + vec2f(0, 1)), h21(i + vec2f(1, 1)), u.x), u.y); }
+/** Share of a pixel that is joint, for joints w wide every s metres; the average far away. */
+fn joint(x: f32, s: f32, w: f32, fw: f32) -> f32 { let f = max(fw, 1e-5); let d = abs(fract(x / s + 0.5) - 0.5) * s; return mix(sat((w * 0.5 - d) / f + 0.5) * min(1.0, w / f * 1.2), w / s, sat(f / s * 1.6 - 0.4)); }
+fn cross2(p: vec2f, s: vec2f, w: f32, fw: vec2f) -> f32 { return max(joint(p.x, s.x, w, fw.x), joint(p.y, s.y, w, fw.y)); }
+fn show(c: vec3f) -> vec3f { let x = c * 0.92; return pow(clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2)); }
+/** Colour of the surface: joints, speckle, slats and grooves. */
+fn surface(k: i32, base: vec3f, p: vec2f, size: vec2f, fw: vec2f) -> vec3f {
+  var c = base; let S = max(size, vec2f(0.001)); let id = floor(p / S + 0.0001); let w = max(fw.x, fw.y); let fine = sat(1.0 - w * 40.0); let jointed = size.x > 0.01;
+  switch k {
+    case 1 { c *= 0.88 + 0.2 * mix(0.5, noise(p * 2.1), fine); if (jointed) { c *= 1.0 - 0.45 * cross2(p, S, 0.012, fw); } }
+    case 2, 3, 4, 5, 20 {
+      let r = h21(id + 0.5); var j = select(0.004, 0.0025, k == 2 || k == 5); if (k == 20) { j = 0.006; }
+      if (k == 2) { c *= mix(1.0, 0.72 + 0.56 * noise(p * 95.0), sat(1.0 - w * 90.0)) * (0.93 + 0.13 * r); }
+      else if (k == 3) { c *= mix(1.0, 0.75 + 0.5 * h21(floor(p * 46.0)), sat(1.0 - w * 60.0)); }
+      else { c *= select(select(0.95 + 0.08 * r, 0.8 + 0.38 * r, k == 5), 0.82 + 0.3 * r, k == 20); }
+      c = mix(c, select(mix(base * 0.42, vec3f(0.2), 0.25), base * 0.35, k == 20), cross2(p, S, j, fw) * select(0.85, 0.6, k == 2));
+    }
+    case 6 { c *= 0.92 + 0.14 * mix(0.5, noise(p * vec2f(9.0, 700.0)), fine); if (jointed) { c *= 1.0 - 0.7 * cross2(p, S, 0.004, fw); } }
+    case 7 { c *= (0.97 + 0.05 * h21(id + 0.5)) * (1.0 - 0.72 * cross2(p, S, 0.01, fw)); }
+    case 8 { let g = fract(p * 62.0) - 0.5; c *= 1.0 - 0.62 * mix(0.17, 1.0 - smoothstep(0.2, 0.3, length(g)), sat(1.0 - w * 110.0)); c *= 1.0 - 0.65 * cross2(p, S, 0.008, fw); }
+    case 9 { let q = abs(fract(p.x / S.x) - 0.5) * 2.0; c *= mix(1.0, 0.1, mix(smoothstep(0.5, 0.62, q), 0.42, sat(fw.x / S.x * 1.5))); }
+    case 11 { let d = length(fract(p / 0.05) - 0.5); c *= mix(0.9, 0.82 + 0.34 * (1.0 - smoothstep(0.24, 0.36, d)), sat(1.0 - w * 35.0)) * (1.0 - 0.35 * cross2(p, vec2f(0.3), 0.004, fw)); }
+    case 12 { let g = abs(fract(p.y / 0.075) - 0.5) * 2.0; c *= mix(0.9, 0.82 + 0.3 * (1.0 - smoothstep(0.42, 0.58, g)), sat(1.0 - w * 25.0)) * (1.0 - 0.35 * joint(p.x, 0.3, 0.012, fw.x)); }
+    case 13 { let g = abs(fract(p.y / 0.009) - 0.5) * 2.0; c *= mix(0.62, 0.35 + 0.65 * smoothstep(0.35, 0.65, g), sat(1.0 - w * 180.0)); }
+    case 14 { let row = floor(p.y / 0.075); let q = p.x + (row - 2.0 * floor(row / 2.0)) * 0.1125; c *= 0.78 + 0.4 * h21(vec2f(floor(q / 0.225), row)); c = mix(c, vec3f(0.42, 0.4, 0.37), 0.8 * max(joint(q, 0.225, 0.01, fw.x), joint(p.y, 0.075, 0.01, fw.y))); }
+    case 15, 16, 17 { c *= 0.78 + 0.4 * mix(0.5, noise(p * 23.0), fine); }
+    case 18 { let r = h21(vec2f(id.y, 3.0)); c *= 0.82 + 0.26 * mix(0.5, noise(vec2f(p.x * 3.0 + r * 7.0, p.y * 60.0)), fine) + 0.1 * r; c *= 1.0 - 0.6 * joint(p.y, S.y, 0.004, fw.y); }
+    case 19 { let q = abs(fract(p.x / S.x) - 0.5) * 2.0; c *= 1.0 - 0.35 * mix(smoothstep(0.9, 0.97, q), 0.06, sat(fw.x / S.x * 2.0)); }
+    default {}
+  }
+  return c;
+}
+fn glowOf(L: f32, n: vec3f, hy: f32) -> vec3f {   // light from the fittings, held in a small map of the floor plan
+  let up = sat(n.y); let dn = sat(-n.y); let sd = 1.0 - abs(n.y); let Lm = mix(L, 1.0, 0.35 + 0.4 * hy); let w = zone.warm.rgb; let f = zone.floor.rgb;
+  return (w * (up * L * 1.02 + sd * mix(0.62, 0.8, hy) * Lm * (0.94 + 0.06 * dot(n.xz, vec2f(0.6, 0.8)))) + w * f * (sd * 0.24 * (1.0 - hy) + up * 0.05) + w * mix(vec3f(dot(f, vec3f(0.33))), f, 0.5) * dn * 2.1 * mix(L, 1.0, 0.5)) * zone.warm.a;
+}
+fn daylight(rel: vec3f, n: vec3f) -> vec3f { return ambient(n) + scene.sunCol.rgb * max(dot(n, scene.sun.xyz), 0.0) * sunlight(rel, n) / max(scene.sun.z, 0.02); }
+fn paint(v: F, front: bool) -> vec4f {
+  let fw = fwidth(v.uv); let L = textureSampleLevel(lit, soft, (v.l.xz - zone.box.xy) / zone.box.zw, 0.0).r;
+  var n = normalize(v.n); if (!front) { n = -n; } let N = out3(n); let k = i32(v.m.x + 0.5); let indoors = zone.floor.a > 0.5; let hy = sat((v.l.y - zone.y.x) / max(zone.y.y, 0.1));
+  let c = surface(k, v.col, v.uv, v.s, fw); let glows = k == 10 || k == 21 || k == 25;
+  let V = -normalize(v.rel); let F0 = mix(vec3f(0.04), c, v.m.z); let fres = F0 + (max(vec3f(1.0 - v.m.y), F0) - F0) * pow(1.0 - sat(dot(N, V)), 5.0); let R = reflect(-V, N);
+  if (indoors) {
+    if (glows) { return vec4f(show(c * v.m.w), 1.0); }
+    let env = zone.warm.rgb * mix(zone.floor.rgb * 0.3, vec3f(0.75), smoothstep(-0.3, 0.5, R.z)) * zone.warm.a;
+    return vec4f(show(c * (1.0 - v.m.z) * glowOf(L, n, hy) + env * fres * mix(1.0, 0.55, v.m.y) + c * v.m.w), 1.0);
+  }
+  if (glows) { return finish(c * v.m.w * mix(0.35, 1.0, scene.night), v.rel); }
+  let lamps = vec3f(1.0, 0.96, 0.88) * 0.3 * scene.night;
+  return finish(c * (1.0 - v.m.z * 0.5) * (daylight(v.rel, N) + lamps) + mix(scene.ground.rgb, scene.skyLow.rgb, smoothstep(-0.1, 0.2, R.z)) * fres * 0.5 + c * v.m.w * 0.6, v.rel);
+}
+@fragment fn fsRoom(v: F, @builtin(front_facing) front: bool) -> @location(0) vec4f { let c = paint(v, front); if (holed(v)) { discard; } return c; }
+fn holed(v: F) -> bool { if (i32(v.m.x + 0.5) != 22) { return false; } let q = fract(v.uv / max(v.s, vec2f(0.01))) - 0.5; return max(abs(q.x), abs(q.y)) < 0.4 && length(v.rel) < 12.0; }
+@fragment fn fsGlass(v: F, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let N = out3(normalize(v.n)); let V = -normalize(v.rel); let f = 0.045 + 0.955 * pow(1.0 - abs(dot(N, V)), 5.0); let a = v.m.y; let indoors = zone.floor.a > 0.5;
+  let light = select(scene.skyLow.rgb * 0.6, zone.warm.rgb * 0.6 * zone.warm.a, indoors); let c = show(v.col * light + light * f) ; let cover = min(a + f * (1.0 - a), 0.9); return vec4f(c * cover, cover);
+}
+@fragment fn fsSign(v: F) -> @location(0) vec4f { return sign(v); }
+fn sign(v: F) -> vec4f {
+  let t = textureSample(page, soft, v.uv); let L = textureSampleLevel(lit, soft, (v.l.xz - zone.box.xy) / zone.box.zw, 0.0).r; if (t.a < 0.04) { discard; }
+  let c = pow(t.rgb / max(t.a, 0.01), vec3f(2.2)) * v.col; let N = out3(normalize(v.n));
+  if (zone.floor.a > 0.5) { return vec4f(show(c * (zone.warm.rgb * zone.warm.a * mix(L, 1.0, 0.5) * 0.86 * (1.0 - sat(v.m.w)) + v.m.w)) * t.a, t.a); }
+  return vec4f(finish(c * (daylight(v.rel, N) * (1.0 - sat(v.m.w)) + v.m.w * mix(1.0, 0.6, scene.night) + 0.35 * scene.night), v.rel).rgb * t.a, t.a);
+}
+/** From the street the ground covers what lies under it. A point seen through an opening takes its depth from the opening, so that it shows through the
+ * ground but not through what stands in front; a little of its own depth keeps the stairwell in order. */
+struct D { @location(0) col: vec4f, @builtin(frag_depth) depth: f32 }
+fn through(v: F) -> f32 {
+  let at = eye(); let z = at.z + v.rel.z;
+  for (var i = 0u; i < u32(st.at.w); i++) {
+    let a = st.cuts[2u * i]; let b = st.cuts[2u * i + 1u]; if (z > a.z - 0.02 || at.z < a.z) { continue; }
+    let q = v.rel * ((a.z - at.z) / v.rel.z); let d = at.xy + q.xy - a.xy; let u = vec2f(d.x * b.z + d.y * b.w, -d.x * b.w + d.y * b.z);
+    if (abs(u.x) > b.x || abs(u.y) > b.y) { continue; }
+    let c = view.vp * vec4f(q, 1.0); let top = c.z / c.w; return top * (1.001 + 0.001 * clamp(v.pos.z / top, 0.0, 1.0));
+  }
+  return v.pos.z;
+}
+@fragment fn fsDown(v: F, @builtin(front_facing) front: bool) -> D { let c = paint(v, front); return D(c, through(v)); }
+@fragment fn fsDownSign(v: F) -> D { let c = sign(v); return D(c, through(v)); }
+`;
+const CARS = HEAD + /* wgsl */`
+struct CarInst { at: vec4f, shape: vec4f, extra: vec4f }
+@group(0) @binding(5) var<storage, read> shapes: array<vec4f>;
+@group(0) @binding(6) var<storage, read> cars: array<CarInst>;
+struct F { @builtin(position) pos: vec4f, @location(0) col: vec3f }
+@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> F {
+  let car = cars[ii]; if (vi >= u32(car.shape.y)) { return F(vec4f(0.0, 0.0, -1.0, 1.0), vec3f(0.0)); }
+  let b = (u32(car.shape.x) + vi) * 3u; let p = shapes[b]; let n = shapes[b + 1u]; let c = shapes[b + 2u]; let cy = cos(car.at.w); let sy = sin(car.at.w);
+  let w = vec3f(car.at.x + cy * p.x - sy * p.y, car.at.y + sy * p.x + cy * p.y, car.at.z + p.z);
+  let light = 0.66 + 0.3 * max(n.z, 0.0) + 0.1 * abs(sy * n.x + cy * n.y); let srgb = pow(clamp(c.rgb, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
+  return F(view.vp * vec4f(w - eye(), 1.0), mix(srgb * light, srgb, c.a));
+}
+@fragment fn fsRoom(v: F) -> @location(0) vec4f { return vec4f(v.col, 1.0); }
+`;
+
+/** What the station takes from the rail layer: the car shapes, and the cars underground this frame. */
+export interface Fleet { shapesBuf: GPUBuffer; maxVerts: number; cars(): { data: Float32Array; count: number } }
+type Sort = 'solid' | 'sign' | 'glass';
+interface Draw { sort: Sort; first: number; count: number; base: number; inst: number; n: number; bind: GPUBindGroup; x: number; y: number; z: number; r: number; street: boolean; down: boolean }
+/** Bytes in a corner: place, facing, pattern coordinates, colour, material, joint spacing. */
+const CORNER = 36, /** how far under the ground a floor may lie and still be meant to be on it, and how far roads and grass are lifted off it (m) */ SINK = .9, PAINT = .2, MOST = 24, CARMAX = 48;
+
+export class Room implements Layer {
+  readonly plan: Rooms;
+  /** The city's own drawing of the station, as `Renderer.away` takes it. */
+  readonly away: number;
+  private r: Renderer; private fleet: Fleet; private built: Built; private draws: Draw[] = []; private bufs: GPUBuffer[] = []; private texs: GPUTexture[] = [];
+  private corners!: GPUBuffer; private index!: GPUBuffer; private insts!: GPUBuffer; private st!: GPUBuffer; private carBuf!: GPUBuffer;
+  private bind!: GPUBindGroup; private carBind!: GPUBindGroup; private carData = new Float32Array(CARMAX * 12); private cars = 0; private at: readonly number[] = [0, 0, 0];
+  private pipes?: Record<'quick' | 'smooth', Record<Sort | 'down' | 'downSign' | 'cars', GPURenderPipeline>>;
+
+  constructor(r: Renderer, built: Built, plan: Rooms, bare: (x: number, y: number) => number, fleet: Fleet, away: number, wake: () => void) {
+    this.away = away; this.r = r; this.fleet = fleet; this.built = built; this.plan = plan; const { device } = r, U = GPUBufferUsage, m = plan.m;
+    const buffer = (label: string, data: ArrayBufferView<ArrayBuffer>, usage: number) => { const b = device.createBuffer({ label, size: Math.max(64, Math.ceil(data.byteLength / 4) * 4), usage: usage | U.COPY_DST }); device.queue.writeBuffer(b, 0, data.buffer, data.byteOffset, data.byteLength & ~3); this.bufs.push(b); return b; };
+    const both = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, uni = { type: 'uniform' as const }, sto = { type: 'read-only-storage' as const };
+    // --- openings in the street
+    const cuts = plan.plan.cuts.slice(0, MOST), table = new Float32Array(8 + 4 * 48), c = Math.cos(plan.plan.frame.yaw), n = Math.sin(plan.plan.frame.yaw);
+    table.set([...m.origin, m.ground, cuts.length, c, n]);
+    const holes = cuts.map(({ ring }, i) => {
+      const P = ring.map((q) => m.out(q[0], q[1])), [a, b, d] = [P[0]!, P[1]!, P[2]!], mx = P.reduce((s, q) => s + q[0], 0) / P.length, my = P.reduce((s, q) => s + q[1], 0) / P.length, w = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, h = Math.hypot(d[0] - b[0], d[1] - b[1]);
+      // the highest pavement round the opening, so that no edge of the ground stands over the stairs
+      const z = Math.max(...P.map((q) => bare(q[0], q[1]))) + .05; table.set([mx, my, z, 0, w / 2 + .05, h / 2 + .05, (b[0] - a[0]) / w, (b[1] - a[1]) / w], 8 + 8 * i); return [mx, my, z, Math.hypot(w, h) / 2] as const;
+    });
+    this.st = buffer('station', table, U.UNIFORM);
+    // --- meshes
+    const texLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: uni }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: {} }] });
+    const smp = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 }), white = this.flat(new Uint8Array([255, 255, 255, 255]), 1, 1, 'rgba8unorm', 4), pages = new Map<unknown, GPUTexture>(), lights = new Map<unknown, { buf: GPUBuffer; tex: GPUTexture }>(), binds = new Map<string, GPUBindGroup>(), ids = new Map<unknown, number>(), id = (o: unknown) => { if (!ids.has(o)) ids.set(o, ids.size); return ids.get(o)!; };
+    const lightOf = (mat: Material) => {
+      const u = mat.uniforms, key = u['uLitBox']!.value; let l = lights.get(key); if (l) return l;
+      const box = u['uLitBox']!.value, warm = u['uWarm']!.value, floor = u['uFloorC']!.value, y = u['uLitY']!.value, img = u['uLit']!.value.image, inside = u['uIn']!.value;
+      l = { buf: buffer('room', new Float32Array([box.x, box.y, box.z, box.w, warm.r, warm.g, warm.b, u['uLevel']!.value, floor.r, floor.g, floor.b, inside, y.x, y.y, 0, 0]), U.UNIFORM), tex: inside && img.data instanceof Uint16Array ? this.flat(img.data, img.width, img.height, 'r16float', 2) : white }; lights.set(key, l); return l;
+    };
+    const meshes: { o: Object3D; count: number }[] = []; let nv = 0, ni = 0, nn = 0; const geos = new Map<unknown, { first: number; count: number; base: number }>();
+    built.root.updateMatrixWorld(true); built.root.traverse((o) => { if (!o.isMesh || !o.geometry!.index.count) return; meshes.push({ o, count: o.isInstancedMesh ? o.count! : 1 }); nn += o.isInstancedMesh ? o.count! : 1; if (!geos.has(o.geometry)) { geos.set(o.geometry, { first: ni, count: o.geometry!.index.count, base: nv }); ni += o.geometry!.index.count; nv += o.geometry!.attributes['position']!.count; } });
+    const vb = new ArrayBuffer(nv * CORNER), vf = new Float32Array(vb), vs = new Int8Array(vb), v8 = new Uint8Array(vb), v16 = new Uint16Array(vb), ib = new Uint32Array(ni), inst = new Float32Array(nn * 12);
+    // a floor a little under this map's ground would have grass showing through it: lay it on the ground, except in a stairwell
+    const flatOnes = new Set(meshes.filter((q) => !q.o.isInstancedMesh && q.o.matrixWorld.elements.every((v, i) => Math.abs(v - (i % 5 ? 0 : 1)) < 1e-6)).map((q) => q.o.geometry));
+    const onto = (s: number, y: number, t: number) => { if (y > 3 || y < -9) return y; const [px, py] = m.out(s, t), z = bare(px, py) - m.ground; return y > z + PAINT || y < z - SINK || cuts.some((c) => within(c.ring, s, t)) ? y : z + PAINT; };
+    for (const [g, at] of geos as Map<NonNullable<Object3D['geometry']>, { first: number; count: number; base: number }>) {
+      const A = g.attributes, [p, q, uv, col, mt, sz] = ['position', 'normal', 'uv', 'aCol', 'aM', 'aS'].map((k) => A[k]!.array) as [Float32Array, Int8Array, Float32Array, Uint8Array, Uint8Array, Uint16Array], N = A['position']!.count; ib.set(g.index.array, at.first);
+      for (let i = 0; i < N; i++) { const o = (at.base + i) * CORNER, w = o / 4; for (let k = 0; k < 3; k++) { vf[w + k] = p[i * 3 + k]!; vs[o + 12 + k] = q[i * 4 + k]!; } vf[w + 4] = uv[i * 2]!; vf[w + 5] = uv[i * 2 + 1]!; if (flatOnes.has(g) && q[i * 4 + 1]! > 120) vf[w + 1] = onto(vf[w]!, vf[w + 1]!, vf[w + 2]!); for (let k = 0; k < 4; k++) { v8[o + 24 + k] = col[i * 4 + k]!; v8[o + 28 + k] = mt[i * 4 + k]!; } v16[o / 2 + 16] = sz[i * 2]!; v16[o / 2 + 17] = sz[i * 2 + 1]!; }
+    }
+    let at = 0;
+    for (const { o, count } of meshes) {
+      const W = o.matrixWorld.elements, first = at; let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; const s = o.geometry!.boundingSphere;
+      for (let i = 0; i < count; i++, at++) {
+        const I = o.isInstancedMesh ? o.instanceMatrix!.array.subarray(i * 16, i * 16 + 16) : null;
+        for (let row = 0; row < 3; row++) for (let k = 0; k < 4; k++) inst[at * 12 + row * 4 + k] = I ? W[row]! * I[k * 4]! + W[4 + row]! * I[k * 4 + 1]! + W[8 + row]! * I[k * 4 + 2]! + W[12 + row]! * I[k * 4 + 3]! : W[k * 4 + row]!;
+        for (let row = 0; row < 3; row++) { const b = at * 12 + row * 4, v = inst[b]! * s.center.x + inst[b + 1]! * s.center.y + inst[b + 2]! * s.center.z + inst[b + 3]!; lo[row] = Math.min(lo[row]!, v); hi[row] = Math.max(hi[row]!, v); }
+      }
+      const mat = o.material!, tex = mat.uniforms['uTex']?.value, sort: Sort = tex ? 'sign' : mat.transparent ? 'glass' : 'solid', light = lightOf(mat), key = id(light) + ':' + (tex ? id(tex) : '');
+      let page = white; if (tex) { page = pages.get(tex) ?? this.picture(tex.image as HTMLCanvasElement); pages.set(tex, page); }
+      let bind = binds.get(key); if (!bind) binds.set(key, bind = device.createBindGroup({ layout: texLayout, entries: [{ binding: 0, resource: { buffer: light.buf } }, { binding: 1, resource: light.tex.createView() }, { binding: 2, resource: page.createView() }, { binding: 3, resource: smp }] }));
+      const mid = lo.map((v, k) => (v + hi[k]!) / 2), rad = Math.hypot(hi[0]! - lo[0]!, hi[1]! - lo[1]!, hi[2]! - lo[2]!) / 2 + s.radius, [x, y] = m.out(mid[0]!, mid[2]!), z = mid[1]! + m.ground, g = geos.get(o.geometry)!;
+      const below = lo[1]! - s.radius + m.ground, near = holes.some((h) => Math.hypot(h[0] - x, h[1] - y) < h[3] + rad + 4 && below < h[2] - .3), above = hi[1]! + s.radius + m.ground > Math.min(bare(x, y), ...holes.map((h) => h[2])) - .5;
+      this.draws.push({ sort, ...g, inst: first, n: count, bind, x, y, z, r: rad, street: near || above, down: near });
+    }
+    const order: Record<Sort, number> = { solid: 0, sign: 1, glass: 2 }; this.draws.sort((a, b) => order[a.sort] - order[b.sort]);
+    this.corners = buffer('station corners', new Uint8Array(vb), U.VERTEX); this.index = buffer('station index', ib, U.INDEX); this.insts = buffer('station parts', inst, U.VERTEX); this.carBuf = buffer('station cars', this.carData, U.STORAGE);
+    // --- pipelines
+    const layout = r.layerLayout([uni], both), carLayout = r.layerLayout([uni, sto, sto], both); this.bind = r.layerBind(layout, [this.st]); this.carBind = r.layerBind(carLayout, [this.st, fleet.shapesBuf, this.carBuf]);
+    const module = device.createShaderModule({ code: SHADER }), carModule = device.createShaderModule({ code: CARS }), own = device.createPipelineLayout({ bindGroupLayouts: [layout, texLayout] }), over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
+    const attrs: GPUVertexBufferLayout[] = [{ arrayStride: CORNER, attributes: (['float32x3', 'snorm8x4', 'float32x2', 'unorm8x4', 'uint8x4', 'uint16x2'] as const).map((format, i) => ({ shaderLocation: i, offset: [0, 12, 16, 24, 28, 32][i]!, format })) }, { arrayStride: 48, stepMode: 'instance', attributes: [0, 1, 2].map((i) => ({ shaderLocation: 6 + i, offset: i * 16, format: 'float32x4' as const })) }];
+    const make = (count: number, entryPoint: string, blend: boolean, cull: boolean, write = true, bias = 0) => device.createRenderPipelineAsync({ layout: own, vertex: { module, entryPoint: 'vs', buffers: attrs }, fragment: { module, entryPoint, targets: [{ format: r.fmt, ...(blend ? { blend: { color: over, alpha: over } } : {}) }] },
+      primitive: { cullMode: cull ? 'back' : 'none', frontFace: 'ccw' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: write, depthCompare: 'greater-equal', depthBias: bias, depthBiasSlopeScale: bias ? 2 : 0 } });
+    const set = async (count: number) => { const [solid, sign, glass, down, downSign, cars] = await Promise.all([make(count, 'fsRoom', false, true), make(count, 'fsSign', true, true, true, 2), make(count, 'fsGlass', true, false, false), make(count, 'fsDown', false, true), make(count, 'fsDownSign', true, true, true, 2),
+      device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [carLayout] }), vertex: { module: carModule, entryPoint: 'vs' }, fragment: { module: carModule, entryPoint: 'fsRoom', targets: [{ format: r.fmt }] }, primitive: { cullMode: 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' } })]); return { solid, sign, glass, down, downSign, cars }; };
+    void Promise.all([set(1), set(SAMPLES)]).then(([quick, smooth]) => { this.pipes = { quick, smooth }; r.away = away; wake(); }).catch(console.error);
+  }
+  private flat(data: Uint8Array | Uint16Array, w: number, h: number, format: GPUTextureFormat, bytes: number): GPUTexture {
+    const t = this.r.device.createTexture({ size: [w, h], format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST }); this.r.device.queue.writeTexture({ texture: t }, data as Uint8Array<ArrayBuffer>, { bytesPerRow: w * bytes }, [w, h]); this.texs.push(t); return t;
+  }
+  /** A page of drawn signs, with smaller copies for reading from afar. */
+  private picture(src: HTMLCanvasElement): GPUTexture {
+    const { device } = this.r, levels = 6, t = device.createTexture({ size: [src.width, src.height], mipLevelCount: levels, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT }); let c = src;
+    for (let k = 0; k < levels; k++) { const w = src.width >> k, h = src.height >> k; if (k) { const q = document.createElement('canvas'); q.width = w; q.height = h; const g = q.getContext('2d')!; g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, w, h); c = q; } device.queue.copyExternalImageToTexture({ source: c }, { texture: t, mipLevel: k, premultipliedAlpha: true }, [w, h]); }
+    this.texs.push(t); return t;
+  }
+
+  get ready(): boolean { return !!this.pipes; }
+  /** Is the view from below the street, where only the station can be seen? */
+  holds(cam: Camera): boolean { return !!this.pipes && cam.walk && this.plan.under(cam.eye[0]!, cam.eye[1]!, cam.eye[2]! - 1.7); }
+  /** Gather the trains that are at the station. */
+  prepare(cam: Camera) {
+    this.at = cam.eye; const { data, count } = this.fleet.cars(), [ox, oy] = this.plan.m.origin; let n = 0;
+    for (let i = 0; i < count && n < CARMAX; i++) if (Math.hypot(data[i * 12]! - ox, data[i * 12 + 1]! - oy) < 260) this.carData.set(data.subarray(i * 12, i * 12 + 12), n++ * 12);
+    this.cars = n; if (n) this.r.device.queue.writeBuffer(this.carBuf, 0, this.carData, 0, n * 12);
+  }
+  private run(p: GPURenderPassEncoder, way: Way, street: boolean) {
+    const q = this.pipes?.[way === 'quick' ? 'quick' : 'smooth']; if (!q) return; const [ex, ey, ez] = this.at as [number, number, number]; let pipe: GPURenderPipeline | undefined, bind: GPUBindGroup | undefined;
+    p.setBindGroup(0, this.bind); p.setVertexBuffer(0, this.corners); p.setVertexBuffer(1, this.insts); p.setIndexBuffer(this.index, 'uint32');
+    let carsDue = !street && this.cars > 0;
+    for (const d of this.draws) {
+      if (street && !d.street) continue; const far = Math.hypot(d.x - ex, d.y - ey, d.z - ez); if (far > d.r && d.r / far < .006) continue;
+      if (carsDue && d.sort === 'glass') { carsDue = false; p.setBindGroup(0, this.carBind); p.setPipeline(q.cars); p.draw(this.fleet.maxVerts, this.cars); p.setBindGroup(0, this.bind); pipe = undefined; }
+      const use = street && d.down && d.sort !== 'glass' ? d.sort === 'sign' ? q.downSign : q.down : q[d.sort]; if (use !== pipe) p.setPipeline(pipe = use); if (d.bind !== bind) p.setBindGroup(1, bind = d.bind);
+      p.drawIndexed(d.count, d.n, d.first, d.base, d.inst);
+    }
+    if (carsDue) { p.setBindGroup(0, this.carBind); p.setPipeline(q.cars); p.draw(this.fleet.maxVerts, this.cars); }
+  }
+  /** Everything, for the view from inside. */
+  draw(p: GPURenderPassEncoder, way: Way) { this.run(p, way, false); }
+  /** What shows from the street: entrances, open halls and platforms, and the stairs down. */
+  drawStreet(p: GPURenderPassEncoder, way: Way, eye: readonly number[]) { this.at = eye; this.run(p, way, true); }
+  destroy() { for (const b of this.bufs) b.destroy(); for (const t of this.texs) t.destroy(); this.built.dispose(); }
+}

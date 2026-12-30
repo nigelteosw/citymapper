@@ -129,11 +129,18 @@ export class Loader {
     setTimeout(() => { this.resting.delete(k); this.fill(); }, Math.min(30_000, 500 * 2 ** (n - 1)) * (.75 + Math.random() / 2));
   }
 
+  /** The run of buildings that carry this mark near a place, as `first | count << 24`; 0 if there are none. */
+  async marked(mark: string, x: number, y: number): Promise<number> {
+    const t = this.at.get(`${Math.floor((x - this.m.x0) / this.m.tile)}_${Math.floor((y - this.m.y0) / this.m.tile)}`); if (!t?.meta) return 0;
+    const all = await this.meta(t), a = all.findIndex((q) => q?.[3] === mark); if (a < 0) return 0; let b = a; while (all[b]?.[3] === mark) b++;
+    return (this.base.get(t)! + a | Math.min(255, b - a) << 24) >>> 0;
+  }
+  private meta(t: TileInfo) { let meta = this.metas.get(t); if (!meta) { this.metas.set(t, meta = fetchGzJson<Meta[]>(metaUrl(t))); meta.catch(() => this.metas.delete(t)); } return meta; }
+
   /** Everything known about a global building id. */
   async lookup(id: number): Promise<{ meta: Meta; rec: Uint32Array; from: number; to: number } | null> {
     const t = this.m.tiles.find((t) => id > this.base.get(t)! && id < this.base.get(t)! + t.n[0]), rec = t && this.records.get(t); if (!t || !rec) return null;
-    let meta = this.metas.get(t); if (!meta) { this.metas.set(t, meta = fetchGzJson<Meta[]>(metaUrl(t))); meta.catch(() => this.metas.delete(t)); }
-    const i = id - this.base.get(t)!;
+    const meta = this.meta(t), i = id - this.base.get(t)!;
     const all = await meta, m = all[i]!, same = (o?: Meta) => o?.[4] === m[4] && o?.[5] === m[5]; let a = i, b = i + 1;   // a landmark is several records in a row, one for each colour
     while (same(all[a - 1])) a--; while (same(all[b])) b++;
     return { meta: all[i]!, rec: rec.subarray(i * 4, i * 4 + 4), from: id - i + a, to: id - i + b };

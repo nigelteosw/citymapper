@@ -4,9 +4,8 @@ import { SIMPLE } from '../engine/simple.ts';
 import { buildShapes, carLayout, lin, type Kind, type Shape, type ShapeTable } from './model.ts';
 import { stationShells, type Piece } from './stations.ts';
 import { LINE_STOCK, STOCK, type Stock } from './fleet.ts';
-import { settle, type Site } from './station/site.ts';
-import { layoutStation } from './station/layout.ts';
-import type { Interior } from './station/interior.ts';
+import type { Ground } from './station/open.ts';
+import type { Room } from './station/room.ts';
 import type { Walker } from '../view/walk.ts';
 
 export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: [number, number, string][] }
@@ -174,19 +173,19 @@ export class Rail implements Layer {
   private normalCount = 0; private xrayCount = 0; private normalStat = 0; private xrayStat = 0; private xrayStart = 0;
   private lineRgb: Record<string, [number, number, number]> = {};
   readonly still: Layer = { prepare: () => {}, draw: (p, way) => this.drawStill(p, way) };
+  private eye: readonly number[] = [0, 0, 0]; /** pixels the most visible train has moved since the last picture */ private crept = 0;
   private mendCars?: GPURenderPipeline; private wake: () => void;
   private carPipes?: { normal: Record<Way, GPURenderPipeline[]>; xray: Record<Way, GPURenderPipeline>; statNormal: Record<Way, GPURenderPipeline>; statXray: Record<Way, GPURenderPipeline>; pins: Record<Way, GPURenderPipeline> };
   private signPipes?: Record<Way, GPURenderPipeline>;
   /** Height the tunnel layer and station markers are built for. */
   private defaultLine = '#708270';
   /** The station whose interior is loaded, if the view has come near one; what of the street markers it replaces. */
-  inside: Interior | null = null; private loading = false; private gone = false; private hush = false;
-  private ranges: { name: string; verts: [number, number]; signs: [number, number] }[] = [];
-  private settled = new Set<string>(['Bayfront']);
-  private foot?: { walker: Walker; ground(x: number, y: number): number };
+  inside: Room | null = null; private at = -1; private none = new Set<number>(); private loading = false; private gone = false; private hush = false;
+  private ranges: { station: number; verts: [number, number]; signs: [number, number] }[] = [];
+  private foot?: Ground & { walker: Walker };
 
-  constructor(r: Renderer, data: RailData, wake: () => void, foot?: { walker: Walker; ground(x: number, y: number): number }) {
-    this.r = r; this.data = data; this.table = buildShapes(); this.foot = foot; this.wake = wake; settle(data);
+  constructor(r: Renderer, data: RailData, wake: () => void, foot?: Ground & { walker: Walker }) {
+    this.r = r; this.data = data; this.table = buildShapes(); this.foot = foot; this.wake = wake;
     const { device } = r, U = GPUBufferUsage;
     this.shapesBuf = device.createBuffer({ label: 'rail shapes', size: Math.max(16, this.table.shapes.byteLength), usage: U.STORAGE | U.COPY_DST });
     device.queue.writeBuffer(this.shapesBuf, 0, this.table.shapes as Float32Array<ArrayBuffer>);
@@ -314,14 +313,11 @@ export class Rail implements Layer {
     return tex;
   }
 
-  /** Platforms, roof and name boards at stations whose line runs above ground. Where the map's own building roofs a station, only the platforms. */
+  /** Platforms, a plain roof and name boards for the Sentosa Express. Every other station's outside is part of the city: see pipeline/shells.ts. */
   private stationShells(p: Pile, signs: SignPile) {
     const concrete = rgba('#b7bab6'), yellow = rgba('#e2b52a'), roofCol = rgba('#d8dde0'), steel = rgba('#8d9497');
-    // Reference roofs of the East-West line: white concrete vaulted ribs east of the city, and Eunos' pitched terracotta tile roof.
-    const VAULT = new Set(['Tampines', 'Simei', 'Bedok', 'Kembangan', 'Tanah Merah', 'Pasir Ris', 'Paya Lebar', 'Aljunied', 'Kallang']);
-    const PITCH = new Set(['Eunos', 'Admiralty', 'Sembawang', 'Canberra', 'Yishun', 'Khatib']);
     for (const sh of stationShells(this.data)) {
-      const col = rgba(this.data.lines[sh.line]?.colour ?? this.defaultLine), name = this.data.stations[sh.station]?.name ?? '';
+      if (sh.line !== 'SE') continue; const col = rgba(this.data.lines[sh.line]?.colour ?? this.defaultLine);
       const box = (q: Piece, ac: number, z0: number, z1: number, along: number, across: number, c: [number, number, number, number]) => p.box(q.x - Math.sin(q.yaw) * ac, q.y + Math.cos(q.yaw) * ac, z0, z1, q.yaw, along, across, c);
       sh.platforms.forEach((q, i) => {
         const top = q.z + 1.1;
@@ -329,52 +325,11 @@ export class Rail implements Layer {
         for (const side of [-1, 1]) box(q, side * (q.width / 2 - .2), top, top + .03, q.len + .1, .24, yellow);
         if (!sh.roofed && i % 4 === 1) box(q, 0, top, q.z + 5.7, .42, .42, steel);
       });
-      const vault = VAULT.has(name), pitched = PITCH.has(name);
       if (sh.roofed) continue;
-      if (vault || pitched) {
-        const cream = rgba('#e9e6de'), rib = rgba('#f7f5ee'), tile = rgba('#9a573e'), ridgeC = rgba('#5c3d2f'), eave = rgba('#eee6d6');
-        for (const q of sh.roof) {
-          const c = Math.cos(q.yaw), s2 = Math.sin(q.yaw), P = (al: number, ac: number, dz: number): [number, number, number] => [q.x + c * al - s2 * ac, q.y + s2 * al + c * ac, q.z + dz];
-          const addQ = (a: [number, number, number], b: [number, number, number], c2: [number, number, number], d: [number, number, number], cc: [number, number, number, number]) => {
-            const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
-            let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l; if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
-            p.quad([a, b, c2, d], [nx, ny, nz], cc);
-          };
-          const half = q.width / 2 + .35, len = q.len + .08, h0 = -len / 2;
-          if (vault) {
-            const eaveZ = 4.15, rise = 2.15, N = 8;
-            for (let i = 0; i < N; i++) {
-              const ta = i / N, tb = (i + 1) / N, ac0 = -half + 2 * half * ta, ac1 = -half + 2 * half * tb;
-              const z0 = eaveZ + rise * Math.pow(Math.sin(Math.PI * ta), .72), z1 = eaveZ + rise * Math.pow(Math.sin(Math.PI * tb), .72);
-              for (const [a0, a1, cc] of [[h0, h0 + .42, rib], [h0 + .42, h0 + len, cream]] as [number, number, [number, number, number, number]][]) {
-                addQ(P(a0, ac0, z0), P(a1, ac0, z0), P(a1, ac1, z1), P(a0, ac1, z1), cc);
-              }
-            }
-            // eave beams: line-coloured fascia under the white vault, terracotta brown at Tampines as in photos
-            const fascia = name === 'Tampines' ? tile : col;
-            for (const side of [-1, 1]) {
-              box(q, side * (half - .12), q.z + eaveZ - .42, q.z + eaveZ - .02, len, .24, fascia);
-              box(q, side * (half - .12), q.z + eaveZ - .48, q.z + eaveZ - .42, len, .1, eave);
-            }
-            // deep terracotta beam over the platform edge (Tampines)
-            if (name === 'Tampines') box(q, 0, q.z + 4.55, q.z + 4.95, len, q.width * .55, tile);
-          } else {
-            const eaveZ = 4.15, ridgeZ = 6.05, ridge = eaveZ + (ridgeZ - eaveZ) * 1.05;
-            for (const side of [-1, 1]) {
-              addQ(P(h0, 0, ridge), P(h0 + len, 0, ridge), P(h0 + len, side * half, eaveZ), P(h0, side * half, eaveZ), tile);
-              // pale timber eave fascia and dark ridge cap
-              box(q, side * (half - .12), q.z + eaveZ - .32, q.z + eaveZ - .03, len, .22, eave);
-            }
-            box(q, 0, q.z + ridge - .05, q.z + ridge + .1, len, .28, ridgeC);
-            box(q, 0, q.z + 4.45, q.z + 4.7, len, q.width * .25, col);
-          }
-        }
-      } else {
-        for (const q of sh.roof) {
-          const z = q.z + 5.7;
-          box(q, 0, z, z + .32, q.len + .1, q.width, roofCol);
-          for (const side of [-1, 1]) box(q, side * (q.width / 2 - .1), z - .06, z + .44, q.len + .1, .22, col);
-        }
+      for (const q of sh.roof) {
+        const z = q.z + 5.7;
+        box(q, 0, z, z + .32, q.len + .1, q.width, roofCol);
+        for (const side of [-1, 1]) box(q, side * (q.width / 2 - .1), z - .06, z + .44, q.len + .1, .22, col);
       }
       const q = sh.roof[sh.roof.length >> 1];
       if (q) for (const side of [-1, 1]) signs.sign(q.x, q.y, q.z + 4.28, q.z + 5.58, q.yaw + side * Math.PI / 2, q.width / 2 + .14, 3.45, sh.station);
@@ -406,7 +361,7 @@ export class Rail implements Layer {
         for (let i = 0; i < bands.length; i++) p.box(px, py, z + 1.62 + i * .23, z + 1.83 + i * .23, yaw, .19, .95, bands[i]!);
         p.box(px, py, z + 2.1, z + 2.22, yaw, .21, 1.0, dark);
       }
-      this.ranges.push({ name: s.name, verts: [v0, p.a.length / 10], signs: [s0, signs.a.length / 8] });
+      this.ranges.push({ station: si, verts: [v0, p.a.length / 10], signs: [s0, signs.a.length / 8] });
     }
   }
 
@@ -468,7 +423,7 @@ export class Rail implements Layer {
   private calls?: { route: Route; stop: number; wait: number }[];
   /** Trains come far apart in the city. While someone is down in a station, one is brought up from out of sight whenever a platform has gone without for long. */
   private serve(dt: number) {
-    const si = this.data.stations.findIndex((s) => s.name === this.inside!.plan.site.name);
+    const si = this.at;
     this.calls ??= this.data.routes.flatMap((route) => route.stops.some((q) => q[1] === si) ? [{ route, stop: route.stops.findIndex((q) => q[1] === si), wait: 0 }] : []).map((c, i) => ({ ...c, wait: i * 7 }));
     for (const c of this.calls) {
       const L = c.route.len, at = c.route.stops[c.stop]![0], mine = this.trains.filter((t) => t.route === c.route), ahead = (t: Train) => (at - t.s + L) % L;
@@ -479,10 +434,16 @@ export class Rail implements Layer {
   }
 
   /** Move every train along its route, slowing and stopping at stations. */
-  advance(dt: number): boolean {
+  advance(dt: number, cam: Camera): boolean {
     if (this.inside && this.r.inside) this.serve(dt);
     for (const t of this.trains) this.step(t, dt);
-    this.due = true; return true;
+    // only a train in view keeps the picture moving, and a new one is due once the train that shows it most has gone half a pixel
+    const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }, [ex, ey, ez] = cam.eye as unknown as [number, number, number], px = cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)); let seen = false, fast = 0;
+    for (const t of this.trains) {
+      sample(t.route, t.s, at); const x = at.x - ex, y = at.y - ey, z = at.z - ez; if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -90)) continue;
+      seen = true; fast = Math.max(fast, t.v * px / Math.max(1, Math.hypot(x, y, z) - 90));
+    }
+    this.crept += fast * dt; if (this.crept > .5) this.due = true; return seen;
   }
   private step(t: Train, dt: number) {
     const L = t.route.len, stops = t.route.stops;
@@ -508,8 +469,8 @@ export class Rail implements Layer {
   }
 
   prepare(cam?: Camera) {
-    this.due = false; if (!this.carPipes) return;
-    if (cam) this.look(cam);
+    this.due = false; this.crept = 0; if (!this.carPipes) return;
+    if (cam) { this.eye = cam.eye; this.look(cam); }
     let nn = 0, nx = 0, np = this.stationPins; const pos = { x: 0, y: 0, z: 0, yaw: 0, above: true };
     for (const t of this.trains) {
       const shapes = this.table.offsets, route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5];
@@ -533,38 +494,23 @@ export class Rail implements Layer {
     if (np) q.writeBuffer(this.pinBuf, 0, this.pinData, 0, np * 8);
   }
 
-  /** Fetch the nearest station's interior when someone on foot, or the view from close by, comes to it. */
+  /** Fetch the nearest station when someone on foot, or the view from close by, comes to it. One at a time: the last is let go once the view has moved well away. */
   private look(cam: Camera) {
-    const near = (s: Site, d: number) => Math.abs(cam.eye[0] - s.origin[0]) < d && Math.abs(cam.eye[1] - s.origin[1]) < d;
-    this.hush = !!this.inside && cam.walk && near(this.inside.plan.site, 220);
-    // one station at a time: let it go when the view has moved well away (never while someone is inside it)
-    if (this.inside && !cam.walk) {
-      const s = this.inside.plan.site, far = Math.hypot(cam.eye[0] - s.origin[0], cam.eye[1] - s.origin[1]) > 700;
-      if (far) {
-        this.r.indoors = null; this.r.inside = false; this.foot && (this.foot.walker.space = null);
-        const old = this.inside; this.inside = null; this.hush = false;
-        setTimeout(() => old.destroy(), 1200);   // let the last frames using its buffers finish first
-      }
-    }
-    if (this.inside || this.loading || !this.foot || !(cam.walk || cam.cur.dist < 500)) return;
-    // nearest station that has a line and mapped exits, within reach
-    let best: { si: number; site: Site } | null = null, bd = 260;
-    for (let si = 0; si < this.data.stations.length; si++) {
-      const st = this.data.stations[si]!; if (!st.lines.length || !st.exits.length) continue;
-      const d = Math.hypot(cam.eye[0] - st.x, cam.eye[1] - st.y); if (d >= bd) continue;
-      const lr = layoutStation(this.data, si); if (!lr.site) continue;
-      best = { si, site: lr.site }; bd = d;
-    }
-    if (!best) return;
-    const { si, site } = best, at = this.data.stations[si]!;
-    if (!this.settled.has(site.name)) { settle(this.data, [site]); this.settled.add(site.name); this.calls = undefined; }
-    this.loading = true;
-    void import('./station/interior.ts').then(({ Interior }) => {
-      if (this.gone) { this.loading = false; return; }
-      const colours = Object.fromEntries(Object.entries(this.data.lines).map(([k, v]) => [k, v.colour]));
-      const room = new Interior(this.r, site, at.exits, this.foot!.ground, colours, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.xrayData, count: this.xrayCount }; } }, this.wake);
-      this.loading = false; this.inside = room; this.foot!.walker.space = room.plan; this.r.indoors = (c) => (room.holds(c) ? room : null); this.wake();
-    }).catch((e) => { console.error(e); this.loading = false; setTimeout(() => { this.loading = false; }, 30_000); });
+    const [ex, ey] = cam.eye as unknown as [number, number], off = (o: readonly [number, number]) => Math.hypot(ex - o[0], ey - o[1]), foot = this.foot; if (!foot) return;
+    this.hush = !!this.inside && cam.walk && off(this.inside.plan.m.origin) < 260;
+    if (this.inside && !this.r.inside && off(this.inside.plan.m.origin) > (cam.walk ? 420 : 900) && !this.inside.plan.owns(cam.goal.x, cam.goal.y, foot.walker.feet)) this.leave();
+    if (this.inside || this.loading || !(cam.walk || cam.cur.dist < 900)) return;
+    let si = -1, best = cam.walk ? 320 : 600;
+    this.data.stations.forEach((s, i) => { const d = off([s.x, s.y]); if (d < best && s.lines.length && !this.none.has(i)) { best = d; si = i; } });
+    if (si < 0) return; this.loading = true;
+    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.xrayData, count: this.xrayCount }; } }, this.wake)).then((room) => {
+      this.loading = false; if (!room) { this.none.add(si); return; } if (this.gone) { room.destroy(); return; }
+      this.inside = room; this.at = si; this.calls = undefined; foot.walker.space = room.plan; this.r.indoors = (c) => (room.holds(c) ? room : null); this.wake();
+    }).catch((e) => { console.error(e); this.none.add(si); this.loading = false; setTimeout(() => this.none.delete(si), 30_000); });
+  }
+  private leave() {
+    const old = this.inside; if (!old) return; this.inside = null; this.at = -1; this.hush = false; this.r.indoors = null; this.r.inside = false; this.r.away = 0; if (this.foot) this.foot.walker.space = null; this.wake();
+    if (this.gone) old.destroy(); else setTimeout(() => old.destroy(), 1200);   // let the last frames using its buffers finish first
   }
 
   draw(p: GPURenderPassEncoder, way: Way) {
@@ -589,19 +535,16 @@ export class Rail implements Layer {
   private drawStill(p: GPURenderPassEncoder, way: Way) {
     if (!this.carPipes) return;
     p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.staticBuf); p.setPipeline(this.carPipes.statNormal[way]!);
-    // a station with its interior loaded draws its own entrances instead of the street markers
-    const skip = this.inside?.ready ? this.ranges.find((q) => q.name === this.inside!.plan.site.name) : undefined;
-    const shown = (all: number, range: [number, number] | undefined) => {
-      if (!range) { p.draw(all, 1, 0, 0); return; }
-      const [a, b] = range; if (a) p.draw(a, 1, 0, 0); if (all > b) p.draw(all - b, 1, b, 0);
-    };
-    if (this.normalStat) shown(this.normalStat, skip?.verts);
-    if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); shown(this.signVerts, skip?.signs); }
-    this.inside?.drawStreet(p, way);
+    // a loaded station draws its own entrances and platforms instead of the simple ones
+    const skip = this.inside?.ready ? this.ranges.filter((q) => q.station === this.at) : [];
+    const shown = (all: number, gaps: [number, number][]) => { let from = 0; for (const [a, b] of [...gaps, [all, all] as const]) { if (a > from) p.draw(a - from, 1, from, 0); from = b; } };
+    if (this.normalStat) shown(this.normalStat, skip.map((q) => q.verts));
+    if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); shown(this.signVerts, skip.map((q) => q.signs)); }
+    this.inside?.drawStreet(p, way, this.eye);
   }
 
   destroy() {
-    this.gone = true; if (this.inside) { this.r.indoors = null; this.r.inside = false; if (this.foot) this.foot.walker.space = null; this.inside.destroy(); this.inside = null; }
+    this.gone = true; this.leave();
     for (const b of [this.shapesBuf, this.normalBuf, this.xrayBuf, this.staticBuf, this.pinBuf, this.signBuf]) b.destroy();
     this.trains = [];
   }

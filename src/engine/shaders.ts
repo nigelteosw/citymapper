@@ -10,7 +10,7 @@ struct View {
 struct Scene {
   shadow: array<mat4x4f, 3>, radii: vec4f,
   sun: vec4f, sunCol: vec4f, skyTop: vec4f, skyLow: vec4f, ground: vec4f,
-  inv0: vec4f, inv1: vec4f, inv2: vec4f, grid: vec4f, viewport: vec2f, mode: u32, selected: u32, night: f32, eyeZ: f32, selectedEnd: u32,
+  inv0: vec4f, inv1: vec4f, inv2: vec4f, grid: vec4f, viewport: vec2f, mode: u32, selected: u32, night: f32, eyeZ: f32, selectedEnd: u32, away: u32,
   ${SKIN_FIELDS}
 }
 struct Cluster { first: u32, info: u32, lod: f32, bbase: u32, lo: vec3f, ox: f32, hi: vec3f, oy: f32 }
@@ -97,6 +97,9 @@ fn dead() -> V { var o: V; o.pos = vec4f(0.0, 0.0, -1.0, 1.0); return o; }
 fn origin(c: Cluster) -> vec3f { return vec3f(vec2f(c.ox, c.oy) - view.camFloor.xy, 0.0) - view.camFrac.xyz; }
 const M_WALL = 100u; const M_TREE = 101u;
 
+/** Buildings put away while something else is drawn in their place: the first in the low 24 bits, how many above. They still cast their shadow. */
+fn away(id: u32) -> bool { return view.ortho == 0.0 && id - (scene.away & 0xffffffu) < (scene.away >> 24u); }
+
 /** Four corners a wall, joined into two triangles by the index buffer. */
 fn wall(vi: u32, ii: u32) -> V {
   let c = clusters[visible[view.base[0] + ii]];
@@ -104,6 +107,7 @@ fn wall(vi: u32, ii: u32) -> V {
   if (q >= (c.info & 0xffffu)) { return dead(); }
   let w = (c.first + q) * 4u;
   let a = unXY(prims[w]); let b = unXY(prims[w + 1u]); let z = prims[w + 2u];
+  if (away(c.bbase + prims[w + 3u])) { return dead(); }
   let o = origin(c);
   let e = b - a; let len = length(e);
   let n = vec3f(e.y, -e.x, 0.0) / len;
@@ -138,6 +142,7 @@ fn triangle(vi: u32, slot: u32, ground: bool) -> V {
   v.normal = normalize(cross(p[1] - p[0], p[2] - p[0]));
   let painted = select(v.mat >= 32u && v.mat <= 36u, v.mat >= 25u, ground);
   v.id = prims[w + 5u] + select(0u, c.bbase, v.mat == 0u);
+  if (v.mat == 0u && away(v.id)) { return dead(); }
   if (painted) {
     let second = ((v.id >> 26u) & 1u) == 1u; let half = f32((v.id >> 12u) & 255u) / 16.0; let k = vi % 3u;
     v.len = select(length(p[1].xy - p[0].xy), length(p[2].xy - p[1].xy), second);

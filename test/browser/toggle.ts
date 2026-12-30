@@ -9,11 +9,17 @@ await p.evaluate(() => {
   const w = window as any, { r } = w.__city; w.n = { render: 0, animate: 0, made: 0, freed: 0 };
   for (const k of ['render', 'animate'] as const) { const f = r[k]; r[k] = function (...a: unknown[]) { w.n[k]++; return f.apply(r, a); }; }
   for (const k of ['createBuffer', 'createTexture'] as const) { const f = r.device[k].bind(r.device); r.device[k] = (d: any) => { const o = f(d), end = o.destroy.bind(o); w.n.made++; o.destroy = () => { w.n.freed++; end(); }; return o; }; }
-  w.go = (o: object) => { Object.assign(w.__city.cam.goal, o); Object.assign(w.__city.cam.cur, o); w.__city.invalidate(); };
+  w.go = (o: object) => { w.__city.cam.interrupt(); /* a click may have set off a flight */ Object.assign(w.__city.cam.goal, o); Object.assign(w.__city.cam.cur, o); w.__city.invalidate(); };
 });
 const wait = (ms: number) => new Promise((f) => setTimeout(f, ms)), click = () => p.evaluate(() => document.getElementById('cars')!.click());
 const frames = async (ms: number) => { await p.evaluate(() => { const { n } = window as any; n.render = n.animate = 0; }); await wait(ms); return p.evaluate(() => { const { render, animate } = (window as any).n; return { render, animate }; }); };
-await wait(1500); let f = await frames(1000); check('nothing is drawn while off and at rest', f.render + f.animate === 0, f); check('nothing for vehicles is fetched while off', !got.length, got);
+// trains are always on: from afar they are redrawn only as often as they can be seen to move. Then they are held still, to look at the vehicles alone.
+await p.waitForFunction('window.__city.rail?.drawn', { timeout: 20000 }); await p.evaluate(() => (window as any).go({ dist: 45000 })); await wait(4000); let f = await frames(2000); check('trains far off are seldom redrawn', f.render === 0 && f.animate < 12, f);
+await p.evaluate(() => (window as any).go({ x: 30150, y: 29550, dist: 900 })); await wait(3500); f = await frames(1000); check('and often from near', f.animate > 20, f);
+console.log('     one repaint of the trains takes the GPU', await p.evaluate(() => (window as any).__city.r.stats.gpuMs.toFixed(2)), 'ms');
+await wait(31000); f = await frames(2000); check('and not at all once the map is left alone', f.render + f.animate === 0, f);
+await p.mouse.move(500, 300); await p.mouse.move(520, 310); await wait(300); f = await frames(1000); check('until it is used again', f.animate > 15, f);
+await p.evaluate(() => { (window as any).__city.rail.advance = () => false; }); await wait(1500); f = await frames(1000); check('nothing is drawn while off and at rest', f.render + f.animate === 0, f); check('nothing for vehicles is fetched while off', !got.length, got);
 await p.evaluate(() => (window as any).go({ x: 30150, y: 29550, dist: 900 })); await click(); await p.waitForFunction('window.__city.cars?.count > 500', { timeout: 20000 }); await wait(2000);
 f = await frames(2000); check('at rest only vehicles are drawn', f.render <= 1 && f.animate > 60, f);
 for (let i = 0; i < 5; i++) { await p.mouse.move(700, 400); await p.mouse.down(); await p.mouse.move(760, 430, { steps: 5 }); await p.mouse.up(); await wait(250); }

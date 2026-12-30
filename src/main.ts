@@ -75,6 +75,10 @@ async function start() {
     return String(labels.covered) !== was;
   };
 
+  /** When the map was last used. Trains stand still once it has been left alone for a while, so that an open map costs nothing. */
+  let touched = performance.now();
+  for (const k of ['pointermove', 'pointerdown', 'wheel', 'keydown'] as const) addEventListener(k, () => { touched = performance.now(); if (rail) wake(); }, { passive: true, capture: true });
+
   // Frames are drawn only while something changes. While moving, the picture is as good as the GPU can keep up with; at rest it is always full.
   function frame(now: number) { try { step(now); } catch (e) { running = false; throw e; } }   // one bad frame must not stop later ones
   function step(now: number) {
@@ -82,22 +86,22 @@ async function start() {
     if (r.inflight > 1) { requestAnimationFrame(frame); return; }   // the GPU is behind: queueing more would only add lag
     const gap = now - last, dt = Math.max(0, Math.min(.1, gap / 1000)); last = now;
     drive?.advance(dt); const more = loader.land(), walking = walker.tick(dt), moving = cam.update(dt) || walking, must = moving || dirty;
-    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), railing = !!rail && rail.advance(dt), live = driving || sailing || railing;   // something that moves is in sight, so frames go on while the view rests
+    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), railing = !!rail && (now - touched < (cam.walk ? 180_000 : 30_000)) && rail.advance(dt, cam), live = driving || sailing || railing;   // something that moves is in sight, so frames go on while the view rests
     if (must || live && !r.smooth) {
       dirty = false; frames++; let again = more;
       if (cam.walk && !cam.mount) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
-      if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); void settled(); }
-      if (moving) { idle = 0; if (resting) { resting = false; pace.begin(); } else pace.frame(gap, r.took); r.scale = pace.scale; r.smooth = pace.sharp; }
+      if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); void settled(); void rails(); }
+      if (moving) { idle = 0; touched = now; if (resting) { resting = false; pace.begin(); } else pace.frame(gap, r.took); r.scale = pace.scale; r.smooth = pace.sharp; }
       r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0); document.body.classList.toggle('under', r.inside); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
       if (moving && now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
-    } else if ((driving || ships?.due || rail?.due) && live && now - shown > calmly) { shown = now; r.animate(cam); }
+    } else if ((driving || ships?.due || railing && rail!.due) && live && now - shown > (driving ? calmly : Math.max(calmly, 30))) { shown = now; r.animate(cam); }
     if (!must && fading) fading = labels.draw(cam, r.sun[2] < 0);
     if (must) idle = Math.min(idle, 10); else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
     else if (++idle === 8) { resting = true; if (!r.smooth) { r.scale = 1; r.smooth = true; dirty = true; } }
     const on = moving || dirty || fading || idle < 10; if (on || live) requestAnimationFrame(frame); else running = false;
     if (!on && idle < 99) { idle = 99;   // just come to rest
-      fps = 0; loader.look(); void lamps(); void farms(); void settled(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
+      fps = 0; loader.look(); void lamps(); void farms(); void settled(); void rails(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
   }
   /** Moving traffic, while it is switched on. At rest it is drawn at most 60 times a second, or 30 on a phone, to spare the battery. */
   let cars: Vehicles | undefined, ships: Sailing | undefined, moored: Moored | undefined, shown = 0; const calmly = matchMedia('(pointer: coarse)').matches ? 30 : 12;
@@ -229,7 +233,7 @@ async function start() {
     const rows: [string, string][] = [['Height', `${about}${((size & 0xffff) / 10).toFixed(src === 0 ? 1 : 0)} m`]];
     if (!bridge && size >>> 16 & 255) rows.push(['Storeys', `${about}${size >>> 16 & 255}`]);
     if (year) rows.push([bridge ? 'Opened' : 'Completed', String(year)]);
-    const from = bridge ? 'Modelled from photos on its mapped line.' : `${HEIGHT_SOURCES[src] ?? 'Modelled from photos'}. Outline from ${osm.startsWith('auto:') ? `${osm.slice(5)}, machine-detected` : osm ? 'OpenStreetMap' : 'HDB'}.`;
+    const from = osm.startsWith('mrt:') ? 'Modelled from photos by the sg-mrt project.' : bridge ? 'Modelled from photos on its mapped line.' : `${HEIGHT_SOURCES[src] ?? 'Modelled from photos'}. Outline from ${osm.startsWith('auto:') ? `${osm.slice(5)}, machine-detected` : osm ? 'OpenStreetMap' : 'HDB'}.`;
     const title = name || addr || kind, sub = [name && addr, postal, title !== kind && kind].filter(Boolean).join(', ');
     card.innerHTML = `<button class="x" aria-label="Close">✕</button><h2>${esc(title)}</h2><p>${esc(sub)}</p><dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl><div id="zoning"></div><p class="src">${esc(from)}</p><a href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lng}" target="_blank" rel="noreferrer">Compare with street photos</a>`;
     closable(); const z = await zoning(...toSvy21(lat, lng)); if (z && turn === asked) $('zoning').innerHTML = z;
@@ -348,24 +352,20 @@ async function start() {
     carsBtn.disabled = false;
   }
   // --- at sea. Fish farms are part of the city and come with the lamps. Ships are fetched when switched on, and dropped when switched off.
-  // --- rail. Loaded on request; above-ground trains run on the solved track, underground lines appear as a cutaway with their trains.
+  // --- rail. Above-ground trains run on the solved track, underground lines appear as a cutaway with their trains.
   /** Below the street in a station: back up to the nearest way out. */
   const surface = () => {
     const room = rail?.inside, g = cam.goal; if (!cam.walk || !room?.plan.under(g.x, g.y, walker.feet)) return;
     const [x, y] = room.plan.doorstep(g.x, g.y); walker.stop(); walker.land(x, y); Object.assign(g, { x, y }); Object.assign(cam.cur, g); cam.rise = cam.lift = 0; clear = false; invalidate();
   };
-  const railBtn = $<HTMLButtonElement>('rail'); railBtn.hidden = !m.rail; let rail: Rail | undefined;
-  railBtn.onclick = async () => {
-    open('');
-    if (rail) { surface(); r.scenery.splice(r.scenery.indexOf(rail.still), 1); rail.destroy(); rail = undefined; movers(); railBtn.setAttribute('aria-pressed', 'false'); invalidate(); return; }
-    railBtn.disabled = true;
+  /** Always on. Fetched once the first view is complete, so that it does not hold that up; tried again later if it fails. */
+  let rail: Rail | undefined, railAsked = false;
+  const rails = async () => {
+    if (railAsked || !m.rail || !loader.settled) return; railAsked = true;
     try {
-      const { Rail: Layer } = await import('./rail/rail.ts');
-      const data = await fetchGzJson<RailData>(cityUrl('rail.bin', m.rail!));
-      rail = new Layer(r, data, invalidate, { walker, ground: (x, y) => terrain.at(x, y) }); r.scenery.push(rail.still); movers(); railBtn.setAttribute('aria-pressed', 'true');
-      say('Trains, tunnels and station exits are on.', 8000); invalidate();
-    } catch (e) { console.error(e); say('The rail layer could not be loaded. Check your connection and try again.'); }
-    railBtn.disabled = false;
+      const [{ Rail: Layer }, data] = await Promise.all([import('./rail/rail.ts'), fetchGzJson<RailData>(cityUrl('rail.bin', m.rail))]);
+      rail = new Layer(r, data, invalidate, { walker, bare: (x, y) => terrain.at(x, y), street: (x, y, z) => surfaces.at(x, y, z, 1).z, marked: (mark, x, y) => loader.marked(mark, x, y) }); r.scenery.push(rail.still); movers(); invalidate();
+    } catch (e) { console.error(e); setTimeout(() => { railAsked = false; invalidate(); }, 30_000); }
   };
   const shipsBtn = $<HTMLButtonElement>('ships'); shipsBtn.hidden = !m.ships; let sea: ReturnType<typeof openSea> | undefined, farmsAsked = false;
   const openSea = async () => { const [{ Yard, Moored, Sailing }, { decode }, raw] = await Promise.all([import('./sea/fleet.ts'), import('./sea/ships.ts'), fetchGz(cityUrl('ships.bin', m.ships!), (b) => b)]); return { fleet: decode(raw), yard: new Yard(r, invalidate), Moored, Sailing }; };
@@ -395,7 +395,7 @@ async function start() {
     <h3>Data, by date last updated</h3><table>${m.sources.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
     <p><small>The Master Plan layer is <a href="https://data.gov.sg/datasets/d_7a03324bed531cdff76a16239b0e84e1/view" target="_blank" rel="noreferrer">URA's Master Plan 2025 land use, with amendments</a>. It is indicative, drawn here on a 5 m grid. For decisions, check <a href="https://eservice.ura.gov.sg/maps/index.html?service=mp" target="_blank" rel="noreferrer">URA's own map</a>.</small></p>
     <h3>What is illustrative</h3><p>Vehicles are simulated, not live: they keep to mapped lanes, speed limits, traffic lights and pedestrian crossings. Street lamps and traffic lights stand where LTA records them, or at the nearest edge of the road drawn there; their height and style are typical, and the lights' timings are made up. Where LTA has no lamps, as on Sentosa, in the ports and on private roads, their places are guessed too.</p><p>Ships and boats are illustrative too, and do not follow real vessels. Anchorages, ferry lines, marinas, fish farms and bases are where OpenStreetMap maps them; which vessels are there is made up, and the patrols and tours follow invented courses.</p><p>MRT and LRT routes, stations and station exits come from OpenStreetMap and LTA. Trains are simplified models of each stock, and their timings, stopping times and which stock runs a trip are illustrative, not a timetable. Underground tunnels and trains are shown as a translucent cutaway; their depths follow the mapped layer and are guesses, not surveyed.</p><p>Road edges and lane markings are LTA's survey where it has them. Bridge heights and tunnel depths are worked out from what crosses what, not surveyed. Windows and most trees are generated from the data. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
-    <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typefaces: Hanken Grotesk and, on the town signs, Alegreya Sans (SIL Open Font License).</small></p>`;
+    <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typefaces: Hanken Grotesk and, on the town signs, Alegreya Sans (SIL Open Font License). Stations use code from <a href="https://github.com/satviksinha/sg-mrt" target="_blank" rel="noreferrer">sg-mrt</a>, © 2026 Satvik Sinha (MIT). <a href="${import.meta.env.BASE_URL}licences.txt" target="_blank">All licences</a>.</small></p>`;
   $('about').onclick = () => info.showModal();
 
   addEventListener('resize', resize); new ResizeObserver(() => { if (cover()) invalidate(); }).observe(card); resize(); setSun();
@@ -411,7 +411,7 @@ async function start() {
   void Promise.all(["600 13px 'Hanken Grotesk'", "650 13px 'Hanken Grotesk'", "700 13px 'Hanken Grotesk'", "700 18px 'Alegreya Sans'"].map((f) => document.fonts.load(f))).then(() => { labels.remeasure(); invalidate(); });
   const tour = new Map(TOUR.map(([n, d, p]): [Entry, Pose] => [[n, d, p.x, p.y, 'tour', 0, 0], p]));
   bindSearch($<HTMLInputElement>('q'), $('results'), entries, [...tour.keys()], (e) => { const p = tour.get(e); if (p) visit(p); else visitEntry(e); });
-  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, surfaces, spot, land, ground: (x: number, y: number) => terrain.at(x, y), plan, get cars() { return cars; }, get ships() { return ships; }, get moored() { return moored; }, get drive() { return drive; } } });
+  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, surfaces, spot, land, ground: (x: number, y: number) => terrain.at(x, y), plan, get cars() { return cars; }, get ships() { return ships; }, get moored() { return moored; }, get drive() { return drive; }, get rail() { return rail; } } });
 }
 
 start().catch((e: Error) => {

@@ -10,6 +10,8 @@ export interface Space {
   /** Below the street, where buildings above count for nothing. */
   under(x: number, y: number, z: number): boolean;
   walls(z: number): [number, number, number, number][];
+  /** Where buildings do not stand in the way: on its own floors and at its doors. */
+  owns(x: number, y: number, z: number): boolean;
   /** The points to walk by for a click along a way up or down; null for an ordinary click. */
   along(x: number, y: number, z: number, eye: readonly number[], dir: readonly number[]): [number, number][] | null;
 }
@@ -67,7 +69,7 @@ export class Walker {
     return [x, y];
   }
   /** Step out of a building that arrived after you did. Only for use when every wall nearby is here. */
-  settle() { const g = this.cam.goal; if (this.space?.under(g.x, g.y, this.feet)) return; this.land(g.x, g.y, this.feet); if (this.surfaces?.at(g.x, g.y, this.feet).deck) return; this.gather(g.x, g.y); if (this.inside(g.x, g.y)) [g.x, g.y] = this.open(g.x, g.y); }
+  settle() { const g = this.cam.goal; if (this.space?.owns(g.x, g.y, this.feet)) return; this.land(g.x, g.y, this.feet); if (this.surfaces?.at(g.x, g.y, this.feet).deck) return; this.gather(g.x, g.y); if (this.inside(g.x, g.y)) [g.x, g.y] = this.open(g.x, g.y); }
   /** Push a body of radius r out of any wall it touches. Third value counts contacts. */
   private push(x: number, y: number, r: number): [number, number, number] {
     let hits = 0; const sides = [...(this.surfaces && this.feet > -99 ? this.surfaces.sides(x, y, this.feet, r) : []), ...(this.space?.walls(this.feet) ?? [])];
@@ -95,7 +97,7 @@ export class Walker {
     const g = this.cam.goal, sx = g.x, sy = g.y, n = Math.max(1, Math.ceil(Math.hypot(dx, dy) / (BODY * .8)));
     this.gather(g.x, g.y);
     for (let i = 0; i < n; i++) {
-      const deep = !!this.space?.under(g.x, g.y, this.feet), bump = (p: number, q: number) => !deep && (this.push(p, q, BODY * .98)[2] > 0 || this.crosses(g.x, g.y, p, q));
+      const deep = !!this.space?.owns(g.x, g.y, this.feet), bump = (p: number, q: number) => !deep && (this.push(p, q, BODY * .98)[2] > 0 || this.crosses(g.x, g.y, p, q));
       let x = g.x + dx / n, y = g.y + dy / n;
       if (!deep) { [x, y] = this.push(x, y, BODY); let c: number; [x, y, c] = this.push(x, y, BODY * .98); if (c > 1 || this.crosses(g.x, g.y, x, y)) break; }
       let z = this.tread(g.x, g.y, x, y);

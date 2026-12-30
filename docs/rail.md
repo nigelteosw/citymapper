@@ -14,3 +14,9 @@
 **Guessed:** underground depth (`8 + 4.2 × |layer|` m below ground), platform and roof sizes, train speeds and which train runs which trip. There are no station interiors yet.
 
 `rail.py` writes `public/city/rail.bin`; run it after `bake.py`, `index.py` and `ships.py`. A change to `passages.py` needs a rebake: `bake`, `split`, `index`, `traffic`, `nightlights`, `ships`, `rail`.
+
+## Above-ground stations
+
+`pipeline/viaducts.py` draws a mapped station footprint that a viaduct runs through as an open station, not a solid block: columns at street level,
+a concourse, open platforms and a roof following the tracks. The segmented vault over the eastern EW stations follows published descriptions;
+colours, heights and every other roof are judged.

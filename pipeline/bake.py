@@ -279,14 +279,14 @@ def bake(ij):
         ref = B.geometry.iloc[b.parent] if b.parent >= 0 else b.geometry
         v = shapely.get_coordinates(ref); gz = TERR(v[:, 0], v[:, 1]); g0, gmin = float(np.median(gz)), float(gz.min())
         top = g0 + b.h; bot = g0 + b.base if b.base > 0 else gmin - .5
-        hall = viaducts.build(b.geometry, g0, gmin, b.h, bool(b.geometry.centroid.x > 34000 and b.geometry.centroid.y < 40500), tri2d, rings) if b.kind == 'transport' and b.base <= 0 else None
+        hall = viaducts.build(b.geometry, g0, gmin, b.h, tri2d, rings) if b.kind == 'transport' and b.base <= 0 else None
         if hall:                                                          # an above-ground station is open, not a solid block
             halls.append(hall[2])
             nm = [t.get('name:en') or t.get('name') or '', b.street or t.get('addr:street') or '', '', b.osm or '', *ll(b.geometry)]
             when = int(b.year) | int(round(gz.mean() * 10 + 600)) << 16
             for q, z0, z1 in hall[0]:
                 n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]]); WZ0 += [z0] * n; WZ1 += [z1] * n; WB += [len(bl)] * n; WL += [z1 - z0] * n
-            bl.append((viaducts.CREAM | KIND.index('transport') << 24 | 1 << 30 | int(COOL[r]) << 28, int(b.s) << 24, int(round(b.h * 10)) | 1 << 16, when)); meta.append(nm)
+            bl.append((hall[3] | KIND.index('transport') << 24 | 1 << 30 | int(COOL[r]) << 28, int(b.s) << 24, int(round(b.h * 10)) | 1 << 16, when)); meta.append(nm)
             for rgb, tr, lod in hall[1]:
                 RT.append(tr); RB += [len(bl)] * len(tr); RL += [lod] * len(tr)
                 bl.append((rgb | KIND.index('transport') << 24 | 3 << 30, rgb | int(b.s) << 24 | 1 << 30, int(round(b.h * 10)) | 1 << 16, when)); meta.append(nm)
@@ -399,8 +399,9 @@ if __name__ == '__main__':
     todo = [(i, j) for i in range(NX) for j in range(NY)]
     if len(sys.argv) > 1: todo = [tuple(map(int, a.split('_'))) for a in sys.argv[1:]]
     A = gpd.read_parquet(f'{WORK}/buildings.parquet').reset_index(drop=True)
-    pickle.dump(passages.find(A, np.nonzero(A.keep.values)[0], Terrain()), open(f'{WORK}/passages.pkl', 'wb'))
-    np.save(f'{WORK}/lights.npy', lights.cool(A, [json.loads(t) for t in A.t], pickle.load(open(f'{WORK}/street.pkl', 'rb'))['house']))
+    if len(sys.argv) == 1 or not (os.path.exists(f'{WORK}/passages.pkl') and os.path.exists(f'{WORK}/lights.npy')):
+        pickle.dump(passages.find(A, np.nonzero(A.keep.values)[0], Terrain()), open(f'{WORK}/passages.pkl', 'wb'))
+        np.save(f'{WORK}/lights.npy', lights.cool(A, [json.loads(t) for t in A.t], pickle.load(open(f'{WORK}/street.pkl', 'rb'))['house']))
     with ProcessPoolExecutor(min(14, os.cpu_count()), initializer=init) as ex: res = [r for r in ex.map(bake, todo) if r]
     new = set(os.listdir(NEXT))
     os.makedirs(BAKED, exist_ok=True)

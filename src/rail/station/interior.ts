@@ -4,7 +4,8 @@ import { DEPTH, SAMPLES, type Layer, type Renderer, type Way } from '../../engin
 import { DRAWN } from '../../engine/shaders.ts';
 import { build, STRIDE, type Sign } from './build.ts';
 import { Plan } from './plan.ts';
-import { toLocal, type Site } from './site.ts';
+import { toLocal, toWorld, type Site } from './site.ts';
+import { styleFor } from './styles.ts';
 
 const COMMON = DRAWN + /* wgsl */`
 @group(0) @binding(0) var<uniform> view: View;
@@ -19,7 +20,7 @@ const SHADER = COMMON + /* wgsl */`
 struct V { @location(0) p: vec3f, @location(1) n: vec3f, @location(2) col: vec4f, @location(3) uv: vec2f, @location(4) exit: f32 }
 struct F { @builtin(position) pos: vec4f, @location(0) col: vec4f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) rel: vec3f, @location(4) local: vec3f, @location(5) @interpolate(flat) exit: f32 }
 @vertex fn vs(v: V) -> F {
-  let o = st[0]; let w = vec3f(o.x + v.p.x * o.z - v.p.y * o.w, o.y + v.p.x * o.w + v.p.y * o.z, v.p.z);
+  let o = st[0]; let w = vec3f(o.x + v.p.x, o.y + v.p.y, v.p.z);
   let rel = w - eye();
   return F(view.vp * vec4f(rel, 1.0), v.col, v.n, v.uv, rel, v.p, v.exit);
 }
@@ -35,7 +36,7 @@ fn paint(v: F) -> vec4f {
   }
   var light = 0.7 + 0.24 * max(v.n.z, 0.0) - 0.08 * max(-v.n.z, 0.0) + 0.1 * abs(v.n.x);
   // out in the open the sky lights it, and night dims it
-  if (v.exit >= 0.0 && v.local.z > st[u32(v.exit) + 1u].w) { light *= mix(1.05, 0.55, scene.night); }
+  if (v.exit >= 0.0 && v.local.z > st[2u + 2u * u32(v.exit)].x) { light *= mix(1.05, 0.55, scene.night); }
   if (glow) { light = 1.0; }
   return vec4f(c * light, a);
 }
@@ -46,11 +47,13 @@ struct D { @location(0) col: vec4f, @builtin(frag_depth) depth: f32 }
 @fragment fn fsDown(v: F) -> D {
   let c = paint(v); var depth = v.pos.z;
   if (v.exit >= 0.0) {
-    let e = st[u32(v.exit) + 1u]; let at = eye();
-    if (v.local.z < e.w && at.z > e.w) {
-      let q = v.rel * ((e.w - at.z) / v.rel.z); let o = st[0]; let d = at.xy + q.xy - o.xy;
-      let u = d.x * o.z + d.y * o.w; let across = d.y * o.z - d.x * o.w;
-      if (u < min(e.x, e.y) || u > max(e.x, e.y) || abs(across - e.z) > 2.3) { discard; }
+    let ix = u32(v.exit); let seg = st[1u + 2u * ix]; let info = st[2u + 2u * ix]; let at = eye();
+    let topZ = info.x;
+    if (v.local.z < topZ && at.z > topZ) {
+      let q = v.rel * ((topZ - at.z) / v.rel.z); let o = st[0]; let d = at.xy + q.xy - o.xy;
+      let ab = seg.zw - seg.xy; let l2 = max(dot(ab, ab), 1e-4);
+      let t = clamp(dot(d - seg.xy, ab) / l2, 0.0, 1.0);
+      if (length(d - (seg.xy + ab * t)) > info.y) { discard; }
       let clip = view.vp * vec4f(q, 1.0); let top = clip.z / clip.w;
       depth = top * (1.001 + 0.001 * clamp(v.pos.z / top, 0.0, 1.0));
     }
@@ -78,32 +81,33 @@ struct F { @builtin(position) pos: vec4f, @location(0) col: vec3f }
 `;
 
 /** The sign atlas: one row of 1024 x 96 per sign. */
-function atlas(signs: Sign[], site: Site, colours: Record<string, string>): HTMLCanvasElement {
+function atlas(signs: Sign[], site: Site, colours: Record<string, string>, style = styleFor('NS', site.style)): HTMLCanvasElement {
   const c = document.createElement('canvas'); c.width = 1024; c.height = Math.max(1, signs.length) * 96; const g = c.getContext('2d')!;
   const font = (px: number) => { g.font = `700 ${px}px 'Hanken Grotesk', Arial, sans-serif`; };
+  const bg = style.sign.bg, fg = style.sign.fg, accent = style.sign.accent, exitBg = style.sign.exit, exitInk = style.sign.exitInk;
   const chip = (x: number, y: number, text: string, col: string, ink = '#fff', h = 50) => { font(h * .66); const w = g.measureText(text).width + h * .6; g.fillStyle = col; g.beginPath(); g.roundRect(x, y - h / 2, w, h, h / 4); g.fill(); g.fillStyle = ink; g.fillText(text, x + h * .3, y + 2); return x + w + 10; };
   const words = (x: number, y: number, text: string, px: number, max: number, col = '#f4f2ec') => { do font(px--); while (g.measureText(text).width > max && px > 16); g.fillStyle = col; g.fillText(text, x, y); return x + g.measureText(text).width + 24; };
   g.textBaseline = 'middle';
   signs.forEach((s, i) => {
     const y = i * 96, mid = y + 48; g.save(); g.beginPath(); g.rect(0, y, 1024, 96); g.clip();
-    g.fillStyle = '#1b2436'; g.fillRect(0, y, 1024, 96);
+    g.fillStyle = bg; g.fillRect(0, y, 1024, 96);
     if (s.kind === 'exit') {
-      g.fillStyle = '#1d4a70'; g.fillRect(0, y, 1024, 96); let x = words(24, mid, 'MRT', 40, 120, '#e8b34a'); x = words(x, mid, site.name, 58, 420);
+      g.fillStyle = exitBg; g.fillRect(0, y, 1024, 96); let x = words(24, mid, 'MRT', 40, 120, accent); x = words(x, mid, site.name, 58, 420);
       for (const [code, line] of site.codes) x = chip(x, mid, code, colours[line]!);
-      chip(920, mid, s.text[0]!, '#f7c51e', '#14171c', 76);
+      chip(920, mid, s.text[0]!, accent, exitInk, 76);
     } else if (s.kind === 'name') {
       // the band over the screen doors: Chinese, Tamil, then the name with this line's code
       const code = site.codes.find((q) => q[1] === s.text[0])!; let x = words(30, mid, site.names[0], 46, 200); x = words(x + 60, mid, site.names[1], 36, 250);
-      x = words(x + 60, mid, site.name, 58, 300); chip(x - 8, mid, code[0], colours[code[1]]!);
+      x = words(x + 60, mid, site.name, 58, 300, fg); chip(x - 8, mid, code[0], colours[code[1]]!);
       g.fillStyle = colours[s.text[0]!]!; g.fillRect(0, y + 88, 1024, 8);
     } else if (s.kind === 'way') {
       const [letter, line, text] = s.text as [string, string, string]; let x = 24;
-      if (line === 'exit') { x = words(x, mid, 'Exit', 46, 200); x = chip(x, mid, letter, '#f7c51e', '#14171c', 68) + 14; }
-      else if (colours[line]) { x = chip(x, mid, line, colours[line]!, '#fff', 60); x = chip(x, mid, letter, '#f4f2ec', '#14171c', 60) + 14; }
-      words(x, mid, text, 52, 1000 - x, /Exit/.test(text) ? '#f7c51e' : '#f4f2ec');
+      if (line === 'exit') { x = words(x, mid, 'Exit', 46, 200, fg); x = chip(x, mid, letter, accent, exitInk, 68) + 14; }
+      else if (colours[line]) { x = chip(x, mid, line, colours[line]!, '#fff', 60); x = chip(x, mid, letter, fg, bg, 60) + 14; }
+      words(x, mid, text, 52, 1000 - x, /Exit/.test(text) ? accent : fg);
     } else {
       // a wall of small ships in blue, after the station's artwork of children's drawings
-      g.fillStyle = '#3669ae'; g.fillRect(0, y, 1024, 96); let seed = 7; const rnd = () => (seed = seed * 48271 % 2147483647) / 2147483647, tones = ['#f2c14e', '#e4572e', '#f4f2ec', '#76b041', '#e98ab0', '#8fd3e8'];
+      g.fillStyle = accent; g.fillRect(0, y, 1024, 96); let seed = 7; const rnd = () => (seed = seed * 48271 % 2147483647) / 2147483647, tones = ['#f2c14e', '#e4572e', '#f4f2ec', '#76b041', '#e98ab0', '#8fd3e8'];
       for (let x = 14; x < 1010; x += 34) for (const row of [30, 70]) {
         const px = x + rnd() * 8 - 4 + (row > 50 ? 16 : 0), py = y + row + rnd() * 10 - 5;
         g.fillStyle = tones[rnd() * 6 | 0]!; g.beginPath(); g.moveTo(px - 13, py); g.lineTo(px + 13, py); g.lineTo(px + 8, py + 9); g.lineTo(px - 9, py + 9); g.fill();
@@ -122,6 +126,7 @@ export class Interior implements Layer {
   readonly plan: Plan;
   private r: Renderer; private fleet: Fleet; private solid: GPUBuffer; private glass: GPUBuffer; private st: GPUBuffer; private carBuf: GPUBuffer; private tex: GPUTexture;
   private counts: [number, number]; private street: [number, number][]; private cars = 0; private carData = new Float32Array(48 * 12);
+  private reach: [number, number];
   private bind!: GPUBindGroup; private signBind!: GPUBindGroup; private carBind!: GPUBindGroup;
   private pipes?: Record<'quick' | 'smooth', { solid: GPURenderPipeline; glass: GPURenderPipeline; down: GPURenderPipeline; cars: GPURenderPipeline }>;
 
@@ -131,11 +136,17 @@ export class Interior implements Layer {
     const buffer = (label: string, data: Float32Array, usage: number) => { const b = device.createBuffer({ label, size: Math.max(64, data.byteLength), usage: usage | U.COPY_DST }); device.queue.writeBuffer(b, 0, data as Float32Array<ArrayBuffer>); return b; };
     this.solid = buffer('station', new Float32Array(built.solid), U.VERTEX); this.glass = buffer('station glass', new Float32Array(built.glass), U.VERTEX);
     this.counts = [built.solid.length / STRIDE, built.glass.length / STRIDE]; this.street = built.street;
-    const table = new Float32Array(9 * 4); table.set([...site.origin, Math.cos(site.bearing), Math.sin(site.bearing)]);
-    this.plan.exits.slice(0, 8).forEach((e, i) => table.set([e.foot, e.head, e.v, e.g + .25], (i + 1) * 4));
+    { let vu = 30, vv = 14; for (const t of site.tracks) { for (const p of t.path ?? []) { vu = Math.max(vu, Math.abs(p[0])); vv = Math.max(vv, Math.abs(p[1])); } } this.reach = [Math.min(140, vu + 18), vv + 8]; }
+    const nEx = this.plan.exits.length, table = new Float32Array((1 + 2 * nEx) * 4);
+    table.set([...site.origin, Math.cos(site.bearing), Math.sin(site.bearing)]);
+    this.plan.exits.forEach((e, i) => {
+      const [fx, fy] = toWorld(site, e.footUV[0], e.footUV[1]), [hx, hy] = toWorld(site, e.headUV[0], e.headUV[1]);
+      table.set([fx - site.origin[0], fy - site.origin[1], hx - site.origin[0], hy - site.origin[1]], (1 + 2 * i) * 4);
+      table.set([e.g + .25, 2.3, 0, 0], (2 + 2 * i) * 4);
+    });
     this.st = buffer('station frame', table, U.STORAGE);
     this.carBuf = device.createBuffer({ label: 'station cars', size: this.carData.byteLength, usage: U.STORAGE | U.COPY_DST });
-    const sheet = atlas(built.signs, site, colours);
+    const sheet = atlas(built.signs, site, colours, styleFor(site.codes[0]?.[1] ?? 'NS', site.style));
     this.tex = device.createTexture({ size: [sheet.width, sheet.height], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
     device.queue.copyExternalImageToTexture({ source: sheet }, { texture: this.tex }, [sheet.width, sheet.height]);
 
@@ -155,19 +166,25 @@ export class Interior implements Layer {
   }
 
   get ready(): boolean { return !!this.pipes; }
-  /** Is the view from inside: below the street, over the station's floor or stairs? */
+  /** Is the view from inside: over the station's own floor or stairs, not out at a street landing? */
   holds(cam: Camera): boolean {
     if (!this.pipes || !cam.walk) return false;
-    const [u, v] = toLocal(this.plan.site, cam.eye[0], cam.eye[1]), s = this.plan.at(u, v, cam.eye[2] - 1.7);
-    const g = s.ramp && s.ramp.exit >= 0 ? s.ramp.z1 : Math.min(...this.plan.exits.map((e) => e.g));
-    return !Number.isNaN(s.z) && cam.eye[2] < g + .25;
+    const [u, v] = toLocal(this.plan.site, cam.eye[0], cam.eye[1]), z = cam.eye[2] - 1.7, s = this.plan.at(u, v, z);
+    if (Number.isNaN(s.z)) return false;
+    // a street landing or the top few metres of a way out is still the street
+    for (const e of this.plan.exits) {
+      const proj = (u - e.headUV[0]) * e.dir[0] + (v - e.headUV[1]) * e.dir[1], lat = Math.abs((u - e.headUV[0]) * -e.dir[1] + (v - e.headUV[1]) * e.dir[0]);
+      if (lat < 2.7 && proj > -1.5 && Math.abs(z - e.g) < .6) return false;
+    }
+    const g = Math.min(...this.plan.exits.map((e) => e.g));
+    return z < g + .25 || !!s.ramp || this.plan.site.levels.some((l) => Math.abs(z - l.z) < .8);
   }
 
   /** Gather the trains that are at the station. */
   prepare() {
     const { data, count } = this.fleet.cars(); let n = 0;
     for (let i = 0; i < count && n < 48; i++) {
-      const [u, v] = toLocal(this.plan.site, data[i * 12]!, data[i * 12 + 1]!); if (Math.abs(u) > 78 || Math.abs(v) > 12) continue;
+      const [u, v] = toLocal(this.plan.site, data[i * 12]!, data[i * 12 + 1]!); if (Math.abs(u) > this.reach[0] || Math.abs(v) > this.reach[1]) continue;
       this.carData.set(data.subarray(i * 12, i * 12 + 12), n++ * 12);
     }
     this.cars = n; if (n) this.r.device.queue.writeBuffer(this.carBuf, 0, this.carData, 0, n * 12);

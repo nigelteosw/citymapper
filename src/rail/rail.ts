@@ -4,13 +4,14 @@ import { SIMPLE } from '../engine/simple.ts';
 import { buildShapes, carLayout, lin, type Kind, type Shape, type ShapeTable } from './model.ts';
 import { stationShells, type Piece } from './stations.ts';
 import { LINE_STOCK, STOCK, type Stock } from './fleet.ts';
-import { settle, SITES, type Site } from './station/site.ts';
+import { settle, type Site } from './station/site.ts';
+import { layoutStation } from './station/layout.ts';
 import type { Interior } from './station/interior.ts';
 import type { Walker } from '../view/walk.ts';
 
 export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: [number, number, string][] }
 export interface Tunnel { line: string; pts: [number, number, number][] }
-export interface Station { name: string; codes: string[]; lines: string[]; x: number; y: number; exits: [string, number, number, number, number?][]; roofed?: string[] }
+export interface Station { name: string; codes: string[]; lines: string[]; x: number; y: number; exits: [string, number, number, number, number?][]; roofed?: string[]; viaduct?: { z: number; outline: [number, number][]; columns: [number, number][] } }
 export interface RailData { v: string; lines: Record<string, { name: string; colour: string }>; routes: Route[]; tunnels: Tunnel[]; stations: Station[] }
 
 const CAR_SHADER = SIMPLE + /* wgsl */`
@@ -180,7 +181,8 @@ export class Rail implements Layer {
   private defaultLine = '#708270';
   /** The station whose interior is loaded, if the view has come near one; what of the street markers it replaces. */
   inside: Interior | null = null; private loading = false; private gone = false; private hush = false;
-  private own = { site: '', verts: [0, 0], signs: [0, 0] };
+  private ranges: { name: string; verts: [number, number]; signs: [number, number] }[] = [];
+  private settled = new Set<string>(['Bayfront']);
   private foot?: { walker: Walker; ground(x: number, y: number): number };
 
   constructor(r: Renderer, data: RailData, wake: () => void, foot?: { walker: Walker; ground(x: number, y: number): number }) {
@@ -315,8 +317,11 @@ export class Rail implements Layer {
   /** Platforms, roof and name boards at stations whose line runs above ground. Where the map's own building roofs a station, only the platforms. */
   private stationShells(p: Pile, signs: SignPile) {
     const concrete = rgba('#b7bab6'), yellow = rgba('#e2b52a'), roofCol = rgba('#d8dde0'), steel = rgba('#8d9497');
+    // Reference roofs of the East-West line: white concrete vaulted ribs east of the city, and Eunos' pitched terracotta tile roof.
+    const VAULT = new Set(['Tampines', 'Simei', 'Bedok', 'Kembangan', 'Tanah Merah', 'Pasir Ris', 'Paya Lebar', 'Aljunied', 'Kallang']);
+    const PITCH = new Set(['Eunos', 'Admiralty', 'Sembawang', 'Canberra', 'Yishun', 'Khatib']);
     for (const sh of stationShells(this.data)) {
-      const col = rgba(this.data.lines[sh.line]?.colour ?? this.defaultLine);
+      const col = rgba(this.data.lines[sh.line]?.colour ?? this.defaultLine), name = this.data.stations[sh.station]?.name ?? '';
       const box = (q: Piece, ac: number, z0: number, z1: number, along: number, across: number, c: [number, number, number, number]) => p.box(q.x - Math.sin(q.yaw) * ac, q.y + Math.cos(q.yaw) * ac, z0, z1, q.yaw, along, across, c);
       sh.platforms.forEach((q, i) => {
         const top = q.z + 1.1;
@@ -324,11 +329,52 @@ export class Rail implements Layer {
         for (const side of [-1, 1]) box(q, side * (q.width / 2 - .2), top, top + .03, q.len + .1, .24, yellow);
         if (!sh.roofed && i % 4 === 1) box(q, 0, top, q.z + 5.7, .42, .42, steel);
       });
+      const vault = VAULT.has(name), pitched = PITCH.has(name);
       if (sh.roofed) continue;
-      for (const q of sh.roof) {
-        const z = q.z + 5.7;
-        box(q, 0, z, z + .32, q.len + .1, q.width, roofCol);
-        for (const side of [-1, 1]) box(q, side * (q.width / 2 - .1), z - .06, z + .44, q.len + .1, .22, col);
+      if (vault || pitched) {
+        const cream = rgba('#e9e6de'), rib = rgba('#f7f5ee'), tile = rgba('#9a573e'), ridgeC = rgba('#5c3d2f'), eave = rgba('#eee6d6');
+        for (const q of sh.roof) {
+          const c = Math.cos(q.yaw), s2 = Math.sin(q.yaw), P = (al: number, ac: number, dz: number): [number, number, number] => [q.x + c * al - s2 * ac, q.y + s2 * al + c * ac, q.z + dz];
+          const addQ = (a: [number, number, number], b: [number, number, number], c2: [number, number, number], d: [number, number, number], cc: [number, number, number, number]) => {
+            const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
+            let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l; if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+            p.quad([a, b, c2, d], [nx, ny, nz], cc);
+          };
+          const half = q.width / 2 + .35, len = q.len + .08, h0 = -len / 2;
+          if (vault) {
+            const eaveZ = 4.15, rise = 2.15, N = 8;
+            for (let i = 0; i < N; i++) {
+              const ta = i / N, tb = (i + 1) / N, ac0 = -half + 2 * half * ta, ac1 = -half + 2 * half * tb;
+              const z0 = eaveZ + rise * Math.pow(Math.sin(Math.PI * ta), .72), z1 = eaveZ + rise * Math.pow(Math.sin(Math.PI * tb), .72);
+              for (const [a0, a1, cc] of [[h0, h0 + .42, rib], [h0 + .42, h0 + len, cream]] as [number, number, [number, number, number, number]][]) {
+                addQ(P(a0, ac0, z0), P(a1, ac0, z0), P(a1, ac1, z1), P(a0, ac1, z1), cc);
+              }
+            }
+            // eave beams: line-coloured fascia under the white vault, terracotta brown at Tampines as in photos
+            const fascia = name === 'Tampines' ? tile : col;
+            for (const side of [-1, 1]) {
+              box(q, side * (half - .12), q.z + eaveZ - .42, q.z + eaveZ - .02, len, .24, fascia);
+              box(q, side * (half - .12), q.z + eaveZ - .48, q.z + eaveZ - .42, len, .1, eave);
+            }
+            // deep terracotta beam over the platform edge (Tampines)
+            if (name === 'Tampines') box(q, 0, q.z + 4.55, q.z + 4.95, len, q.width * .55, tile);
+          } else {
+            const eaveZ = 4.15, ridgeZ = 6.05, ridge = eaveZ + (ridgeZ - eaveZ) * 1.05;
+            for (const side of [-1, 1]) {
+              addQ(P(h0, 0, ridge), P(h0 + len, 0, ridge), P(h0 + len, side * half, eaveZ), P(h0, side * half, eaveZ), tile);
+              // pale timber eave fascia and dark ridge cap
+              box(q, side * (half - .12), q.z + eaveZ - .32, q.z + eaveZ - .03, len, .22, eave);
+            }
+            box(q, 0, q.z + ridge - .05, q.z + ridge + .1, len, .28, ridgeC);
+            box(q, 0, q.z + 4.45, q.z + 4.7, len, q.width * .25, col);
+          }
+        }
+      } else {
+        for (const q of sh.roof) {
+          const z = q.z + 5.7;
+          box(q, 0, z, z + .32, q.len + .1, q.width, roofCol);
+          for (const side of [-1, 1]) box(q, side * (q.width / 2 - .1), z - .06, z + .44, q.len + .1, .22, col);
+        }
       }
       const q = sh.roof[sh.roof.length >> 1];
       if (q) for (const side of [-1, 1]) signs.sign(q.x, q.y, q.z + 4.28, q.z + 5.58, q.yaw + side * Math.PI / 2, q.width / 2 + .14, 3.45, sh.station);
@@ -338,10 +384,9 @@ export class Rail implements Layer {
   /** Station entrances at every LTA exit: a small canopy, line-colour fascia, posts, railings and a name board. */
   private stationMarkers(p: Pile, signs: SignPile) {
     const grey = rgba('#8e9496'), roofCol = rgba('#dfe3e4'), rail = rgba('#8d9a9f'), dark = rgba('#25282a');
-    const has = (i: number) => SITES.some((q) => q.name === this.data.stations[i]!.name), order = this.data.stations.map((_, i) => i).sort((a, b) => Number(has(a)) - Number(has(b)));
-    for (const si of order) {
+    for (let si = 0; si < this.data.stations.length; si++) {
       const s = this.data.stations[si]!; if (!s.lines.length || !s.exits.length) continue;
-      if (has(si) && !this.own.site) this.own = { site: s.name, verts: [p.a.length / 10, 0], signs: [signs.a.length / 8, 0] };
+      const v0 = p.a.length / 10, s0 = signs.a.length / 8;
       const bands = s.lines.slice(0, 2).map((l) => rgba(this.data.lines[l]?.colour ?? this.defaultLine));
       for (const [, x, y, z, indoors] of s.exits) {
         if (indoors) continue;                       // the way out is inside a building, which the map already draws
@@ -361,7 +406,7 @@ export class Rail implements Layer {
         for (let i = 0; i < bands.length; i++) p.box(px, py, z + 1.62 + i * .23, z + 1.83 + i * .23, yaw, .19, .95, bands[i]!);
         p.box(px, py, z + 2.1, z + 2.22, yaw, .21, 1.0, dark);
       }
-      if (this.own.site === s.name) { this.own.verts[1] = p.a.length / 10; this.own.signs[1] = signs.a.length / 8; }
+      this.ranges.push({ name: s.name, verts: [v0, p.a.length / 10], signs: [s0, signs.a.length / 8] });
     }
   }
 
@@ -488,19 +533,38 @@ export class Rail implements Layer {
     if (np) q.writeBuffer(this.pinBuf, 0, this.pinData, 0, np * 8);
   }
 
-  /** Fetch a station's interior when someone on foot, or the view from close by, comes to it. */
+  /** Fetch the nearest station's interior when someone on foot, or the view from close by, comes to it. */
   private look(cam: Camera) {
     const near = (s: Site, d: number) => Math.abs(cam.eye[0] - s.origin[0]) < d && Math.abs(cam.eye[1] - s.origin[1]) < d;
     this.hush = !!this.inside && cam.walk && near(this.inside.plan.site, 220);
+    // one station at a time: let it go when the view has moved well away (never while someone is inside it)
+    if (this.inside && !cam.walk) {
+      const s = this.inside.plan.site, far = Math.hypot(cam.eye[0] - s.origin[0], cam.eye[1] - s.origin[1]) > 700;
+      if (far) {
+        this.r.indoors = null; this.r.inside = false; this.foot && (this.foot.walker.space = null);
+        const old = this.inside; this.inside = null; this.hush = false;
+        setTimeout(() => old.destroy(), 1200);   // let the last frames using its buffers finish first
+      }
+    }
     if (this.inside || this.loading || !this.foot || !(cam.walk || cam.cur.dist < 500)) return;
-    const site = SITES.find((s) => near(s, 260)), at = site && this.data.stations.find((s) => s.name === site.name); if (!site || !at) return;
+    // nearest station that has a line and mapped exits, within reach
+    let best: { si: number; site: Site } | null = null, bd = 260;
+    for (let si = 0; si < this.data.stations.length; si++) {
+      const st = this.data.stations[si]!; if (!st.lines.length || !st.exits.length) continue;
+      const d = Math.hypot(cam.eye[0] - st.x, cam.eye[1] - st.y); if (d >= bd) continue;
+      const lr = layoutStation(this.data, si); if (!lr.site) continue;
+      best = { si, site: lr.site }; bd = d;
+    }
+    if (!best) return;
+    const { si, site } = best, at = this.data.stations[si]!;
+    if (!this.settled.has(site.name)) { settle(this.data, [site]); this.settled.add(site.name); this.calls = undefined; }
     this.loading = true;
     void import('./station/interior.ts').then(({ Interior }) => {
-      if (this.gone) return;
+      if (this.gone) { this.loading = false; return; }
       const colours = Object.fromEntries(Object.entries(this.data.lines).map(([k, v]) => [k, v.colour]));
       const room = new Interior(this.r, site, at.exits, this.foot!.ground, colours, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.xrayData, count: this.xrayCount }; } }, this.wake);
-      this.inside = room; this.foot!.walker.space = room.plan; this.r.indoors = (c) => (room.holds(c) ? room : null); this.wake();
-    }).catch((e) => { console.error(e); setTimeout(() => { this.loading = false; }, 30_000); });
+      this.loading = false; this.inside = room; this.foot!.walker.space = room.plan; this.r.indoors = (c) => (room.holds(c) ? room : null); this.wake();
+    }).catch((e) => { console.error(e); this.loading = false; setTimeout(() => { this.loading = false; }, 30_000); });
   }
 
   draw(p: GPURenderPassEncoder, way: Way) {
@@ -525,10 +589,14 @@ export class Rail implements Layer {
   private drawStill(p: GPURenderPassEncoder, way: Way) {
     if (!this.carPipes) return;
     p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.staticBuf); p.setPipeline(this.carPipes.statNormal[way]!);
-    // a station with its interior loaded has its own entrances
-    const shown = (all: number, [a, b]: number[], size: number) => { if (!this.inside?.ready) { p.draw(all, 1, 0, 0); return; } if (a) p.draw(a, 1, 0, 0); if (size > b!) p.draw(size - b!, 1, b!, 0); };
-    if (this.normalStat) shown(this.normalStat, this.own.verts, this.normalStat);
-    if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); shown(this.signVerts, this.own.signs, this.signVerts); }
+    // a station with its interior loaded draws its own entrances instead of the street markers
+    const skip = this.inside?.ready ? this.ranges.find((q) => q.name === this.inside!.plan.site.name) : undefined;
+    const shown = (all: number, range: [number, number] | undefined) => {
+      if (!range) { p.draw(all, 1, 0, 0); return; }
+      const [a, b] = range; if (a) p.draw(a, 1, 0, 0); if (all > b) p.draw(all - b, 1, b, 0);
+    };
+    if (this.normalStat) shown(this.normalStat, skip?.verts);
+    if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); shown(this.signVerts, skip?.signs); }
     this.inside?.drawStreet(p, way);
   }
 

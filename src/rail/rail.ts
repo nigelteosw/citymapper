@@ -9,9 +9,8 @@ import type { Room } from './station/room.ts';
 import type { Walker } from '../view/walk.ts';
 
 export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: [number, number, string][] }
-export interface Tunnel { line: string; pts: [number, number, number][] }
 export interface Station { name: string; codes: string[]; lines: string[]; x: number; y: number; exits: [string, number, number, number, number?][]; roofed?: string[]; viaduct?: { z: number; outline: [number, number][]; columns: [number, number][] } }
-export interface RailData { v: string; lines: Record<string, { name: string; colour: string }>; routes: Route[]; tunnels: Tunnel[]; stations: Station[] }
+export interface RailData { v: string; lines: Record<string, { name: string; colour: string }>; routes: Route[]; stations: Station[] }
 
 const CAR_SHADER = SIMPLE + /* wgsl */`
 struct CarInst { at: vec4f, shape: vec4f, extra: vec4f }
@@ -33,11 +32,6 @@ struct CarInst { at: vec4f, shape: vec4f, extra: vec4f }
   let col = finish(c.rgb * (ambient(nw) + scene.sunCol.rgb * max(dot(nw, scene.sun.xyz), 0.0) * lit) + em, rel);
   o.col = vec4f(col.rgb, car.extra.x);
   return o;
-}
-@fragment fn fsXray(v: O) -> @location(0) vec4f {
-  let a = clamp(v.col.a, 0.0, 1.0);
-  let c = v.col.rgb * mix(1.0, 1.12, scene.night);
-  return vec4f(c * a, a);
 }
 `;
 
@@ -85,15 +79,6 @@ struct SIn { @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) col:
   let lit = sunlight(rel, v.nor) / max(scene.sun.z, 0.02);
   let c = finish(v.col.rgb * (ambient(v.nor) + scene.sunCol.rgb * max(dot(v.nor, scene.sun.xyz), 0.0) * lit), rel);
   var o: O; o.pos = view.vp * vec4f(rel, 1.0); o.uv = vec2f(0.0); o.soft = 0.0; o.col = vec4f(c.rgb, 1.0); return o;
-}
-@vertex fn vsXray(v: SIn) -> O {
-  let rel = v.pos - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz;
-  let g = pow(clamp(v.col.rgb, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2)) * mix(0.92, 1.1, scene.night);
-  var o: O; o.pos = view.vp * vec4f(rel, 1.0); o.uv = vec2f(0.0); o.soft = 0.0; o.col = vec4f(g, v.col.a); return o;
-}
-@fragment fn fsXrayStatic(v: O) -> @location(0) vec4f {
-  let a = clamp(v.col.a, 0.0, 1.0);
-  return vec4f(v.col.rgb * a, a);
 }
 `;
 
@@ -162,20 +147,20 @@ function sample(r: Route, s: number, out: { x: number; y: number; z: number; yaw
 
 interface Train { route: Route; stock: Stock; layout: { offset: number; kind: Kind }[]; s: number; v: number; next: number; dwell: number; finished: boolean; cruise: number; accel: number; brake: number; dwellFor: number }
 
-/** MRT and LRT trains, tunnels and station entrance markers. Trains run above ground at the solved track height and underground through a
- * cutaway tunnel layer: both are illustrative, not live and not surveyed. */
+/** MRT and LRT trains, tunnel mouths and station entrance markers. Trains run at the solved track height, and are illustrative, not
+ * live. Those below the ground are drawn only for someone down in a station: see station/room.ts. */
 export class Rail implements Layer {
   due = false; drawn = 0;
   private r: Renderer; private data: RailData; private table: ShapeTable; private trains: Train[] = [];
-  private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private xrayBuf: GPUBuffer; private staticBuf: GPUBuffer; private pinBuf: GPUBuffer; private signBuf!: GPUBuffer;
-  private normalBind!: GPUBindGroup; private xrayBind!: GPUBindGroup; private staticBind!: GPUBindGroup; private pinBind!: GPUBindGroup; private signBaseBind!: GPUBindGroup; private signOwnBind!: GPUBindGroup;
-  private normalData: Float32Array; private xrayData: Float32Array; private pinData: Float32Array; private stationPins = 0; private pinCount = 0; private signVerts = 0;
-  private normalCount = 0; private xrayCount = 0; private normalStat = 0; private xrayStat = 0; private xrayStart = 0;
+  private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private staticBuf: GPUBuffer; private pinBuf: GPUBuffer; private signBuf!: GPUBuffer;
+  private normalBind!: GPUBindGroup; private staticBind!: GPUBindGroup; private pinBind!: GPUBindGroup; private signBaseBind!: GPUBindGroup; private signOwnBind!: GPUBindGroup;
+  private normalData: Float32Array; private belowData: Float32Array; private pinData: Float32Array; private stationPins = 0; private pinCount = 0; private signVerts = 0;
+  private normalCount = 0; private belowCount = 0; private normalStat = 0;
   private lineRgb: Record<string, [number, number, number]> = {};
   readonly still: Layer = { prepare: () => {}, draw: (p, way) => this.drawStill(p, way) };
   private eye: readonly number[] = [0, 0, 0]; /** pixels the most visible train has moved since the last picture */ private crept = 0;
   private mendCars?: GPURenderPipeline; private wake: () => void;
-  private carPipes?: { normal: Record<Way, GPURenderPipeline[]>; xray: Record<Way, GPURenderPipeline>; statNormal: Record<Way, GPURenderPipeline>; statXray: Record<Way, GPURenderPipeline>; pins: Record<Way, GPURenderPipeline> };
+  private carPipes?: { normal: Record<Way, GPURenderPipeline[]>; statNormal: Record<Way, GPURenderPipeline>; pins: Record<Way, GPURenderPipeline> };
   private signPipes?: Record<Way, GPURenderPipeline>;
   /** Height the tunnel layer and station markers are built for. */
   private defaultLine = '#708270';
@@ -207,9 +192,8 @@ export class Rail implements Layer {
       }
     }
     const maxCars = this.trains.reduce((a, t) => a + t.layout.length, 0);
-    this.normalData = new Float32Array(Math.max(1, maxCars) * 12); this.xrayData = new Float32Array(Math.max(1, maxCars) * 12);
+    this.normalData = new Float32Array(Math.max(1, maxCars) * 12); this.belowData = new Float32Array(Math.max(1, maxCars) * 12);
     this.normalBuf = device.createBuffer({ label: 'rail cars', size: this.normalData.byteLength, usage: U.STORAGE | U.COPY_DST });
-    this.xrayBuf = device.createBuffer({ label: 'rail tunnels cars', size: this.xrayData.byteLength, usage: U.STORAGE | U.COPY_DST });
     for (const [k, v] of Object.entries(data.lines)) { const n = parseInt(v.colour.slice(1), 16); this.lineRgb[k] = [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; }
     // Screen-space pins at station centres and on every train, so both can be found at city scale and fade out when the 3D model is close.
     const stationPins: number[] = [];
@@ -222,25 +206,20 @@ export class Rail implements Layer {
     this.pinData = new Float32Array(stationPins.length + Math.max(1, maxCars) * 8); this.pinData.set(stationPins);
     this.pinBuf = device.createBuffer({ label: 'rail pins', size: Math.max(16, this.pinData.byteLength), usage: U.STORAGE | U.COPY_DST });
 
-    // Static geometry: station shells, entrances, signs and tunnel portals are drawn normally; tunnel tubes are drawn as a cutaway.
-    const normal = new Pile(), xray = new Pile(), signPile = new SignPile();
+    // Static geometry: station shells, entrances, signs and tunnel portals.
+    const normal = new Pile(), signPile = new SignPile();
     this.stationShells(normal, signPile);
     this.stationMarkers(normal, signPile);
-    this.tunnelTubes(xray);
     this.portals(normal);
-    const nv = normal.a.length / 10, xv = xray.a.length / 10;
-    this.normalStat = nv; this.xrayStat = xv; this.xrayStart = nv;
-    const both = new Float32Array(normal.a.length + xray.a.length);
-    both.set(normal.a, 0); both.set(xray.a, normal.a.length);
-    this.staticBuf = device.createBuffer({ label: 'rail static', size: Math.max(40, both.byteLength), usage: U.VERTEX | U.COPY_DST });
-    device.queue.writeBuffer(this.staticBuf, 0, both);
+    const still = normal.done(); this.normalStat = still.length / 10;
+    this.staticBuf = device.createBuffer({ label: 'rail static', size: Math.max(40, still.byteLength), usage: U.VERTEX | U.COPY_DST });
+    device.queue.writeBuffer(this.staticBuf, 0, still as Float32Array<ArrayBuffer>);
     const sd = signPile.done(); this.signVerts = sd.length / 8;
     this.signBuf = device.createBuffer({ label: 'rail signs', size: Math.max(32, sd.byteLength), usage: U.VERTEX | U.COPY_DST });
     device.queue.writeBuffer(this.signBuf, 0, sd);
 
     const carLayoutG = r.layerLayout([{ type: 'read-only-storage' }, { type: 'read-only-storage' }], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT);
     this.normalBind = r.layerBind(carLayoutG, [this.shapesBuf, this.normalBuf]);
-    this.xrayBind = r.layerBind(carLayoutG, [this.shapesBuf, this.xrayBuf]);
     const statLayout = r.layerLayout([], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT);
     this.staticBind = r.layerBind(statLayout, []);
     const pinLayout = r.layerLayout([{ type: 'read-only-storage' }], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT);
@@ -267,12 +246,10 @@ export class Rail implements Layer {
     void (async () => {
       this.mendCars = await r.mendPipe(carModule, carLayoutG, 'vsCar', false);
       const normalCarPipes = await r.layerPipes(carModule, carLayoutG, ['vsCar'], false);
-      const [nq, ns, no] = await Promise.all([make(carModule, carLayoutG, 'vsCar', 'fsXray', 1, 'always', false, []), make(carModule, carLayoutG, 'vsCar', 'fsXray', SAMPLES, 'always', false, []), make(carModule, carLayoutG, 'vsCar', 'fsXray', SAMPLES, 'always', false, [])]);
       const sn = { quick: await make(statModule, statLayout, 'vsStatic', 'fs', 1, 'greater-equal', true, [attr]), smooth: await make(statModule, statLayout, 'vsStatic', 'fs', SAMPLES, 'greater-equal', true, [attr]), over: await make(statModule, statLayout, 'vsStatic', 'fs', SAMPLES, 'greater-equal', false, [attr]) };
-      const sx = { quick: await make(statModule, statLayout, 'vsXray', 'fsXrayStatic', 1, 'always', false, [attr]), smooth: await make(statModule, statLayout, 'vsXray', 'fsXrayStatic', SAMPLES, 'always', false, [attr]), over: await make(statModule, statLayout, 'vsXray', 'fsXrayStatic', SAMPLES, 'always', false, [attr]) };
       const pp = { quick: await make(pinModule, pinLayout, 'vsPin', 'fsPin', 1, 'always', false, []), smooth: await make(pinModule, pinLayout, 'vsPin', 'fsPin', SAMPLES, 'always', false, []), over: await make(pinModule, pinLayout, 'vsPin', 'fsPin', SAMPLES, 'always', false, []) };
       const sp = { quick: await makeSign(1, true), smooth: await makeSign(SAMPLES, true), over: await makeSign(SAMPLES, false) };
-      this.carPipes = { normal: normalCarPipes, xray: { quick: nq, smooth: ns, over: no }, statNormal: sn, statXray: sx, pins: pp }; this.signPipes = sp; wake();
+      this.carPipes = { normal: normalCarPipes, statNormal: sn, pins: pp }; this.signPipes = sp; wake();
     })().catch(console.error);
   }
 
@@ -380,46 +357,6 @@ export class Rail implements Layer {
     }
   }
 
-  /** Tunnel tubes in pale blue with the line colour down the middle, for the cutaway view underground. */
-  private tunnelTubes(p: Pile) {
-    // faint: it lies over everything, streets and trees included
-    const wall = rgba('#a8c6df', .07), roof = rgba('#86a4bf', 0), edge = rgba('#e2f0ff', .12), darkEdge = rgba('#c3d8ec', .08);
-    for (const t of this.data.tunnels) {
-      const pts = t.pts, hex = this.data.lines[t.line]?.colour ?? this.defaultLine, line = rgba(hex, .5), soft = rgba(hex, .08), half = 2.3, height = 4.6;
-      if (pts.length < 2) continue;
-      const P = (q: [number, number, number], nx: number, ny: number, side: number, up: number): [number, number, number] => [q[0] + nx * side, q[1] + ny * side, q[2] + up];
-      for (let i = 0; i + 1 < pts.length; i += 2) {
-        const a = pts[i]!, b = pts[Math.min(pts.length - 1, i + 2)]!;
-        const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1, nx = -dy / l, ny = dx / l;
-        const Q = (q: [number, number, number], side: number, up: number) => P(q, nx, ny, side, up);
-        const La = Q(a, -half, -.25), Ra = Q(a, half, -.25), Lb = Q(b, -half, -.25), Rb = Q(b, half, -.25), Lta = Q(a, -half, height), Rta = Q(a, half, height), Ltb = Q(b, -half, height), Rtb = Q(b, half, height);
-        p.quad([La, Lb, Ltb, Lta], [-nx, -ny, 0], wall);
-        p.quad([Ra, Rb, Rtb, Rta], [nx, ny, 0], wall);
-        p.quad([Lta, Ltb, Rtb, Rta], [0, 0, 1], roof);
-        // bright roof edges, a coloured route band, and the two rails
-        const e = .18;
-        p.quad([Q(a, -half, height), Q(b, -half, height), Q(b, -half + e, height), Q(a, -half + e, height)], [0, 0, 1], edge);
-        p.quad([Q(a, half - e, height), Q(b, half - e, height), Q(b, half, height), Q(a, half, height)], [0, 0, 1], edge);
-        p.quad([Q(a, -half, .05), Q(b, -half, .05), Q(b, -half + .14, .05), Q(a, -half + .14, .05)], [0, 0, 1], darkEdge);
-        p.quad([Q(a, half - .14, .05), Q(b, half - .14, .05), Q(b, half, .05), Q(a, half, .05)], [0, 0, 1], darkEdge);
-        p.quad([Q(a, -.34, .07), Q(b, -.34, .07), Q(b, .34, .07), Q(a, .34, .07)], [0, 0, 1], soft);
-        p.quad([Q(a, -.8, .08), Q(b, -.8, .08), Q(b, -.66, .08), Q(a, -.66, .08)], [0, 0, 1], line);
-        p.quad([Q(a, .66, .08), Q(b, .66, .08), Q(b, .8, .08), Q(a, .8, .08)], [0, 0, 1], line);
-      }
-      // close the two ends with a cross-section outline so a cut tunnel reads as a tube
-      for (const e of [0, pts.length - 1]) {
-        const q = pts[e]!, nb = pts[Math.min(pts.length - 1, 2)]!, pa = pts[Math.max(0, pts.length - 3)]!;
-        const dx = nb[0] - pa[0], dy = nb[1] - pa[1], l = Math.hypot(dx, dy) || 1, nx = -dy / l, ny = dx / l, w = .18;
-        const at = (side: number, up: number): [number, number, number] => [q[0] + nx * side, q[1] + ny * side, q[2] + up];
-        for (const side of [-half, half]) {
-          const x = side, ix = side > 0 ? side - w : side + w;
-          p.quad([at(x, -.25), at(ix, -.25), at(ix, height), at(x, height)], [0, 0, side > 0 ? 1 : -1], edge);
-        }
-        p.quad([at(-half, height), at(half, height), at(half - w, height - w), at(-half + w, height - w)], [0, 0, 1], edge);
-      }
-    }
-  }
-
   private calls?: { route: Route; stop: number; wait: number }[];
   /** Trains come far apart in the city. While someone is down in a station, one is brought up from out of sight whenever a platform has gone without for long. */
   private serve(dt: number) {
@@ -440,11 +377,19 @@ export class Rail implements Layer {
     // only a train in view keeps the picture moving, and a new one is due once the train that shows it most has gone half a pixel
     const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }, [ex, ey, ez] = cam.eye as unknown as [number, number, number], px = cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)); let seen = false, fast = 0;
     for (const t of this.trains) {
-      sample(t.route, t.s, at); const x = at.x - ex, y = at.y - ey, z = at.z - ez; if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -90)) continue;
+      sample(t.route, t.s, at); if (!at.above && !this.r.inside && !this.out(t)) continue; const x = at.x - ex, y = at.y - ey, z = at.z - ez; if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -90)) continue;
       seen = true; fast = Math.max(fast, t.v * px / Math.max(1, Math.hypot(x, y, z) - 90));
     }
-    this.crept += fast * dt; if (this.crept > .5) this.due = true; return seen;
+    this.crept += fast * dt; if (this.crept > .5) this.due = true;
+    // escalators and lifts move while someone is down in the station; from the street they wait for the next picture
+    if (this.inside) this.inside.berth(this.trains.flatMap((t) => { if (t.dwell <= 0) return []; sample(t.route, t.s, at); return [[at.x, at.y, at.z, Math.max(0, Math.min(1, (t.dwellFor - t.dwell - .6) / 1.8, (t.dwell - .8) / 1.8))] as const]; }));
+    if (this.inside?.live(dt, cam) && this.r.inside) { this.due = true; return true; }
+    return seen;
   }
+  /** The place of a train's front. */
+  where(t: Train) { const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }; sample(t.route, t.s, at); return at; }
+  /** Is any car of a train above ground? */
+  private out(t: Train) { const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }; return t.layout.some((c) => { sample(t.route, t.s + c.offset, at); return at.above; }); }
   private step(t: Train, dt: number) {
     const L = t.route.len, stops = t.route.stops;
     if (t.dwell > 0) { t.dwell -= dt; if (t.dwell > 0) return; if (t.finished) { t.finished = false; t.s = 0; t.next = 0; t.v = 0; } }
@@ -477,33 +422,33 @@ export class Rail implements Layer {
       for (const c of t.layout) {
         sample(route, t.s + c.offset, pos);
         const sh = shapes.get(t.stock.id + ':' + c.kind) as Shape | undefined; if (!sh) continue;
-        const above = pos.above, data = above ? this.normalData : this.xrayData;
+        const above = pos.above, data = above ? this.normalData : this.belowData;
         const k = (above ? nn++ : nx++) * 12; if (k + 12 > data.length) { if (above) nn--; else nx--; continue; }
         data[k] = pos.x; data[k + 1] = pos.y; data[k + 2] = pos.z; data[k + 3] = pos.yaw;
         data[k + 4] = sh.first; data[k + 5] = sh.count; data[k + 6] = 0; data[k + 7] = 0;
         data[k + 8] = above ? 1 : .9; data[k + 9] = data[k + 10] = data[k + 11] = 0;
-        const p = np++ * 8; if (p + 8 <= this.pinData.length) {
+        if (!above) continue; const p = np++ * 8; if (p + 8 <= this.pinData.length) {
           this.pinData[p] = pos.x; this.pinData[p + 1] = pos.y; this.pinData[p + 2] = pos.z + 2.2; this.pinData[p + 3] = t.stock.lrt ? 2.5 : 2.2;
-          this.pinData[p + 4] = col[0]; this.pinData[p + 5] = col[1]; this.pinData[p + 6] = col[2]; this.pinData[p + 7] = above ? .95 : .82;
+          this.pinData[p + 4] = col[0]; this.pinData[p + 5] = col[1]; this.pinData[p + 6] = col[2]; this.pinData[p + 7] = .95;
         }
       }
     }
-    this.normalCount = nn; this.xrayCount = nx; this.pinCount = np; this.drawn = nn + nx; const q = this.r.device.queue;
+    this.normalCount = nn; this.belowCount = nx; this.pinCount = np; this.drawn = nn; const q = this.r.device.queue;
     if (nn) q.writeBuffer(this.normalBuf, 0, this.normalData, 0, nn * 12);
-    if (nx) q.writeBuffer(this.xrayBuf, 0, this.xrayData, 0, nx * 12);
     if (np) q.writeBuffer(this.pinBuf, 0, this.pinData, 0, np * 8);
   }
 
-  /** Fetch the nearest station when someone on foot, or the view from close by, comes to it. One at a time: the last is let go once the view has moved well away. */
+  /** Fetch the station nearest to someone on foot, or to the middle of a view from close by. One at a time: the last is let go once the view has moved well away, or to another. */
   private look(cam: Camera) {
-    const [ex, ey] = cam.eye as unknown as [number, number], off = (o: readonly [number, number]) => Math.hypot(ex - o[0], ey - o[1]), foot = this.foot; if (!foot) return;
+    const [ex, ey] = cam.walk ? cam.eye as unknown as [number, number] : [cam.cur.x, cam.cur.y], off = (o: readonly [number, number]) => Math.hypot(ex - o[0], ey - o[1]), foot = this.foot; if (!foot) return;
     this.hush = !!this.inside && cam.walk && off(this.inside.plan.m.origin) < 260;
-    if (this.inside && !this.r.inside && off(this.inside.plan.m.origin) > (cam.walk ? 420 : 900) && !this.inside.plan.owns(cam.goal.x, cam.goal.y, foot.walker.feet)) this.leave();
+    const near = (most: number) => { let si = -1, best = most; this.data.stations.forEach((s, i) => { const d = off([s.x, s.y]); if (d < best && s.lines.length && !this.none.has(i)) { best = d; si = i; } }); return si; };
+    const held = this.inside ? off(this.inside.plan.m.origin) : 0, next = this.inside && !cam.walk && cam.cur.dist < 900 && held > 120 ? near(held * .6) : -1;   // clearly nearer, so that two do not take turns
+    if (this.inside && !this.r.inside && (held > (cam.walk ? 420 : 900) || next >= 0 && next !== this.at) && !this.inside.plan.owns(cam.goal.x, cam.goal.y, foot.walker.feet)) this.leave();
     if (this.inside || this.loading || !(cam.walk || cam.cur.dist < 900)) return;
-    let si = -1, best = cam.walk ? 320 : 600;
-    this.data.stations.forEach((s, i) => { const d = off([s.x, s.y]); if (d < best && s.lines.length && !this.none.has(i)) { best = d; si = i; } });
+    const si = near(cam.walk ? 320 : 600);
     if (si < 0) return; this.loading = true;
-    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.xrayData, count: this.xrayCount }; } }, this.wake)).then((room) => {
+    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; } }, this.wake)).then((room) => {
       this.loading = false; if (!room) { this.none.add(si); return; } if (this.gone) { room.destroy(); return; }
       this.inside = room; this.at = si; this.calls = undefined; foot.walker.space = room.plan; this.r.indoors = (c) => (room.holds(c) ? room : null); this.wake();
     }).catch((e) => { console.error(e); this.none.add(si); this.loading = false; setTimeout(() => this.none.delete(si), 30_000); });
@@ -520,12 +465,7 @@ export class Rail implements Layer {
       p.setBindGroup(0, this.normalBind); p.setPipeline(pipes.normal[way === 'over' ? 'smooth' : way]![0]!); p.draw(this.table.maxVerts, this.normalCount, 0, 0);
       if (way === 'over') { this.r.mend(p, this.mendCars!); p.draw(this.table.maxVerts, this.normalCount, 0, 0); }
     }
-    // cutaway: tunnel tubes, then trains inside them; put away on foot at a station, where it would lie over the stairs
-    if (this.hush) return;
-    p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.staticBuf);
-    p.setPipeline(pipes.statXray[way]!);
-    if (this.xrayStat) p.draw(this.xrayStat, 1, this.xrayStart);
-    if (this.xrayCount) { p.setBindGroup(0, this.xrayBind); p.setPipeline(pipes.xray[way]!); p.draw(this.table.maxVerts, this.xrayCount, 0, 0); }
+    if (this.hush) return;   // on foot at a station the dots would lie over the stairs
     if (this.pinCount) { p.setBindGroup(0, this.pinBind); p.setPipeline(pipes.pins[way]!); p.draw(6, this.pinCount, 0, 0); }
   }
 
@@ -545,7 +485,7 @@ export class Rail implements Layer {
 
   destroy() {
     this.gone = true; this.leave();
-    for (const b of [this.shapesBuf, this.normalBuf, this.xrayBuf, this.staticBuf, this.pinBuf, this.signBuf]) b.destroy();
+    for (const b of [this.shapesBuf, this.normalBuf, this.staticBuf, this.pinBuf, this.signBuf]) b.destroy();
     this.trains = [];
   }
 }

@@ -2,8 +2,6 @@
 import assert from 'node:assert/strict'; import { existsSync } from 'node:fs'; import { test } from 'node:test';
 import type { RailData } from '../../src/rail/rail.ts'; import { mapOf, plain, plan as lay, settle } from '../../src/rail/station/refit.ts'; import { Rooms } from '../../src/rail/station/space.ts'; import { unreached } from './flood.ts'; import { load } from './stationdata.ts';
 
-/** Ways in that do not lead to a platform, and platforms that no way in leads to, each looked into and left: our ground there is metres off the station's own, or the way in lies inside a building. */
-const KNOWN: Record<string, string[]> = { 'pasir-ris': ['A'], 'kent-ridge': ['A'], 'buona-vista': ['A', 'B', 'P:EW/-1', 'P:EW/1'], 'bukit-panjang': ['B'], 'dhoby-ghaut': ['C-2'] };
 const steepest = (r: RailData['routes'][number]) => { let m = 0; for (let i = 1; i < r.pts.length; i++) { const a = r.pts[i - 1]!, b = r.pts[i]!; m = Math.max(m, Math.abs(b[2] - a[2]) / Math.max(.5, Math.hypot(b[0] - a[0], b[1] - a[1]))); } return m; };
 
 export async function stations(part: number, of: number) {
@@ -12,7 +10,8 @@ export async function stations(part: number, of: number) {
   for (const slug of Object.keys(net.stations).filter((_, i) => i % of === part - 1)) test(slug, () => {
     const { net: fit, plan } = lay(kit, net, facts, slug, data.routes, ground), k = new kit.Kit({ text: new kit.Text() }); kit.draw(k, plan, { network: fit, facts });
     assert.ok(plan.exits.some((e) => !e.lost), 'has a way in');
-    const miss = unreached(new Rooms(plan, k, (x, y) => ground(x, y), ground), ground); assert.deepEqual(miss, KNOWN[slug] ?? [], miss.join(' | '));
+    if (slug === 'tanah-merah') assert.deepEqual(plan.moves.filter((q) => q.lvl0.endsWith('-hall') && !q.paid).map((q) => q.dir ?? q.kind), ['up', 'up', 'stair', 'down'], 'two escalators up, one down and stairs from the underpass');
+    const miss = unreached(new Rooms(plan, k, (x, y) => ground(x, y), ground), ground); assert.deepEqual(miss, [], miss.join(' | '));
     // our trains stop where its platforms are, and the track is not bent into a ramp. Our guessed tunnel depths have steps of up to 23% to begin with
     const si = data.stations.findIndex((s) => plain(s.name) === plain(slug)); if (si < 0) return;
     const mine: RailData = { ...data, routes: structuredClone(data.routes.filter((r) => r.stops.some((q) => q[1] === si))) }, before = mine.routes.map(steepest); settle(mine, si, plan); const m = mapOf(plan);

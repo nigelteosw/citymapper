@@ -205,7 +205,7 @@ def init():
     DM = np.r_[[d[0] for d in G['decks']], SX['mat']]; global DI, MT, SP; DI = np.r_[np.array([d[2] for d in G['decks']], 'u4'), np.zeros(len(SX['mat']), 'u4')]; global FAR; FAR = np.r_[np.zeros(len(G['decks']), bool), SX['far']]
     MT = np.floor((G['marks'][0].mean(1) - [X0, Y0]) / TILE).astype(int); SP = list(sites.bridges(SX['named'], TERR)); D = np.concatenate([np.array([d[1] for d in G['decks']]), SX['tris']]); G['D'] = D
     DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
-    PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TR = TR[away_from_exits(TR[:, :2])]; TR = TR[stations.Stations(B).clear(TR[:, :2])]; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
+    PO = SX['posts']; PO = np.delete(PO, np.unique(shapely.STRtree(stations.mouths()).query(shapely.points(PO[:, :2]), predicate='dwithin', distance=1.5)[0]), 0); PI = np.concatenate([np.array(G['piers']), PO]); TR = G['trees']; TR = TR[away_from_exits(TR[:, :2])]; TR = TR[stations.Stations(B).clear(TR[:, :2])]; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
     shapely.prepare(G['SG'])
     global ROOT_, TOP; ROOT_ = np.where(B.parent.values >= 0, B.parent.values, np.arange(len(B))); TOP = np.zeros(len(B)); np.maximum.at(TOP, ROOT_, np.where(B.keep.values, B.h.values, 0))      # the building each part belongs to, and how high that is
     global HO; HO = shapely.STRtree(G['holes'])

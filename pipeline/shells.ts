@@ -3,6 +3,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { load } from '../test/tools/stationdata.ts';
 import { mapOf, plan as lay } from '../src/rail/station/refit.ts';
+import { mouth } from '../src/rail/station/mouth.ts';
 import type { Geometry } from '../vendor/sg-mrt/index.js';
 
 if (!existsSync('public/city/rail.bin')) { console.log('No rail.bin yet: stations keep their mapped outlines. Build the data once more to give them their shapes.'); process.exit(0); }
@@ -29,7 +30,7 @@ for (const slug of Object.keys(net.stations)) {
   }
   const list = [...parts.values()].sort((a, b) => a.rgb - b.rgb).map((s) => { const f = new Float32Array(s.t.map((v, j) => j % 3 === 2 ? v : v - m.origin[j % 3 as 0 | 1])); tris.push(f); const r = { rgb: s.rgb, lod: s.lod, first: at, count: f.length / 9 }; at += f.length / 9; return r; });
   out.push({ slug, name: plan.name, at: m.origin, ground: m.ground, parts: list, pads: plan.platforms.map((p) => [p.length, p.width, ...m.out(p.s, p.t), p.y + m.ground, p.up ? 1 : 0]),
-    exits: plan.exits.filter((e) => !e.lost).map((e) => [e.id, e.style, ...m.out(e.top.s, e.top.t), e.top.y + m.ground]) });
+    exits: plan.exits.filter((e) => !e.lost).map((e) => [e.id, e.style, ...m.out(e.top.s, e.top.t), e.top.y + m.ground, mouth(plan, e)?.map(([s, t]) => m.out(s, t).map((v) => +v.toFixed(2))) ?? null]) });
 }
 writeFileSync('data/work/shells.json', JSON.stringify(out)); writeFileSync('data/work/shells.bin', Buffer.concat(tris.map((f) => Buffer.from(f.buffer))));
 const up = (out as { slug: string; parts: { count: number; lod: number }[] }[]).filter((s) => s.parts.length), sum = (l: number) => up.reduce((a, s) => a + s.parts.reduce((b, p) => b + (p.lod >= l ? p.count : 0), 0), 0);

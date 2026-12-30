@@ -1,10 +1,10 @@
 # Rail layer
 
-The rail layer is always on, and is fetched once the first view is complete. It draws the MRT and LRT network: trains on the solved track, underground lines as a cutaway of translucent tunnels, platforms and roofs at above-ground stations, and a canopy and name board at each LTA exit. It is illustrative, not live.
+The rail layer is always on, and is fetched once the first view is complete. It draws the MRT and LRT network: trains on the solved track, platforms and roofs at above-ground stations, and a canopy and name board at each LTA exit. Trains below the ground are drawn only for someone down in a station, and cost nothing otherwise. It is illustrative, not live.
 
 | Part | Source |
 |---|---|
-| Routes, stops, tunnels | OpenStreetMap route relations (`pipeline/rail.py`) |
+| Routes, stops | OpenStreetMap route relations (`pipeline/rail.py`) |
 | Track heights | the solved road and rail network, `data/work/network.pkl` |
 | Stations and exits | LTA station exits and OpenStreetMap |
 | Trains | our own data and models, see [trains.md](trains.md) |
@@ -19,12 +19,15 @@ The rail layer is always on, and is fetched once the first view is complete. It 
 
 Station layouts, interiors, outsides and signs are built by code from [sg-mrt](https://github.com/satviksinha/sg-mrt) (MIT), kept in `vendor/sg-mrt`; its README lists our changes, and `public/licences.txt` carries the notices. Sentosa Express stations are not in it and stay simple.
 
-- **`src/rail/station/refit.ts`** gives its planner our street and track heights, so stairs end at our pavement and platforms lie beside our tracks. `settle` bends our tracks the last metres onto the platforms. `KEEP` lists stations fitted too closely to their own street to take ours whole.
+- **`src/rail/station/refit.ts`** gives its planner our street and track heights, so stairs end at our pavement and platforms lie beside our tracks. `settle` bends our tracks the last metres onto the platforms. It plans twice or more: a way in opens some way from the point it is mapped at, so the street's height is measured where it opened and the station planned again.
+- **What the planner is told about the city** is in `public/sg-mrt/data/network.json`. `pipeline/surroundings.py` writes `blocked`, the roads and buildings no stairs may open on, and `subways`, the mapped underpasses that reach both sides of a road (Tanah Merah, Bedok). `pipeline/waysin.ts` then walks every station and writes `keep` and `fixed`, for the few where the usual heights or a moved stairwell would cut something off.
 - **`space.ts`** is what can be walked on: the kit's own floors and obstacles.
-- **`room.ts`** draws it: meshes, light maps and sign pages. From the street, stairwells show through the ground at the plan's openings; from below, the station is drawn alone.
+- **`room.ts`** draws it: meshes, light maps and sign pages. From the street, stairwells show through the ground at the plan's openings; from below, the station is drawn alone. Escalators, lifts and platform doors move; the doors open where a train stands.
 - **`open.ts`** fetches the data once, then plans and builds one station when the view comes near.
 - **The outsides seen from afar** are part of the city's tiles: `node pipeline/shells.ts` writes them to `data/work`, and `pipeline/stations.py` puts them in place of the mapped outlines while `bake.py` runs. Each station's shapes and the small buildings over its entrances are neighbours in the tile, marked `mrt:<name>`, and `Renderer.away` hides them all while the full station is drawn.
 
-`shells.ts` needs `rail.bin` and `terrain.bin`, and comes before `bake.py`: after a change to the tracks' heights run `rail`, `shells`, `bake`, `split`. On a first build there is no `rail.bin` yet, so build twice. `python pipeline/stations.py` lists the tiles that stations change.
+`shells.ts` needs `rail.bin` and `terrain.bin`, and comes before `bake.py`: after a change to the tracks' heights run `rail`, `surroundings`, `waysin`, `shells`, `bake`, `split`. On a first build there is no `rail.bin` yet, so build twice. `python pipeline/stations.py` lists the tiles that stations change.
 
-`test/unit/station[1-4].test.ts` walks every station from every way in to every platform; the few ways in that fail are listed in `test/tools/stationtest.ts`. `node test/browser/stations.ts "Toa Payoh"` opens stations and saves pictures.
+**Kept clear of the ways in:** trees, street lamps, traffic lights and walkway posts (`mouths()` in `pipeline/stations.py`).
+
+`test/unit/station[1-4].test.ts` walks every station from every way in to every platform; `node test/tools/stationwalk.ts` does the same quickly and lists what fails. `node test/browser/stations.ts "Toa Payoh"` opens stations and saves pictures.

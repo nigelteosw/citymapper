@@ -1,4 +1,4 @@
-"""MRT and LRT routes, stations and tunnels, from OpenStreetMap and LTA's station exits. Writes rail.bin and its checksum in the manifest.
+"""MRT and LRT routes and stations, from OpenStreetMap and LTA's station exits. Writes rail.bin and its checksum in the manifest.
 
 Routes come from the OSM route relations for the lines in service (subway, light_rail, monorail; under-construction JRL and the airport
 skytrain are left out). Above-ground track heights and alignment come from network.pkl, so trains sit on the viaducts and tracks the map
@@ -150,7 +150,7 @@ def main():
         return None
 
     # Assemble routes.
-    routes, line_of_way, tunnels_by_way = [], {}, {}
+    routes, line_of_way = [], {}
     for rid, t, ways, stops in routes_raw:
         ref = (t.get('ref') or '').upper(); name = t.get('name') or ''
         line = REF_LINE.get(ref)
@@ -167,7 +167,6 @@ def main():
             else:
                 xy = shapely.get_coordinates(geoms[i]); vis = np.zeros(len(xy), bool); z = np.full(len(xy), np.nan)
                 dpt = np.full(len(xy), depth_of(tg.get('layer', -2)))
-                if len(xy) > 1: tunnels_by_way[w] = (line, xy, dpt, tg)
             parts.append([xy, z, vis, dpt]); above_n += int(vis.sum()); under_n += int((~vis).sum())
         if not parts: continue
         # Stitch the member ways in order, turning a way round when its far end is nearer.
@@ -250,21 +249,6 @@ def main():
         routes.append(dict(id=str(rid), line=line, name=name, from_=t.get('from', ''), to=t.get('to', ''), loop=bool(loop), len=round(length, 1),
                            pts=pts, stops=uniq, ways=len(ways), gaps=gaps))
 
-    # Tunnels: one tube per unique underground way, with the same terrain-following height as its route.
-    tunnels = []
-    for w, (line, xy, dep, tg) in tunnels_by_way.items():
-        if len(xy) < 2: continue
-        sd = np.r_[0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]; length = float(sd[-1])
-        if length < 10: continue
-        n = max(2, int(math.ceil(length / STEP)) + 1); u = np.linspace(0, length, n)
-        qx = np.interp(u, sd, xy[:, 0]); qy = np.interp(u, sd, xy[:, 1]); gz = T(qx, qy)
-        qd = np.full(n, float(dep[0])) if np.ptp(dep) < .01 else np.interp(u, sd, dep)
-        z = gz - qd
-        k = 7
-        if len(z) > k:
-            z = np.convolve(np.pad(z, k // 2, mode='edge'), np.ones(k) / k, 'valid')
-        tunnels.append(dict(line=line, pts=[[round(float(qx[k]), 1), round(float(qy[k]), 1), round(float(z[k]), 1)] for k in range(n)]))
-
     # What the map's own buildings already cover: an exit inside one gets no canopy, and a station under one gets no roof.
     B = gpd.read_parquet(f'{WORK}/buildings.parquet', columns=['geometry', 'h', 'base', 'kind', 'keep'])
     B = B[B.keep]; tree = shapely.STRtree(B.geometry.values); heights = B.h.values; halls = (B.kind == 'transport').values      # an above-ground station's own footprint is drawn with its roof
@@ -290,7 +274,7 @@ def main():
         except Exception as e:
             print('viaduct concourse skipped for', s['name'], e)
         stations_out.append(row)
-    doc = dict(v=MAGIC, lines={k: {'name': v[0], 'colour': v[1]} for k, v in LINES.items()}, routes=routes, tunnels=tunnels, stations=stations_out)
+    doc = dict(v=MAGIC, lines={k: {'name': v[0], 'colour': v[1]} for k, v in LINES.items()}, routes=routes, stations=stations_out)
     raw = gzip.compress(json.dumps(doc, separators=(',', ':'), ensure_ascii=False).encode(), 9, mtime=0)
     open(RAIL + '.next', 'wb').write(raw); os.replace(RAIL + '.next', RAIL)
     v = f'{zlib.crc32(raw):08x}'
@@ -301,7 +285,7 @@ def main():
         raw_src = json.load(open(f'{RAW}/manifest.json'))
         m['sources'].append(['MRT/LRT routes and stations', pandas.to_datetime(raw_src.get('osm.pbf', {}).get('updated') or os.path.getmtime(f'{RAW}/osm.pbf') * 1e9).strftime('%-d %b %Y')])
         json.dump(m, open(mf + '.next', 'w'), separators=(',', ':')); os.replace(mf + '.next', mf)
-    print(f'{len(routes)} routes, {len(tunnels)} tunnels, {len(stations_out)} stations; {len(raw) / 1000:.0f} kB; checksum {v}')
+    print(f'{len(routes)} routes, {len(stations_out)} stations; {len(raw) / 1000:.0f} kB; checksum {v}')
     for s in routes[:40]:
         print(f"  {s['line']:2} {s['name'][:58]:58} {s['len']/1000:5.1f} km  {s['ways']:2} ways  stops {len(s['stops']):2}  gaps {s['gaps']}  loop {s['loop']}")
 

@@ -9,3 +9,4 @@ export { Kit } from './js/core/kit.js';
 export { Text } from './js/core/text.js';
 export { doorOffsets, trainLength } from './js/parts/stock.js';
 export { useData } from './js/parts/signs.js';
+export { Vector3 } from './lib/three.module.min.js';

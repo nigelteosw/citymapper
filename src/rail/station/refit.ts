@@ -10,9 +10,8 @@ export const toMap = (x: number, z: number): [number, number] => [EAST + x, NORT
 export const LINE: Record<string, string> = { NS: 'NS', EW: 'EW', CG: 'EW', NE: 'NE', CC: 'CC', CE: 'CC', DT: 'DT', TE: 'TE', BP: 'BP', BPL: 'BP', SE: 'SK', SW: 'SK', PE: 'PG', PW: 'PG' };
 /** The street's height at a station is taken from its ways in (`level`). Where that leaves a way in or a platform cut off, another way does better:
  * `middle` takes the ground at its middle; `exits` that too, with the ways in at sg-mrt's own heights relative to it; `all` hangs everything from our track.
- * test/tools/stationwalk.ts --keep=... shows what each gives. */
+ * pipeline/waysin.ts finds out which by walking them, and writes it into the station's data as `keep`. */
 export type Keep = 'level' | 'middle' | 'exits' | 'all';
-export const KEEP: Record<string, Keep> = { 'kent-ridge': 'middle', tampines: 'middle', 'joo-koon': 'middle', 'bedok-north': 'middle', 'bukit-panjang': 'exits', phoenix: 'all', 'teck-whye': 'all' };
 type Ground = (x: number, y: number) => number;
 
 /** Our stations by the names sg-mrt uses. */
@@ -27,7 +26,7 @@ export function deck(routes: Route[], line: string, x: number, y: number): numbe
 }
 
 /** The network with one station, and the tracks that pass it, at our heights. */
-export function refit(net: Net, slug: string, routes: Route[], ground: Ground, keep: Keep = KEEP[slug] ?? 'level'): Net {
+export function refit(net: Net, slug: string, routes: Route[], ground: Ground, keep: Keep = net.stations[slug]!.keep ?? 'level'): Net {
   const theirs = keep === 'exits' || keep === 'all';
   const st = net.stations[slug]!, at = (x: number, z: number) => ground(...toMap(x, z)), shift = new Map<string, number>();
   const lead = st.platforms[0]!, over = keep === 'all' && lead.y > lead.ground + 1 ? deck(routes, LINE[lead.path] ?? lead.line, ...toMap(lead.x, lead.z)) - lead.y : NaN, street = st.exits.map((e) => at(e.x, e.z)).sort((a, b) => a - b), here = !Number.isNaN(over) ? st.ground + over : keep === 'level' && street.length ? street[street.length >> 1]! : at(st.x, st.z);
@@ -47,11 +46,23 @@ export function refit(net: Net, slug: string, routes: Route[], ground: Ground, k
 }
 
 /** A station planned at our heights. Where the drawing of a buried hall was fitted to its platform by hand (openings, railings, shops), the hall must keep
- * its height over the platform: it is taken from the plan at sg-mrt's own heights, and the ways up to the street take up the difference. */
-export function plan(kit: Pick<typeof import('../../../vendor/sg-mrt/index.js'), 'planStation'>, net: Net, facts: Facts, slug: string, routes: Route[], ground: Ground, keep: Keep = KEEP[slug] ?? 'level'): { net: Net; plan: StationPlan } {
+ * its height over the platform: it is taken from the plan at sg-mrt's own heights, and the ways up to the street take up the difference.
+ * A way in often opens some way from the point it is mapped at, where the street is higher or lower: then all is planned again for the street where it opens. */
+export function plan(kit: Pick<typeof import('../../../vendor/sg-mrt/index.js'), 'planStation'>, net: Net, facts: Facts, slug: string, routes: Route[], ground: Ground, keep: Keep = net.stations[slug]!.keep ?? 'level'): { net: Net; plan: StationPlan } {
   const own = kit.planStation(slug, net, facts), hold: Record<string, number> = {}, fit = refit(net, slug, routes, ground, keep);
   for (const b of own.bodies) if (!b.up && !b.street && b.plats.length) hold[b.id] = b.yc - Math.min(...own.platforms.filter((p) => b.plats.includes(p.id)).map((p) => p.y));
-  return { net: fit, plan: kit.planStation(slug, fit, facts, { hold }) };
+  const streets: Record<string, number> = {}; let made = kit.planStation(slug, fit, facts, { hold, streets });
+  for (let turn = 0; turn < 3; turn++) {
+    const m = mapOf(made); let off = false;
+    for (const e of made.exits) {
+      if (e.lost || e.style === 'door' || e.style === 'lift' || e.style === 'over') continue;
+      const g = ground(...m.out(e.top.s + Math.cos(e.top.yaw) * 3, e.top.t + Math.sin(e.top.yaw) * 3)); if (Math.abs(g - (streets[e.id] ?? fit.stations[slug]!.exits.find((q) => q.code === e.code)?.ground ?? 1e9)) > .12) { streets[e.id] = g; off = true; }
+    }
+    if (!off) break; const next = kit.planStation(slug, fit, facts, { hold, streets });
+    if (next.exits.some((e) => { const was = made.exits.find((q) => q.id === e.id); return was && (was.style !== e.style || !was.lost && e.lost); })) break;   // steep ground: a bridge would turn into a tunnel, or no way be found
+    made = next;
+  }
+  return { net: fit, plan: made };
 }
 
 /** Station frame (s along, t to the right, y up from the street at its middle) to the map, and back. */

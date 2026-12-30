@@ -1,10 +1,11 @@
-"""Keeps whatever stands beside a road off it: street lamps and traffic lights. The survey gives where a post is, but the road drawn there may be wider than the
+"""Keeps whatever stands beside a road off it, and out of the ways in to stations: street lamps and traffic lights. The survey gives where a post is, but the road drawn there may be wider than the
 real one, newer than the survey, or a bridge the post passes through. What counts as road is what is drawn: ground.py's surfaces and decks."""
 import pickle
 import numpy as np
 import shapely
 from common import *
 from roads.decks import TOP
+from stations import mouths
 
 NEAR, SAME = 24., 1.6              # how far round a post to look, and how far above or below its foot a surface is still the one it stands on
 
@@ -12,7 +13,7 @@ NEAR, SAME = 24., 1.6              # how far round a post to look, and how far a
 class Roadside:
     def __init__(s):
         G = pickle.load(open(f'{WORK}/ground.pkl', 'rb')); P = G['polys']; s.T = Terrain()
-        flat = np.concatenate([P[k] for k in ('service', 'minor', 'major', 'express')] + [G['holes']]); s.flat = shapely.make_valid(flat); s.lanes = len(P['service']); s.ftree = shapely.STRtree(s.flat)
+        flat = np.concatenate([P[k] for k in ('service', 'minor', 'major', 'express')] + [G['holes'], mouths()]); s.flat = shapely.make_valid(flat); s.lanes = len(P['service']); s.ftree = shapely.STRtree(s.flat)
         tops = {v for k, v in TOP.items() if k != 'rail'}; s.tri = np.array([t[1] for t in G['decks'] if t[0] in tops], float); s.deck = shapely.polygons(s.tri[:, :, :2]); s.dtree = shapely.STRtree(s.deck)
 
     def drive(s, E):

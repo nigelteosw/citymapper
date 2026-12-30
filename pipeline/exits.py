@@ -1,7 +1,9 @@
 """Where each station entrance is drawn. LTA gives a point for every exit; where a shelter or stairwell there would stand in the lanes of a
 road as the map draws it, it is moved to the nearest clear ground. Run by itself, lists any entrance in the built map that is still on a road."""
+import glob
 import json
 import math
+import os
 import struct
 import sys
 import gzip
@@ -15,8 +17,11 @@ from common import CRS, OUT, RAW, WORK, Terrain
 from roads import passages
 
 RADIUS, REACH = 3.9, 80.                 # what a shelter and its post cover about their point, and how far one may be moved
-# Bayfront's stairs can be walked, so the whole stairwell must be clear: the platforms' bearing, and which way each exit's stairs go up along it.
-STAIRS = {('BAYFRONT MRT STATION', c): (math.radians(57), o) for c, o in (('A', -1), ('B', 1), ('C', 1), ('D', 1), ('E', -1))}
+# Where a station's stairs can be walked, the whole stairwell must be clear: read from the station facts, the platforms' bearing and which way
+# each exit's stairs go up along it.
+STAIRS = {(f'{name.upper()} MRT STATION', c): (math.radians(f['frame']['bearing']), e['climb'])
+          for path in glob.glob(os.path.join(os.path.dirname(__file__), '..', 'src', 'rail', 'station', 'facts', '*.json'))
+          for name, f in json.load(open(path))['stations'].items() if f.get('ready') and 'frame' in f for c, e in f.get('exits', {}).items() if e.get('climb')}
 
 
 def footprint(x, y, g, stairs=None, spare=0.):

@@ -1,0 +1,14 @@
+{
+ "line": "EW",
+ "colour": "#009645",
+ "platform": {
+  "width": 13,
+  "half": 70
+ },
+ "materials": {
+  "floor": "pale terrazzo",
+  "wall": "pale metal panels",
+  "ceiling": "white metal ceiling"
+ },
+ "stations": {}
+}

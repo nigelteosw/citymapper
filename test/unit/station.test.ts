@@ -1,85 +1,99 @@
-// Station interiors: every way out reaches every platform on foot, nothing lets a walker off the floor, and trains pass clear.
+// Station interiors. Every underground station is planned, and on each: every way out reaches every platform on foot, the walls are closed,
+// and no floor, stair or thing stands in a train's way. Stations that cannot are listed in KNOWN, not hidden.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { Plan } from '../../src/rail/station/plan.ts';
-import { BAYFRONT as site, SILL, levelZ, settle, toLocal, toWorld } from '../../src/rail/station/site.ts';
+import { footprint, plan, SWEPT, edge } from '../../src/rail/station/plan.ts';
+import { Space } from '../../src/rail/station/space.ts';
+import { factsFor, local, place, READY, settle, SILL, survey, underground, type Station } from '../../src/rail/station/site.ts';
 import { LINE_STOCK, STOCK, section } from '../../src/rail/fleet.ts';
 import type { RailData } from '../../src/rail/rail.ts';
 
-/** LTA's exits as rail.bin has them. */
-const EXITS: [string, number, number, number][] = [['A', 30828.3, 29268.4, 4.8], ['E', 30795.9, 29283.6, 4.7], ['D', 30913.1, 29474.8, 9.7], ['C', 30924.6, 29474.9, 9.8], ['B', 30942.6, 29460.6, 9.7]];
-const ground = (x: number, y: number) => [...EXITS].sort((a, b) => Math.hypot(a[1] - x, a[2] - y) - Math.hypot(b[1] - x, b[2] - y))[0]![3];
-const plan = new Plan(site, EXITS, ground);
+/** Stations the planner cannot yet do, with what is wrong. None may be marked ready. */
+const KNOWN: string[] = [
+  'Chinatown', 'Downtown', 'Telok Ayer',     // no room for stairs between platforms one over the other
+  'Dhoby Ghaut', 'Harbourfront',            // lines at angles: the walk does not reach two platforms
+  'Esplanade',                              // one way out whose stairs cannot miss another
+];
 
-/** Everywhere that can be walked to from a street landing, in half-metre steps, as a walker would take them. */
-function flood(code: string) {
-  const e = plan.exits.find((q) => q.code === code)!, start = [e.head + e.out, e.v, e.g], seen = new Map<string, number[]>(), todo = [start];
-  const key = (u: number, v: number, z: number) => `${Math.round(u * 2)}:${Math.round(v * 2)}:${Math.round(z)}`;
-  seen.set(key(start[0]!, start[1]!, start[2]!), start);
-  while (todo.length) {
-    const [u, v, z] = todo.pop() as [number, number, number];
-    for (const [du, dv] of [[.5, 0], [-.5, 0], [0, .5], [0, -.5]]) {
-      const [ax, ay] = toWorld(site, u, v), [bx, by] = toWorld(site, u + du!, v + dv!), h = plan.tread(ax, ay, bx, by, z);
-      if (h === undefined || Number.isNaN(h)) continue;
-      const k = key(u + du!, v + dv!, h); if (seen.has(k)) continue;
-      const p = [u + du!, v + dv!, h]; seen.set(k, p); todo.push(p);
-    }
-    assert.ok(seen.size < 200_000, 'the walk does not end');
+const skip = !existsSync('public/city/rail.bin');
+const read = () => { let raw = readFileSync('public/city/rail.bin'); if (raw[0] === 31) raw = gunzipSync(raw); return JSON.parse(raw.toString()) as RailData; };
+
+function faults(S: Station): string[] {
+  const p = plan(S), space = new Space(p), out = [...p.fails], W = (x: number, y: number): [number, number] => [x + S.origin[0], y + S.origin[1]];
+  // nothing in a train's way
+  const swept = (x: number, y: number, z0: number, z1: number) => S.groups.some((g) => {
+    const [u, v] = local(g, x, y);
+    return Math.abs(u) < 89 && g.platforms.some((q) => q.tracks.some((t) => Math.abs(v - t.v) < SWEPT - .05 && z1 > q.z - SILL + .15 && z0 < q.z - SILL + 3.8));
+  });
+  const within = (poly: [number, number][], z0: number, z1: number) => {
+    const [a, b, , d] = poly as [[number, number], [number, number], [number, number], [number, number]];
+    for (let i = 0; i <= 80; i++) for (let j = 0; j <= 40; j++) if (swept(a[0] + (b[0] - a[0]) * i / 80 + (d[0] - a[0]) * j / 40, a[1] + (b[1] - a[1]) * i / 80 + (d[1] - a[1]) * j / 40, z0, z1)) return true;
+    return false;
+  };
+  if (p.floors.some((f) => f.poly.length === 4 && within(f.poly, f.z, f.z + .1))) out.push('a floor in a train\'s way');
+  if (p.flights.some((f) => { for (let s = 0; s <= f.len; s += .5) for (const t of [-.5, 0, .5]) { const h = f.z0 + (f.z1 - f.z0) * s / f.len; if (swept(f.a[0] + f.d[0] * s - f.d[1] * t * f.w, f.a[1] + f.d[1] * s + f.d[0] * t * f.w, h - .5, h + 1)) return true; } return false; })) out.push('a stair in a train\'s way');
+  if (p.blocks.some((b) => { const f = footprint({ a: [b.c[0] - Math.cos(b.h) * b.l / 2, b.c[1] - Math.sin(b.h) * b.l / 2], d: [Math.cos(b.h), Math.sin(b.h)], len: b.l, w: b.w }); return within(f, b.z, b.z + b.tall - .1); })) out.push('a part in a train\'s way');
+  // one walk from the first way out must reach the rest, and every platform edge
+  const e = p.ways[0]!, [x, y] = W(e.head[0] + e.d[0], e.head[1] + e.d[1]), got = space.reach(x, y, e.g, undefined, .5).all;
+  const near = (x: number, y: number, z: number, r: number) => got.some((n) => Math.abs(n.z - z) < .1 && Math.hypot(n.x - x, n.y - y) < r);
+  for (const w of p.ways) if (!near(w.head[0] + w.d[0], w.head[1] + w.d[1], w.g, 1)) out.push(`exit ${w.code} not reached`);
+  for (const g of S.groups) for (const q of g.platforms) for (const t of q.tracks) {
+    const missed = [-.8, 0, .8].filter((f) => ![0, 3, -3].some((s) => near(...place(g, f * q.half + s, edge(t.v) - Math.sign(t.v) * .9), q.z, 1.2)));
+    if (missed.length) out.push(`platform ${t.letter} not reached at ${missed.join(' ')}`);
   }
-  return [...seen.values()];
+  // and nowhere off the floor, but the street round a head
+  for (const n of got) assert.ok(!Number.isNaN(space.at(n.x, n.y, n.z).z), `${S.name}: stepped off the floor at ${n.x},${n.y},${n.z}`);
+  return out;
 }
 
-test('every way out connects to every platform by walkable floor', () => {
-  assert.deepEqual(plan.exits.map((e) => e.code).sort(), ['A', 'B', 'C', 'D', 'E']);
-  for (const e of plan.exits) {
-    const got = flood(e.code);
-    for (const t of site.tracks) {
-      // the whole length of the platform edge, on the track's side
-      for (const u of [-35, 0, 35]) assert.ok(got.some(([a, b, z]) => Math.abs(a! - u) < 2 && Math.sign(t.v) * b! > 5.5 && Math.abs(z! - levelZ(site, t.level)) < .1), `exit ${e.code} to platform ${t.letter} at ${u}`);
-    }
+test('every underground station is planned: exits reach platforms, walls closed, trains clear', { skip, timeout: 600_000 }, () => {
+  const data = read(), all = underground(data), bad: Record<string, string[]> = {};
+  assert.ok(all.length > 90);
+  for (const i of all) { const S = survey(data, i), f = S.doors.length ? faults(S) : ['no exits in the data']; if (f.length) bad[S.name] = f; }
+  console.log(`${all.length - Object.keys(bad).length} of ${all.length} stations plan cleanly`);
+  if (process.env['STATIONS']) console.log(bad);
+  assert.deepEqual(Object.keys(bad).sort(), [...KNOWN].sort(), JSON.stringify(bad, null, 1));
+  for (const n of READY) assert.ok(!bad[n], n);
+});
+
+test('Bayfront keeps its arrangement and has the link into The Shoppes', { skip }, () => {
+  const data = read(), S = survey(data, data.stations.findIndex((s) => s.name === 'Bayfront')), p = plan(S);
+  assert.ok(factsFor('Bayfront')!.sources!.length);
+  assert.deepEqual(p.ways.map((w) => w.code).sort(), ['A', 'B', 'C', 'D', 'E', 'MBS']);
+  assert.deepEqual(S.groups[0]!.platforms.map((q) => q.z), [-9.5, -16.5]);
+  assert.ok(p.floors.some((f) => f.kind === 'mall'));
+});
+
+test('walls hold against a long stride', { skip }, () => {
+  const data = read(), S = survey(data, data.stations.findIndex((s) => s.name === 'Bayfront')), space = new Space(plan(S)), g = S.groups[0]!, z = -9.5;
+  for (let u = -35; u <= 35; u += 5) for (const v of [-5, 5]) for (let a = 0; a < 6.3; a += .5) {
+    const at = place(g, u, v), to = place(g, u + Math.cos(a) * 9, v + Math.sin(a) * 9), x = at[0] + S.origin[0], y = at[1] + S.origin[1];
+    const h = space.tread(x, y, to[0] + S.origin[0], to[1] + S.origin[1], z);
+    if (h !== undefined && !Number.isNaN(h) && h < -5) assert.ok(Math.abs(v + Math.sin(a) * 9) <= 6.5, `past the screen doors from ${u},${v}`);
   }
 });
 
-test('walls are closed: nowhere to step off the floor, onto the track or out of the station', () => {
-  const got = flood('A');
-  for (const [u, v, z] of got as [number, number, number][]) {
-    // off the station's own floor only at the street, round the head of a way out
-    assert.ok(!Number.isNaN(plan.at(u, v, z).z) || plan.exits.some((e) => Math.abs(z - e.g) < .1 && Math.hypot(u - e.head, v - e.v) < 4), `no floor at ${u},${v},${z}`);
-    if (z < -5) assert.ok(Math.abs(v) <= site.platform.edge && Math.abs(u) <= site.platform.half, `past the screen doors at ${u},${v},${z}`);
-    assert.ok(u > -150 && u < 150 && Math.abs(v) < 40);
-  }
-  // a long stride cannot jump a wall either
-  for (const [u, v, z] of got.filter((_, i) => i % 40 === 0) as [number, number, number][]) for (let a = 0; a < 6.3; a += .8) {
-    const [ax, ay] = toWorld(site, u, v), [bx, by] = toWorld(site, u + Math.cos(a) * 9, v + Math.sin(a) * 9), h = plan.tread(ax, ay, bx, by, z);
-    if (typeof h === 'number' && !Number.isNaN(h) && z < -5) assert.ok(Math.abs(v + Math.sin(a) * 9) <= site.platform.edge);
+test('trains stand clear of the platforms, walls and ceilings', { skip }, () => {
+  const data = read();
+  for (const i of underground(data)) for (const g of survey(data, i).groups) for (const q of g.platforms) for (const t of q.tracks) for (const id of LINE_STOCK[t.line]!) {
+    const s = STOCK[id]!, half = section(s).half, rail = q.z - SILL;
+    assert.ok(Math.abs(edge(t.v) - t.v) >= half, `${id} against the screen doors`);
+    assert.ok(rail + s.height < q.z + q.ceil - .1, `${id} against the ceiling`);
+    assert.ok(Math.abs(rail + section(s).floor - q.z) < .05, `${id} floor level with the platform`);
   }
 });
 
-test('trains stand clear of the platforms, walls and ceilings', () => {
-  for (const t of site.tracks) {
-    const floor = levelZ(site, t.level), ceil = floor + site.levels.find((l) => l.id === t.level)!.ceil, rail = floor - SILL;
-    for (const id of LINE_STOCK[t.line]!) {
-      const s = STOCK[id]!, half = section(s).half;
-      assert.ok(Math.abs(t.v) - half >= site.platform.edge, `${id} against the screen doors`);
-      assert.ok(Math.abs(t.v) + half <= site.platform.wall, `${id} against the wall`);
-      assert.ok(rail + s.height < ceil - .1, `${id} against the ceiling`);
-      assert.ok(Math.abs(rail + section(s).floor - floor) < .05, `${id} floor level with the platform`);
-    }
-  }
-});
-
-test('the mapped tracks are bent into place and trains stop at the middle', { skip: !existsSync('public/city/rail.bin') }, () => {
-  let raw = readFileSync('public/city/rail.bin'); if (raw[0] === 31) raw = gunzipSync(raw);
-  const data = JSON.parse(raw.toString()) as RailData, si = data.stations.findIndex((s) => s.name === site.name);
-  settle(data);
+test('the mapped tracks are bent into place and trains stop at the middle', { skip }, () => {
+  const data = read(), si = data.stations.findIndex((s) => s.name === 'Bayfront'), [S] = settle(data), g = S!.groups[0]!;
   let n = 0;
   for (const r of data.routes) for (const [d, i] of r.stops) {
     if (i !== si) continue; n++;
     for (let s = d - 36; s <= d + 36; s += 4) {
-      const f = s / (r.len / (r.pts.length - 1)), k = Math.floor(f), a = r.pts[k]!, b = r.pts[k + 1]!, [u, v] = toLocal(site, a[0] + (b[0] - a[0]) * (f - k), a[1] + (b[1] - a[1]) * (f - k));
-      assert.ok(Math.abs(Math.abs(v) - 8.2) < .15 && Math.abs(u - (s - d) * (toLocal(site, b[0], b[1])[0] > toLocal(site, a[0], a[1])[0] ? 1 : -1)) < 2.5, `${r.line} ${u} ${v}`);
+      const f = s / (r.len / (r.pts.length - 1)), k = Math.floor(f), a = r.pts[k]!, b = r.pts[k + 1]!, at = (x: number, y: number) => local(g, x - S!.origin[0], y - S!.origin[1]);
+      const [u, v] = at(a[0] + (b[0] - a[0]) * (f - k), a[1] + (b[1] - a[1]) * (f - k));
+      assert.ok(Math.abs(Math.abs(v) - 8.2) < .15 && Math.abs(u - (s - d) * (at(b[0], b[1])[0] > at(a[0], a[1])[0] ? 1 : -1)) < 2.5, `${r.line} ${u} ${v}`);
     }
   }
   assert.equal(n, 4);

@@ -1,181 +1,202 @@
-/** Where one can stand inside a station, worked out from its data: floors on a half-metre grid and sloping flights. One cannot leave them, so
- * whatever is not floor is wall, and the same grid says where walls are drawn. Pure geometry, no drawing. */
-import { levelZ, toLocal, toWorld, type Rect, type Site } from './site.ts';
+/** The planner: from a station's platforms and ways out, where its halls, stairs, gate lines and passages go. Pure data, no drawing, so it
+ * runs in a worker. Every floor is a convex polygon; what is not floor or flight is wall. */
+import { along, GAP, local, place, SILL, STOREY, type Pt, type Station } from './site.ts';
 
-export const CELL = .5;
-/** Radius of a body inside; the highest step; metres of flight for each metre climbed to the street; half width of a way out. */
-const BODY = .3, STEP = .6, RUN = 1.75, HALF = 2;
-const U0 = -150, V0 = -40, NU = 600, NV = 160;
-
-export interface Ramp { from: number; to: number; z0: number; z1: number; v0: number; v1: number; kind: 'stair' | 'escalator'; exit: number }
-/** A way out as built: where its foot and head are along u, its middle across, and the street there. */
-export interface Exit { code: string; to: string; out: 1 | -1; v: number; foot: number; head: number; g: number }
-
-export class Plan {
-  readonly site: Site; readonly exits: Exit[] = []; readonly ramps: Ramp[] = [];
-  /** One grid per level: 1 where there is floor. */
-  readonly grid: Uint8Array[];
-  /** `points` are the LTA exits: code, x, y. `ground` gives the street height there. */
-  constructor(site: Site, points: readonly (readonly [string, number, number, ...unknown[]])[], ground: (x: number, y: number) => number) {
-    this.site = site;
-    const passages: Rect[] = [];
-    for (const w of site.ways) {
-      const p = points.find((q) => q[0] === w.code); if (!p) continue;
-      // to the grid, so that floor and flight meet without a gap
-      const snap = (q: number) => Math.round(q / CELL) * CELL, [pu, pv] = toLocal(site, p[1], p[2]), u = snap(pu), v = snap(pv), g = ground(p[1], p[2]) + .05, b1 = site.levels[0]!.z, foot = snap(u - w.out * (g - b1) * RUN);
-      this.ramps.push({ from: foot, to: u, z0: b1, z1: g, v0: v - HALF, v1: v + HALF, kind: 'escalator', exit: this.exits.length });
-      this.exits.push({ code: w.code, to: w.to, out: w.out, v, foot, head: u, g });
-      passages.push([Math.min(w.start, foot), Math.max(w.start, foot), v - HALF, v + HALF]);
-      // and across to the middle of the concourse, for a way out that lies well off to one side of it
-      const inner = w.out > 0 ? Math.min(w.start, foot) : Math.max(w.start, foot);
-      passages.push([Math.min(inner, inner - w.out * 4), Math.max(inner, inner - w.out * 4), Math.min(v - HALF, 0), Math.max(v + HALF, 0)]);
-    }
-    for (const f of site.flights) this.ramps.push({ from: f.from, to: f.to, z0: levelZ(site, f.lo), z1: levelZ(site, f.hi), v0: f.v[0], v1: f.v[1], kind: f.kind, exit: -1 });
-    this.grid = site.levels.map((l, k) => {
-      const g = new Uint8Array(NU * NV), paint = (r: Rect, on: number, round?: (u: number, v: number) => boolean) => {
-        for (let i = Math.max(0, Math.floor((r[0] - U0) / CELL)); i < Math.min(NU, Math.ceil((r[1] - U0) / CELL)); i++) for (let j = Math.max(0, Math.floor((r[2] - V0) / CELL)); j < Math.min(NV, Math.ceil((r[3] - V0) / CELL)); j++) {
-          const u = U0 + (i + .5) * CELL, v = V0 + (j + .5) * CELL; if (u > r[0] && u < r[1] && v > r[2] && v < r[3] && (!round || round(u, v))) g[i * NV + j] = on;
-        }
-      };
-      for (const f of site.floors[l.id] ?? []) Array.isArray(f) ? paint(f, 1) : paint([f.c[0] - f.r, f.c[0] + f.r, f.c[1] - f.r, f.c[1] + f.r], 1, (u, v) => Math.hypot(u - f.c[0], v - f.c[1]) < f.r);
-      if (k === 0) for (const r of passages) paint(r, 1);
-      for (const r of site.voids[l.id] ?? []) paint(r, 0);
-      // a flight takes the floor it rises from and the opening it comes up through
-      for (const r of this.ramps) if (r.z0 === l.z || r.z1 === l.z) paint([Math.min(r.from, r.to), Math.max(r.from, r.to), r.v0, r.v1], 0);
-      return g;
-    });
-  }
-
-  local(x: number, y: number): [number, number] { return toLocal(this.site, x, y); }
-  cell(level: number, u: number, v: number): boolean { const i = Math.floor((u - U0) / CELL), j = Math.floor((v - V0) / CELL); return i >= 0 && j >= 0 && i < NU && j < NV && this.grid[level]![i * NV + j] === 1; }
-  /** The floor cells of a level, merged into rectangles. `keep` leaves cells out. */
-  rects(level: number, keep?: (u: number, v: number) => boolean): Rect[] {
-    const g = this.grid[level]!, out: Rect[] = [], open = new Map<string, Rect>();
-    for (let i = 0; i <= NU; i++) {
-      const runs = new Set<string>();
-      for (let j = 0; i < NU && j < NV; j++) {
-        const on = (q: number) => q < NV && g[i * NV + q] === 1 && (!keep || keep(U0 + (i + .5) * CELL, V0 + (q + .5) * CELL));
-        if (!on(j)) continue; const a = j; while (on(j + 1)) j++;
-        const key = a + ':' + j; runs.add(key); const r = open.get(key);
-        if (r) r[1] += CELL; else open.set(key, [U0 + i * CELL, U0 + (i + 1) * CELL, V0 + a * CELL, V0 + (j + 1) * CELL]);
-      }
-      for (const [k, r] of open) if (!runs.has(k)) { out.push(r); open.delete(k); }
-    }
-    return out;
-  }
-  /** Where floor ends, as straight runs: `a` to `b` along u (or v), lying at `at` across, facing into the floor from side `face`. A flight's two ends are open. */
-  edges(level: number): { alongU: boolean; at: number; a: number; b: number; face: 1 | -1 }[] {
-    const out: { alongU: boolean; at: number; a: number; b: number; face: 1 | -1 }[] = [], z = this.site.levels[level]!.z;
-    const landing = (u: number, v: number) => this.ramps.some((r) => v > r.v0 && v < r.v1 && ((r.z0 === z && Math.abs(u - r.from) < CELL && (u - r.from) * (r.to - r.from) > 0) || (r.z1 === z && Math.abs(u - r.to) < CELL && (u - r.to) * (r.from - r.to) > 0)));
-    for (const alongU of [true, false]) for (const face of [1, -1] as const) {
-      const na = alongU ? NV : NU, nl = alongU ? NU : NV, has = (p: number, q: number) => p >= 0 && q >= 0 && p < nl && q < na && this.grid[level]![alongU ? p * NV + q : q * NV + p] === 1;
-      for (let q = 0; q < na; q++) {
-        let start = -1;
-        for (let p = 0; p <= nl; p++) {
-          const at = (alongU ? V0 : U0) + (face > 0 ? q : q + 1) * CELL, mid = (alongU ? U0 : V0) + (p + .5) * CELL;
-          const on = has(p, q) && !has(p, q - face) && !(!alongU && landing(at - face * CELL / 2, mid));
-          if (on && start < 0) start = p;
-          if (!on && start >= 0) { const o = alongU ? U0 : V0; out.push({ alongU, at, a: o + start * CELL, b: o + p * CELL, face }); start = -1; }
-        }
-      }
-    }
-    return out;
-  }
-
-  /** The station surface at a point in its own frame, within a step of height z; NaN if there is none. `ramp` is the flight it is part of. */
-  at(u: number, v: number, z: number): { z: number; ramp: Ramp | null } {
-    let best = NaN, ramp: Ramp | null = null;
-    for (let k = 0; k < this.site.levels.length; k++) { const h = this.site.levels[k]!.z; if (Math.abs(h - z) <= STEP && this.cell(k, u, v)) best = h; }
-    for (const r of this.ramps) {
-      if (v < r.v0 || v > r.v1 || (u - r.from) * (u - r.to) > 0) continue;
-      const h = r.z0 + (r.z1 - r.z0) * (u - r.from) / (r.to - r.from);
-      if (Math.abs(h - z) <= STEP && (Number.isNaN(best) || Math.abs(h - z) < Math.abs(best - z))) { best = h; ramp = r; }
-    }
-    // the landing at the head of a way out, flush with the street
-    if (Number.isNaN(best)) for (const e of this.exits) if (Math.abs(v - e.v) < HALF && (u - e.head) * e.out > 0 && (u - e.head) * e.out < 2 && Math.abs(e.g - z) <= STEP) best = e.g;
-    return { z: best, ramp };
-  }
-  private solid(u: number, v: number, z: number): boolean {
-    return this.site.blocks.some((b) => Math.abs(levelZ(this.site, b.level) - z) < 1.5 && u > b.rect[0] - BODY && u < b.rect[1] + BODY && v > b.rect[2] - BODY && v < b.rect[3] + BODY);
-  }
-  private street(u: number, v: number, z: number): boolean { return this.exits.some((e) => Math.abs(e.g - z) < STEP && Math.abs(v - e.v) < HALF + 1 && (u - e.head) * e.out > -1); }
-  /** May a body stand at this point of the surface at height z? */
-  private fits(u: number, v: number, z: number): boolean {
-    if (this.solid(u, v, z)) return false;
-    for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4, p = u + Math.cos(a) * BODY, q = v + Math.sin(a) * BODY; if (Number.isNaN(this.at(p, q, z).z) && !this.street(p, q, z)) return false; }
-    return true;
-  }
-  /** Is someone with feet at z below the street, inside the station? */
-  under(x: number, y: number, z: number): boolean {
-    const [u, v] = toLocal(this.site, x, y), s = this.at(u, v, z).z; if (Number.isNaN(s)) return false;
-    const e = this.ramps.find((r) => r.exit >= 0 && v >= r.v0 && v <= r.v1 && (u - r.from) * (u - r.to) <= 0);
-    return s < (e ? e.z1 : Math.min(...this.exits.map((q) => q.g))) - .6;
-  }
-  /** Walk in a straight line with feet at z. The height at the end; NaN if the station forbids it; undefined if it is the street's business. */
-  tread(ax: number, ay: number, bx: number, by: number, z: number): number | undefined {
-    const [au, av] = toLocal(this.site, ax, ay), [bu, bv] = toLocal(this.site, bx, by), n = Math.ceil(Math.hypot(bu - au, bv - av) / .12) || 1;
-    let was = this.at(au, av, z), u = au, v = av, inside = false;
-    for (let i = 1; i <= n; i++) {
-      const p = au + (bu - au) * i / n, q = av + (bv - av) * i / n, s = this.at(p, q, z);
-      if (Number.isNaN(s.z)) { if (!Number.isNaN(was.z) && !this.street(u, v, z)) return NaN; if (inside && !this.street(p, q, z)) return NaN; }
-      else {
-        // flights are entered and left only by their ends
-        for (const r of [was.ramp, s.ramp]) if (r && was.ramp !== s.ramp && !(r === s.ramp ? (u - r.from) * (u - r.to) >= -.1 : (p - r.from) * (p - r.to) >= -.1)) return NaN;
-        if (!this.fits(p, q, s.z)) return NaN;
-        z = s.z; inside = true;
-      }
-      was = s; u = p; v = q;
-    }
-    return Number.isNaN(was.z) ? undefined : z;
-  }
-  /** The street landing of the way out nearest a point. */
-  doorstep(x: number, y: number): [number, number] { const [u, v] = toLocal(this.site, x, y), e = [...this.exits].sort((a, b) => Math.hypot(a.head - u, a.v - v) - Math.hypot(b.head - u, b.v - v))[0]!; return toWorld(this.site, e.head + e.out * 3, e.v); }
-  floor(x: number, y: number, z: number): number { const [u, v] = toLocal(this.site, x, y); return this.at(u, v, z).z; }
-  /** Walls at street level round each way down, open at the head: x0, y0, x1, y1. */
-  walls(z: number): [number, number, number, number][] {
-    const out: [number, number, number, number][] = [];
-    for (const e of this.exits) {
-      if (Math.abs(z - e.g) > 2) continue;
-      const P = (u: number, s: number) => toWorld(this.site, u, e.v + s * (HALF + .15));
-      for (const s of [-1, 1]) out.push([...P(e.foot, s), ...P(e.head + e.out * 1.5, s)]);
-      out.push([...P(e.foot, -1), ...P(e.foot, 1)]);
-    }
-    return out;
-  }
-  /** A click that looks along a flight of stairs or an escalator means: go to its other end. The points to walk by, or null for an ordinary
-   * click. A click ray meets the ground short of anything below it, so without this a walker stops part way down, with no way on by tap. */
-  along(x: number, y: number, z: number, eye: readonly number[], dir: readonly number[]): [number, number][] | null {
-    const [u, v] = toLocal(this.site, x, y), [eu, ev] = toLocal(this.site, eye[0]!, eye[1]!), [au, av] = toLocal(this.site, eye[0]! + dir[0]!, eye[1]! + dir[1]!), du = au - eu, dv = av - ev;
-    const on = this.at(u, v, z).ramp;
-    if (on) return [this.beyond(on, du * (on.to - on.from) > 0 ? on.to : on.from)];
-    for (let t = .3; t < 40; t += .25) {
-      const p = eu + du * t, q = ev + dv * t, h = eye[2]! + dir[2]! * t;
-      for (const r of this.ramps) {
-        if (q < r.v0 || q > r.v1 || (p - r.from) * (p - r.to) > 0) continue;
-        const s = r.z0 + (r.z1 - r.z0) * (p - r.from) / (r.to - r.from); if (h > s + .3 || h < s - 1.5) continue;
-        // from whichever end is on the walker's floor
-        const [end, other] = Math.abs(z - r.z0) < 1 ? [r.from, r.to] : [r.to, r.from], endZ = end === r.from ? r.z0 : r.z1, o = Math.sign(end - other), mid = (r.v0 + r.v1) / 2;
-        if (Math.abs(z - endZ) > 1 || (u - end) * o < -12 || Math.hypot(u - end, v - mid) > 30) continue;
-        const via: [number, number][] = [];
-        // from beside the stairs, come round to their open end first
-        if ((u - end) * o < 1.8 && Math.abs(v - mid) > HALF - BODY) via.push(toWorld(this.site, end + o * 2.5, v < mid ? Math.min(v, r.v0 - 1) : Math.max(v, r.v1 + 1)));
-        via.push(toWorld(this.site, end + o * (r.exit >= 0 && end === r.to ? 1.8 : .8), mid), this.beyond(r, other));
-        return via;
-      }
-    }
-    return null;
-  }
-  /** Just past one end of a flight. */
-  private beyond(r: Ramp, end: number): [number, number] { return toWorld(this.site, end + Math.sign(end - (end === r.to ? r.from : r.to)) * 1.5, (r.v0 + r.v1) / 2); }
-  /** Where a ray first meets a floor or flight below the eye: a spot to walk to. */
-  hit(eye: readonly number[], dir: readonly number[], far = 60): [number, number, number] | null {
-    let [pu, pv] = toLocal(this.site, eye[0]!, eye[1]!), pz = eye[2]!;
-    for (let t = .3; t < far; t += .3) {
-      const x = eye[0]! + dir[0]! * t, y = eye[1]! + dir[1]! * t, z = eye[2]! + dir[2]! * t, [u, v] = toLocal(this.site, x, y), s = this.at(u, v, z).z;
-      if (!Number.isNaN(s) && z <= s && pz > s) return [x, y, s];
-      if (Number.isNaN(this.at(u, v, z - STEP).z) && Number.isNaN(this.at(u, v, z - 2 * STEP).z) && !this.site.levels.some((_, k) => this.cell(k, u, v)) && !Number.isNaN(this.at(pu, pv, pz - 1.7).z)) break;   // a wall
-      pu = u; pv = v; pz = z;
-    }
-    return null;
-  }
+export interface Floor { z: number; ceil: number; kind: 'platform' | 'concourse' | 'passage' | 'mall'; poly: Pt[] }
+/** A stair or escalator climbing from the middle of its foot `a`, `len` along the unit vector `d`. `exit` is the way out it is, or -1. */
+export interface Flight { z0: number; z1: number; a: Pt; d: Pt; len: number; w: number; kind: 'stair' | 'escalator'; exit: number }
+/** A solid thing standing on a floor: middle, heading, length, width and height. */
+export interface Block { z: number; c: Pt; h: number; l: number; w: number; tall: number; kind: 'column' | 'gate' | 'barrier' | 'booth' | 'machine' | 'seat' | 'lift' }
+export interface Way { code: string; to: string; head: Pt; d: Pt; foot: Pt; g: number; mall: boolean }
+export interface Plan {
+  station: Station; concourse: number; floors: Floor[]; flights: Flight[]; blocks: Block[]; ways: Way[];
+  /** Openings in a floor that are not flights. */
+  voids: { z: number; poly: Pt[] }[];
+  /** Where the planner could not keep to its rules. */
+  fails: string[];
 }
+
+/** Metres of flight for each metre climbed; half width of a way out; half the room a train sweeps. */
+export const RUN = 1.75, HALF = 2, SWEPT = 1.65;
+
+export const rect = (g: { c: Pt; h: number }, u0: number, u1: number, v0: number, v1: number): Pt[] => [place(g, u0, v0), place(g, u1, v0), place(g, u1, v1), place(g, u0, v1)];
+const disc = (c: Pt, r: number): Pt[] => Array.from({ length: 24 }, (_, i) => [c[0] + r * Math.cos(i * Math.PI / 12), c[1] + r * Math.sin(i * Math.PI / 12)]);
+/** A strip `w` wide from a to b, running a little past both. */
+function strip(a: Pt, b: Pt, w: number): Pt[] {
+  const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, h = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  return rect({ c: a, h }, -w / 2, l + w / 2, -w / 2, w / 2);
+}
+export const inside = (poly: Pt[], x: number, y: number, slack = 0): boolean => poly.every((a, i) => {
+  const b = poly[(i + 1) % poly.length]!, ex = b[0] - a[0], ey = b[1] - a[1];
+  return ex * (y - a[1]) - ey * (x - a[0]) >= -slack * Math.hypot(ex, ey) - 1e-7;
+});
+/** The part of a flight's footprint that takes the floor at height z: all of it where it rises from (it is solid underneath), and the
+ * stretch near its head where it comes up through a floor. Null if it does neither. */
+export function opening(f: Flight, z: number, pad = 0): Pt[] | null {
+  if (z < f.z0 - .1 || z > f.z1 + .1) return null;
+  const from = z < f.z0 + .1 ? 0 : Math.max(0, f.len * (z - 3.2 - f.z0) / (f.z1 - f.z0));
+  return footprint({ a: [f.a[0] + f.d[0] * from, f.a[1] + f.d[1] * from], d: f.d, len: f.len - from, w: f.w }, pad);
+}
+/** Whether two flights get in one another's way. */
+const clash = (a: Flight, b: Flight, pad: number) => [a.z0, a.z1, b.z0, b.z1].some((z) => {
+  const p = opening(a, z, pad), q = opening(b, z);
+  return !!p && !!q && overlap(p, q);
+});
+/** Whether two convex polygons overlap. */
+function overlap(p: Pt[], q: Pt[]): boolean {
+  return [p, q].every((s) => s.every((a, i) => {
+    const b = s[(i + 1) % s.length]!, nx = b[1] - a[1], ny = a[0] - b[0];
+    const of = (r: Pt[]) => r.map((v) => v[0] * nx + v[1] * ny), P = of(p), Q = of(q);
+    return Math.max(...P) > Math.min(...Q) + 1e-6 && Math.max(...Q) > Math.min(...P) + 1e-6;
+  }));
+}
+/** A flight's footprint, grown by `pad`. */
+export const footprint = (f: Pick<Flight, 'a' | 'd' | 'len' | 'w'>, pad = 0): Pt[] => rect({ c: f.a, h: Math.atan2(f.d[1], f.d[0]) }, -pad, f.len + pad, -f.w / 2 - pad, f.w / 2 + pad);
+
+export function plan(station: Station): Plan {
+  const S = station, facts = S.facts, fails: string[] = [], floors: Floor[] = [], flights: Flight[] = [], blocks: Block[] = [], ways: Way[] = [], voids: Plan['voids'] = [];
+  const C = facts.concourse, b1 = C?.z ?? Math.floor(Math.min(...S.doors.map((d) => d.g), 30)) - STOREY, ceil = C?.ceil ?? 4.2, main = S.groups[0]!;
+  const floor = (z: number, ceil: number, kind: Floor['kind'], poly: Pt[]) => floors.push({ z, ceil, kind, poly });
+  const block = (z: number, g: { c: Pt; h: number }, u: number, v: number, l: number, w: number, tall: number, kind: Block['kind']) => blocks.push({ z, c: place(g, u, v), h: g.h, l, w, tall, kind });
+  /** The room a train sweeps: does anything from z0 to z1 at this spot stand in it? */
+  const swept = (x: number, y: number, z0: number, z1: number) => S.groups.some((g) => {
+    const [u, v] = local(g, x, y);
+    return Math.abs(u) < 92 && g.platforms.some((p) => p.tracks.some((t) => Math.abs(v - t.v) < SWEPT && z1 > p.z - SILL + .1 && z0 < p.z - SILL + 3.9));
+  });
+  const hits = (f: Flight) => {
+    for (let s = 0; s <= f.len; s += 1) for (const t of [-f.w / 2, 0, f.w / 2]) {
+      const h = f.z0 + (f.z1 - f.z0) * s / f.len;
+      if (swept(f.a[0] + f.d[0] * s - f.d[1] * t, f.a[1] + f.d[1] * s + f.d[0] * t, f.exit < 0 ? f.z0 : h - .7, h + 2)) return true;
+    }
+    return false;
+  };
+  const clear = (f: Flight, pad: number) => !flights.some((q) => clash(f, q, pad)) && !hits(f);
+
+  for (const g of S.groups) for (const p of g.platforms) floor(p.z, p.ceil, 'platform', rect(g, -p.half, p.half, p.v0, p.v1));
+  // a hall over each set of platforms, joined where they stand apart
+  const halls = S.groups.map((g, i) => {
+    const h = i === 0 && C?.hall ? C.hall : [-Math.max(...g.platforms.map((p) => Math.min(p.half + 6, 52))), Math.max(...g.platforms.map((p) => Math.min(p.half + 6, 52))), Math.max(14, ...g.platforms.map((p) => Math.max(-p.v0, p.v1) + 6))];
+    const poly = rect(g, h[0]!, h[1]!, -h[2]!, h[2]!);
+    floor(b1, ceil, 'concourse', poly); return { g, u0: h[0]!, u1: h[1]!, half: h[2]!, poly };
+  });
+  for (let i = 1; i < halls.length; i++) if (!halls.slice(0, i).some((q) => overlap(q.poly, halls[i]!.poly))) {
+    const near = halls.slice(0, i).sort((a, b) => dist(a.g.c, halls[i]!.g.c) - dist(b.g.c, halls[i]!.g.c))[0]!;
+    floor(b1, ceil, 'passage', strip(near.g.c, halls[i]!.g.c, 10));
+  }
+  for (const f of C?.floors ?? []) floor(b1, ceil, 'concourse', Array.isArray(f) ? rect(main, f[0]!, f[1]!, f[2]!, f[3]!) : disc(place(main, f.c[0]!, f.c[1]!), f.r));
+  for (const v of C?.voids ?? []) voids.push({ z: b1, poly: rect(main, v[0]!, v[1]!, v[2]!, v[3]!) });
+
+  // stairs and escalators from the platforms up
+  const flight = (z0: number, z1: number, g: { c: Pt; h: number }, from: number, to: number, v: number, w: number, kind: Flight['kind']): Flight => {
+    const s = Math.sign(to - from); return { z0, z1, a: place(g, from, v), d: along(g.h, s, 0), len: Math.abs(to - from), w, kind, exit: -1 };
+  };
+  const add = (f: Flight) => { flights.push(f); };
+  if (facts.flights) {
+    const Z = [b1, ...main.platforms.map((p) => p.z)];
+    for (const f of facts.flights) add(flight(Z[f.lo]!, Z[f.hi]!, main, f.u[0]!, f.u[1]!, (f.v[0]! + f.v[1]!) / 2, f.v[1]! - f.v[0]!, f.kind as Flight['kind']));
+  } else for (const g of S.groups) g.platforms.forEach((p, k) => {
+    // to the platform of the same set next above, if it lies over this one; else to the concourse
+    const up = g.platforms.slice(0, k).reverse().find((q) => q.z > p.z + 1 && Math.min(p.v1, q.v1) - Math.max(p.v0, q.v0) > 3);
+    const W = p.v1 - p.v0, mid = (p.v0 + p.v1) / 2, outer = Math.abs(mid) > 0 && W < 6 ? mid + Math.sign(mid) * (W / 2 - 1.25) : mid;
+    const lanes: [number, number, Flight['kind']][] = W >= 9 ? [[mid + 1.8, 2.8, 'escalator'], [mid - 1.8, 2.8, 'stair']] : [[outer, W >= 6 ? 2.6 : 2.2, 'escalator']];
+    let built = 0;
+    for (const end of [1, -1]) {
+      // one bank toward each end of the platform, wherever one fits
+      const bank = () => {
+        for (const z1 of up ? [up.z, b1] : [b1]) {
+          const run = (z1 - p.z) * RUN, top = Math.min(p.half + 4, z1 === b1 ? 56 : up!.half - 2);
+          for (const at of [.4, .2, .55, .05, .7, -.2]) for (const dir of [1, -1]) {
+            const from = end * at * p.half - dir * run / 2, to = from + dir * run;
+            if (Math.abs(from) > p.half - 3 || Math.abs(to) > top) continue;
+            const set = lanes.map(([v, w, kind]) => flight(p.z, z1, g, from, to, v, w, kind));
+            if (set.every((f) => clear(f, 1.3))) { set.forEach(add); return true; }
+          }
+        }
+        return false;
+      };
+      if (bank()) built++;
+    }
+    if (!built) fails.push(`no room for stairs up from the platform at ${p.z} m`);
+  });
+
+  // the ways out: stairs down from the street, then a passage to the nearest hall
+  const routes: Pt[][] = [];
+  const near = (x: number, y: number): Pt[] => halls.flatMap(({ g, u0, u1, half }) => {
+    const [u, v] = local(g, x, y), cl = (q: number, a: number, b: number) => Math.max(a, Math.min(b, q));
+    return [place(g, cl(u, u0 + 4, u1 - 4), cl(v, -half + 4, half - 4)), place(g, cl(u, u0 + 4, u1 - 4), 0), place(g, 0, 0)];
+  }).sort((a, b) => dist(a, [x, y]) - dist(b, [x, y]));
+  const cutsFlight = (pts: Pt[], f: Flight) => { const q = opening(f, b1, -.1); return !!q && pts.slice(1).some((b, i) => overlap(strip(pts[i]!, b, 1.6), q)); };
+  const order = [...S.doors].sort((a, b) => Number(b.climb ?? 0) - Number(a.climb ?? 0));
+  for (const door of order) {
+    const head: Pt = [door.x - S.origin[0], door.y - S.origin[1]], same = ways.find((w) => dist(w.head, head) < 6);
+    if (same) continue;                 // two LTA points at one stairwell
+    const targets = near(...head), base = door.climb ? main.h + (door.climb > 0 ? 0 : Math.PI) : Math.atan2(head[1] - targets[0]![1], head[0] - targets[0]![0]);
+    const run = Math.max(3, (door.g - b1) * RUN);
+    let best: { f: Flight; route: Pt[]; bad: number } | undefined;
+    for (const turn of door.climb ? [0] : [0, 45, -45, 90, -90, 135, -135, 180, 20, -20, 65, -65, 110, -110, 155, -155]) {
+      const h = base + turn * Math.PI / 180, d: Pt = [Math.cos(h), Math.sin(h)], foot: Pt = [head[0] - d[0] * run, head[1] - d[1] * run], out: Pt = [foot[0] - d[0] * 3, foot[1] - d[1] * 3];
+      const f: Flight = { z0: b1, z1: door.g, a: foot, d, len: run, w: HALF * 2, kind: 'escalator', exit: ways.length };
+      const stuck = !clear(f, .6) || routes.some((r) => cutsFlight(r, f));
+      for (const t of targets.slice(0, 12)) {
+        // across from the foot, by a corner if the straight way runs into stairs
+        for (const route of [[foot, out, t], [foot, out, [t[0], out[1]] as Pt, t], [foot, out, [out[0], t[1]] as Pt, t]]) {
+          const bad = Number(stuck) * 10 + flights.filter((q) => cutsFlight(route, q)).length + Number(cutsFlight(route.slice(1), f));
+          if (!best || bad < best.bad) best = { f, route, bad };
+          if (!bad) break;
+        }
+        if (best!.bad === 0) break;
+      }
+      if (best!.bad === 0) break;
+    }
+    const { f, route, bad } = best!;
+    if (bad >= 10 && !door.climb) fails.push(`exit ${door.code}: its stairs cross another flight or a tunnel`);
+    add(f); routes.push(route);
+    ways.push({ code: door.code, to: door.to, head, d: f.d, foot: f.a, g: door.g, mall: !!door.mall });
+    floor(b1, ceil, 'passage', rect({ c: f.a, h: Math.atan2(f.d[1], f.d[0]) }, -4, 0, -HALF, HALF));
+    for (let i = 1; i < route.length; i++) floor(b1, ceil, 'passage', strip(route[i - 1]!, route[i]!, HALF * 2));
+  }
+
+  // the underground link into a mall: a gallery off the hall to a lobby of shop fronts
+  for (const l of facts.links ?? []) if (l.gallery) {
+    const { u, v, lobby } = l.gallery;
+    floor(b1, 4, 'mall', rect(main, u[0]!, u[1]!, v[0]! - .5, v[1]! + .5)); floor(b1, 5, 'mall', rect(main, lobby[0]!, lobby[1]!, lobby[2]!, lobby[3]!));
+  }
+
+  // fare gates across each hall, columns, a service counter and machines, lifts and seats
+  const free = (z: number, g: { c: Pt; h: number }, u: number, v: number, l: number, w: number) => !flights.some((f) => { const q = opening(f, z); return !!q && overlap(rect(g, u - l / 2 - .9, u + l / 2 + .9, v - w / 2 - .9, v + w / 2 + .9), q); })
+    && !blocks.some((b) => Math.abs(b.z - z) < 1 && dist(b.c, place(g, u, v)) < (Math.max(l, w) + Math.max(b.l, b.w)) / 2 + .7);
+  halls.forEach(({ g, u0, u1, half }, i) => {
+    for (const at of (i === 0 && C?.gates) || [u0 + 14, u1 - 14]) {
+      let u = at; for (const s of [0, 3, -3, 6, -6, 9, -9]) if (free(b1, g, at + s, 0, 2.4, 12)) { u = at + s; break; }
+      const lanes = Math.min(8.25, half - 3);
+      for (let v = -lanes; v <= lanes + .01; v += 1.5) if (free(b1, g, u, v, 1.8, .3) || facts.concourse) block(b1, g, u, v, 1.8, .3, 1.05, 'gate');
+      // glass out to the walls, broken where a flight or another hall's way through stands
+      for (const s of [-1, 1]) for (let v = lanes + .15; v < half - .1; v += 1.5) {
+        const w = Math.min(1.5, half - v);
+        if (free(b1, g, u, s * (v + w / 2), .2, w - .2) || facts.concourse) if (!routes.some((r) => r.slice(1).some((b, k) => overlap(strip(r[k]!, b, 3), rect(g, u - .1, u + .1, s * (v + w / 2) - w / 2, s * (v + w / 2) + w / 2))))) block(b1, g, u, s * (v + w / 2), .2, w, 1.2, 'barrier');
+      }
+    }
+  });
+  const hall = halls[0]!;
+  for (const [u, v] of C?.columns ?? halls.flatMap((q, i) => i ? [] : [-.6, -.25, .25, .6].flatMap((f) => [-1, 1].map((s) => [f * q.u1, s * (q.half - 5)])))) if (C || free(b1, hall.g, u!, v!, 1.2, 1.2)) block(b1, hall.g, u!, v!, 1.2, 1.2, ceil, 'column');
+  if (!facts.extras || facts.extras.includes('service')) {
+    const u = hall.u1 - 4.75, v = hall.half - 4.25;
+    if (C || free(b1, hall.g, u, v, 5.5, 4.5)) block(b1, hall.g, u, v, 5.5, 4.5, 3, 'booth');
+    for (let q = u; q < u + 6; q += 1.4) if (C || free(b1, hall.g, q, -hall.half + .5, 1, .8)) block(b1, hall.g, q, -hall.half + .4, 1, .8, 2, 'machine');
+  }
+  for (const g of S.groups) for (const p of g.platforms) {
+    const W = p.v1 - p.v0, mid = (p.v0 + p.v1) / 2;
+    for (const u of p.columns ?? [-.85, -.6, 0, .6, .85].map((f) => f * p.half)) if (p.columns || W >= 6 && free(p.z, g, u, mid, 1.5, 1.5)) block(p.z, g, u, mid, 1.5, 1.5, p.ceil, 'column');
+    if (W >= 9) {
+      // a lift up from the middle of the platform, and benches
+      const u = [-.15, .15, -.75, .75, -.3, .3].map((f) => f * p.half).find((u) => free(p.z, g, u, mid, 2.6, 2.6) && free(b1, g, u, mid, 2.6, 2.6));
+      if (u !== undefined) block(p.z, g, u, mid, 2.4, 2.4, Math.min(p.ceil, 4.4), 'lift');
+      if (u !== undefined && !g.platforms.some((q) => q.z > p.z + 1)) block(b1, g, u, mid, 2.4, 2.4, 3, 'lift');
+      for (const f of [-.7, -.45, .45, .7]) if (free(p.z, g, f * p.half, mid, 2.4, .6)) block(p.z, g, f * p.half, mid, 2.4, .6, .45, 'seat');
+    }
+  }
+  return { station: S, concourse: b1, floors, flights, blocks, ways, voids, fails };
+}
+const dist = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!);
+/** The platform edge beside a track, and a point to stand on it. */
+export const edge = (v: number) => v - Math.sign(v) * GAP;

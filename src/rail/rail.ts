@@ -4,7 +4,7 @@ import { SIMPLE } from '../engine/simple.ts';
 import { buildShapes, carLayout, lin, type Kind, type Shape, type ShapeTable } from './model.ts';
 import { stationShells, type Piece } from './stations.ts';
 import { LINE_STOCK, STOCK, type Stock } from './fleet.ts';
-import { settle, SITES, type Site } from './station/site.ts';
+import { settle, type Station as Interiors } from './station/site.ts';
 import type { Interior } from './station/interior.ts';
 import type { Walker } from '../view/walk.ts';
 
@@ -180,11 +180,13 @@ export class Rail implements Layer {
   private defaultLine = '#708270';
   /** The station whose interior is loaded, if the view has come near one; what of the street markers it replaces. */
   inside: Interior | null = null; private loading = false; private gone = false; private hush = false;
-  private own = { site: '', verts: [0, 0], signs: [0, 0] };
+  /** Where each station with an interior has its street entrances in the still geometry, to leave them out while it is loaded. */
+  private own = new Map<string, { verts: [number, number]; signs: [number, number] }>();
+  private sites: Interiors[] = []; private worker: Worker | null = null;
   private foot?: { walker: Walker; ground(x: number, y: number): number };
 
   constructor(r: Renderer, data: RailData, wake: () => void, foot?: { walker: Walker; ground(x: number, y: number): number }) {
-    this.r = r; this.data = data; this.table = buildShapes(); this.foot = foot; this.wake = wake; settle(data);
+    this.r = r; this.data = data; this.table = buildShapes(); this.foot = foot; this.wake = wake; this.sites = settle(data);
     const { device } = r, U = GPUBufferUsage;
     this.shapesBuf = device.createBuffer({ label: 'rail shapes', size: Math.max(16, this.table.shapes.byteLength), usage: U.STORAGE | U.COPY_DST });
     device.queue.writeBuffer(this.shapesBuf, 0, this.table.shapes as Float32Array<ArrayBuffer>);
@@ -338,10 +340,9 @@ export class Rail implements Layer {
   /** Station entrances at every LTA exit: a small canopy, line-colour fascia, posts, railings and a name board. */
   private stationMarkers(p: Pile, signs: SignPile) {
     const grey = rgba('#8e9496'), roofCol = rgba('#dfe3e4'), rail = rgba('#8d9a9f'), dark = rgba('#25282a');
-    const has = (i: number) => SITES.some((q) => q.name === this.data.stations[i]!.name), order = this.data.stations.map((_, i) => i).sort((a, b) => Number(has(a)) - Number(has(b)));
-    for (const si of order) {
-      const s = this.data.stations[si]!; if (!s.lines.length || !s.exits.length) continue;
-      if (has(si) && !this.own.site) this.own = { site: s.name, verts: [p.a.length / 10, 0], signs: [signs.a.length / 8, 0] };
+    for (const [si, s] of this.data.stations.entries()) {
+      if (!s.lines.length || !s.exits.length) continue;
+      const mine: [number, number] = [p.a.length / 10, signs.a.length / 8];
       const bands = s.lines.slice(0, 2).map((l) => rgba(this.data.lines[l]?.colour ?? this.defaultLine));
       for (const [, x, y, z, indoors] of s.exits) {
         if (indoors) continue;                       // the way out is inside a building, which the map already draws
@@ -361,7 +362,7 @@ export class Rail implements Layer {
         for (let i = 0; i < bands.length; i++) p.box(px, py, z + 1.62 + i * .23, z + 1.83 + i * .23, yaw, .19, .95, bands[i]!);
         p.box(px, py, z + 2.1, z + 2.22, yaw, .21, 1.0, dark);
       }
-      if (this.own.site === s.name) { this.own.verts[1] = p.a.length / 10; this.own.signs[1] = signs.a.length / 8; }
+      if (this.sites.some((q) => q.name === s.name)) this.own.set(s.name, { verts: [mine[0], p.a.length / 10], signs: [mine[1], signs.a.length / 8] });
     }
   }
 
@@ -423,7 +424,7 @@ export class Rail implements Layer {
   private calls?: { route: Route; stop: number; wait: number }[];
   /** Trains come far apart in the city. While someone is down in a station, one is brought up from out of sight whenever a platform has gone without for long. */
   private serve(dt: number) {
-    const si = this.data.stations.findIndex((s) => s.name === this.inside!.plan.site.name);
+    const si = this.data.stations.findIndex((s) => s.name === this.inside!.name);
     this.calls ??= this.data.routes.flatMap((route) => route.stops.some((q) => q[1] === si) ? [{ route, stop: route.stops.findIndex((q) => q[1] === si), wait: 0 }] : []).map((c, i) => ({ ...c, wait: i * 7 }));
     for (const c of this.calls) {
       const L = c.route.len, at = c.route.stops[c.stop]![0], mine = this.trains.filter((t) => t.route === c.route), ahead = (t: Train) => (at - t.s + L) % L;
@@ -490,17 +491,31 @@ export class Rail implements Layer {
 
   /** Fetch a station's interior when someone on foot, or the view from close by, comes to it. */
   private look(cam: Camera) {
-    const near = (s: Site, d: number) => Math.abs(cam.eye[0] - s.origin[0]) < d && Math.abs(cam.eye[1] - s.origin[1]) < d;
-    this.hush = !!this.inside && cam.walk && near(this.inside.plan.site, 220);
+    const near = ([x, y]: readonly number[], d: number) => Math.abs(cam.eye[0] - x!) < d && Math.abs(cam.eye[1] - y!) < d;
+    this.hush = !!this.inside && cam.walk && near(this.inside.origin, 220);
+    if (this.inside && !this.r.inside && !near(this.inside.origin, 900)) { this.drop(); this.calls = undefined; }
     if (this.inside || this.loading || !this.foot || !(cam.walk || cam.cur.dist < 500)) return;
-    const site = SITES.find((s) => near(s, 260)), at = site && this.data.stations.find((s) => s.name === site.name); if (!site || !at) return;
+    const site = this.sites.find((s) => near(s.origin, 260)); if (!site) return;
     this.loading = true;
+    // the street is as the map has it here and now
+    const doors = site.doors.map((d) => ({ ...d, g: this.foot!.ground(d.x, d.y) + .05 }));
+    const fail = (e: unknown) => { console.error(e); setTimeout(() => { this.loading = false; }, 30_000); };
     void import('./station/interior.ts').then(({ Interior }) => {
       if (this.gone) return;
-      const colours = Object.fromEntries(Object.entries(this.data.lines).map(([k, v]) => [k, v.colour]));
-      const room = new Interior(this.r, site, at.exits, this.foot!.ground, colours, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.xrayData, count: this.xrayCount }; } }, this.wake);
-      this.inside = room; this.foot!.walker.space = room.plan; this.r.indoors = (c) => (room.holds(c) ? room : null); this.wake();
-    }).catch((e) => { console.error(e); setTimeout(() => { this.loading = false; }, 30_000); });
+      const worker = this.worker = new Worker(new URL('./station/worker.ts', import.meta.url), { type: 'module' });
+      worker.onerror = fail;
+      worker.onmessage = (e) => {
+        worker.terminate(); this.worker = null; if (this.gone) return;
+        const room = new Interior(this.r, e.data, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.xrayData, count: this.xrayCount }; } }, this.wake);
+        this.inside = room; this.loading = false; this.foot!.walker.space = room.plan; this.r.indoors = (c) => (room.holds(c) ? room : null); this.wake();
+      };
+      worker.postMessage({ ...site, doors });
+    }).catch(fail);
+  }
+  /** Let go of the loaded interior. */
+  private drop() {
+    if (!this.inside) return;
+    this.r.indoors = null; this.r.inside = false; if (this.foot) this.foot.walker.space = null; this.inside.destroy(); this.inside = null;
   }
 
   draw(p: GPURenderPassEncoder, way: Way) {
@@ -526,14 +541,15 @@ export class Rail implements Layer {
     if (!this.carPipes) return;
     p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.staticBuf); p.setPipeline(this.carPipes.statNormal[way]!);
     // a station with its interior loaded has its own entrances
-    const shown = (all: number, [a, b]: number[], size: number) => { if (!this.inside?.ready) { p.draw(all, 1, 0, 0); return; } if (a) p.draw(a, 1, 0, 0); if (size > b!) p.draw(size - b!, 1, b!, 0); };
-    if (this.normalStat) shown(this.normalStat, this.own.verts, this.normalStat);
-    if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); shown(this.signVerts, this.own.signs, this.signVerts); }
+    const own = this.inside?.ready ? this.own.get(this.inside.name) : undefined;
+    const shown = (all: number, range: number[] | undefined) => { if (!range) { p.draw(all, 1, 0, 0); return; } const [a, b] = range as [number, number]; if (a) p.draw(a, 1, 0, 0); if (all > b) p.draw(all - b, 1, b, 0); };
+    if (this.normalStat) shown(this.normalStat, own?.verts);
+    if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); shown(this.signVerts, own?.signs); }
     this.inside?.drawStreet(p, way);
   }
 
   destroy() {
-    this.gone = true; if (this.inside) { this.r.indoors = null; this.r.inside = false; if (this.foot) this.foot.walker.space = null; this.inside.destroy(); this.inside = null; }
+    this.gone = true; this.worker?.terminate(); this.drop();
     for (const b of [this.shapesBuf, this.normalBuf, this.xrayBuf, this.staticBuf, this.pinBuf, this.signBuf]) b.destroy();
     this.trains = [];
   }

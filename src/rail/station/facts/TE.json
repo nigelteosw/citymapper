@@ -1,0 +1,14 @@
+{
+ "line": "TE",
+ "colour": "#9D5B25",
+ "platform": {
+  "width": 12,
+  "half": 46
+ },
+ "materials": {
+  "floor": "pale terrazzo",
+  "wall": "pale metal panels",
+  "ceiling": "white metal ceiling"
+ },
+ "stations": {}
+}

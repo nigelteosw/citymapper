@@ -1,0 +1,309 @@
+{
+ "line": "CC",
+ "colour": "#FA9E0D",
+ "platform": {
+  "width": 12,
+  "half": 40
+ },
+ "materials": {
+  "floor": "pale terrazzo",
+  "wall": "pale metal panels",
+  "ceiling": "white metal ceiling"
+ },
+ "stations": {
+  "Bayfront": {
+   "ready": true,
+   "names": [
+    "海湾舫",
+    "பேஃபிரண்ட்"
+   ],
+   "arrangement": "two stacked island platforms, cross-platform transfer between Circle and Downtown lines",
+   "frame": {
+    "origin": [
+     30872.3,
+     29383
+    ],
+    "bearing": 57
+   },
+   "concourse": {
+    "z": -2.5,
+    "ceil": 4.2,
+    "hall": [
+     -46,
+     46,
+     17
+    ],
+    "gates": [
+     -28,
+     36
+    ],
+    "floors": [
+     [
+      46,
+      56,
+      -9,
+      9
+     ],
+     {
+      "c": [
+       63,
+       0
+      ],
+      "r": 13
+     },
+     [
+      60,
+      70,
+      8,
+      18
+     ],
+     [
+      60,
+      70,
+      -18.5,
+      -8
+     ],
+     [
+      -80,
+      -46,
+      -10,
+      10
+     ]
+    ],
+    "voids": [
+     [
+      -18,
+      6,
+      -4,
+      4
+     ]
+    ],
+    "columns": [
+     [
+      -38,
+      -11
+     ],
+     [
+      -38,
+      11
+     ],
+     [
+      -16,
+      -11
+     ],
+     [
+      -16,
+      11
+     ],
+     [
+      16,
+      -11
+     ],
+     [
+      16,
+      11
+     ],
+     [
+      28,
+      -11
+     ],
+     [
+      28,
+      11
+     ]
+    ]
+   },
+   "platforms": [
+    {
+     "z": -9.5,
+     "ceil": 6.4,
+     "half": 40,
+     "width": 13,
+     "columns": [
+      -37,
+      -12.5,
+      12.5,
+      37
+     ],
+     "tracks": [
+      {
+       "line": "DT",
+       "dir": -1,
+       "side": 1,
+       "letter": "A",
+       "to": "Sungei Bedok"
+      },
+      {
+       "line": "CC",
+       "dir": -1,
+       "side": -1,
+       "letter": "B",
+       "to": "Marina Bay"
+      }
+     ]
+    },
+    {
+     "z": -16.5,
+     "ceil": 4.4,
+     "half": 40,
+     "width": 13,
+     "columns": [
+      -37,
+      -12.5,
+      12.5,
+      37
+     ],
+     "tracks": [
+      {
+       "line": "DT",
+       "dir": 1,
+       "side": 1,
+       "letter": "C",
+       "to": "Bukit Panjang"
+      },
+      {
+       "line": "CC",
+       "dir": 1,
+       "side": -1,
+       "letter": "D",
+       "to": "Promenade"
+      }
+     ]
+    }
+   ],
+   "flights": [
+    {
+     "lo": 1,
+     "hi": 0,
+     "u": [
+      -6,
+      6
+     ],
+     "v": [
+      0.5,
+      3.5
+     ],
+     "kind": "escalator"
+    },
+    {
+     "lo": 1,
+     "hi": 0,
+     "u": [
+      -6,
+      6
+     ],
+     "v": [
+      -3.5,
+      -0.5
+     ],
+     "kind": "stair"
+    },
+    {
+     "lo": 2,
+     "hi": 1,
+     "u": [
+      -32,
+      -20
+     ],
+     "v": [
+      -2,
+      2
+     ],
+     "kind": "escalator"
+    },
+    {
+     "lo": 2,
+     "hi": 1,
+     "u": [
+      33,
+      20
+     ],
+     "v": [
+      -2,
+      2
+     ],
+     "kind": "stair"
+    }
+   ],
+   "exits": {
+    "A": {
+     "climb": -1,
+     "to": "Bayfront Avenue · Bayfront Link"
+    },
+    "B": {
+     "climb": 1,
+     "to": "Marina Bay Sands Hotel · Gardens by the Bay"
+    },
+    "C": {
+     "climb": 1,
+     "to": "The Shoppes · Theatres · ArtScience Museum"
+    },
+    "D": {
+     "climb": 1,
+     "to": "Sands Expo · Helix Bridge"
+    },
+    "E": {
+     "climb": -1,
+     "to": "Bayfront Link · City Gallery"
+    }
+   },
+   "links": [
+    {
+     "code": "MBS",
+     "to": "The Shoppes at Marina Bay Sands",
+     "x": 30820.0,
+     "y": 29346.6,
+     "climb": 1,
+     "gallery": {
+      "u": [
+       -44,
+       -34
+      ],
+      "v": [
+       15,
+       46
+      ],
+      "lobby": [
+       -52,
+       -26,
+       46,
+       60
+      ]
+     }
+    }
+   ],
+   "materials": {
+    "floor": "pale terrazzo with dark bands",
+    "wall": "pale grey metal panels",
+    "ceiling": "smooth white ceiling with strip lights",
+    "column": "ribbed brushed steel"
+   },
+   "extras": [
+    "rotunda",
+    "fins",
+    "mural",
+    "service"
+   ],
+   "artwork": {
+    "name": "When the Ship Comes In, Lee Wen",
+    "description": "a long wall of small coloured ships on blue, after children's drawings",
+    "u": -63,
+    "v": 9.9,
+    "width": 27
+   },
+   "sources": [
+    "https://en.wikipedia.org/wiki/Bayfront_MRT_station",
+    "https://landtransportguru.net/bayfront-station/",
+    "LTA station exits",
+    "photos on Wikimedia Commons (looked at, not copied)",
+    "OpenStreetMap"
+   ],
+   "confidence": {
+    "arrangement": "high",
+    "materials": "medium, from photos",
+    "dimensions": "low, judged",
+    "mall link": "low: the link exists, its line and size are judged"
+   }
+  }
+ }
+}

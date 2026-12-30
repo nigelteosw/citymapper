@@ -2,7 +2,8 @@ import { BODY, HALF, TALL, table as closeups } from './bodywork.ts';
 import { HANDLING, type Other } from '../drive/car.ts';
 import type { Layer, Renderer, Way } from '../engine/renderer.ts';
 import { SIMPLE } from '../engine/simple.ts';
-import { BUS, CAR, DECKER, type Eye, KINDS, LORRY, SUV, TAXI, TICK, TRUCK, VAN, WORDS, type You } from './traffic.ts';
+import { KINDS, TICK, WORDS, type Eye, type You } from './traffic.ts';
+import { STYLE, type VehicleSpec } from './vehicle-spec.ts';
 import type { Ask, Step } from './traffic.worker.ts';
 
 // --- shapes. Metres, x forward from midway between the axles, y left, z up. Triangles are in the order they are painted, since at rest
@@ -13,12 +14,12 @@ const AHEAD = 16, BEHIND = 32;
 type P3 = [number, number, number];
 class Shape {
   v: number[] = [];
-  private put(p: P3, n: P3, role: number) { const b = (k: number) => Math.round(k * 127) & 255; this.v.push(...p, new Float32Array(Uint32Array.of(b(n[0]) | b(n[1]) << 8 | b(n[2]) << 16 | role << 24 >>> 0).buffer)[0]!); }
+  private put(p: P3, n: P3, role: number) { const b = (k: number) => Math.round(n[k]! * 127) & 255; this.v.push(...p, new Float32Array(Uint32Array.of(b(n[0]) | b(n[1]) << 8 | b(n[2]) << 16 | role << 24 >>> 0).buffer)[0]!); }
   quad(role: number, a: P3, b: P3, c: P3, d: P3) {
     const u = [0, 1, 2].map((k) => c[k]! - a[k]!) as P3, w = [0, 1, 2].map((k) => d[k]! - b[k]!) as P3, n: P3 = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]], l = Math.hypot(...n) || 1, m = n.map((q) => q / l) as P3;
     for (const p of [a, b, c, a, c, d]) this.put(p, m, role);
   }
-  /** A box that may taper: rear, front, half width and height of its foot and of its top. Sides without a role are left out. */
+  /** A box that may taper: rear x and front x, half width and foot and top; sides without a role are left out. */
   loft(lo: [number, number, number, number], hi: [number, number, number, number], side: number, top = -1, front = side, back = side, when = 0) {
     const [a, b, w, z] = lo, [c, d, v, y] = hi, q = (r: number, ...p: [P3, P3, P3, P3]) => { if (r >= 0) this.quad(r | when, ...p); };
     q(back, [a, w, z], [a, -w, z], [c, -v, y], [c, v, y]); q(front, [b, -w, z], [b, w, z], [d, v, y], [d, -v, y]);
@@ -32,47 +33,77 @@ class Shape {
   /** Round lights and ground patches: the corner (-1 to 1) travels in place of the normal. */
   card(role: number, at: (u: number, v: number) => P3) { for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]] as const) this.put(at(u, v), [u, v, 0], role); }
 }
-function shape(kind: number, near: boolean): number[] {
-  const s = new Shape(), K = KINDS[kind]!, x1 = K.base / 2 + K.nose, x0 = x1 - K.long, ax = K.base / 2, wide = [.9, .94, .9, .88, 1.02, 1.24, 1.25, 1.25][kind]!, tall = [1.45, 1.72, 1.5, 1.95, 2.9, 4, 3.1, 4.4][kind]!, z = kind < VAN ? .24 : .38, w = wide;
+const lamps = (s: Shape, spec: VehicleSpec, x0: number, x1: number, near: boolean) => {
+  const b = spec.body, [fy, fz, fw, fh] = b.lamps.front, [ry, rz, rw, rh] = b.lamps.rear;
+  if (near) {
+    for (const side of [1, -1]) {
+      s.quad(HEAD, [x1 + .015, side * fy - fw, fz - fh], [x1 + .015, side * fy + fw, fz - fh], [x1 + .015, side * fy + fw, fz + fh], [x1 + .015, side * fy - fw, fz + fh]);
+      s.quad(TAIL, [x0 - .015, side * ry + rw, rz - rh], [x0 - .015, side * ry - rw, rz - rh], [x0 - .015, side * ry - rw, rz + rh], [x0 - .015, side * ry + rw, rz + rh]);
+    }
+  }
+  for (const [role, x, y, z] of [[GLOW, x1 + .05, fy, fz], [REAR, x0 - .05, ry, rz]] as const) for (const side of near ? [1, -1] : [0]) s.card(role, () => [x, side * y, z + .08]);
+};
+
+function shape(spec: VehicleSpec, near: boolean): number[] {
+  const s = new Shape(), K = spec, b = K.body, x1 = K.base / 2 + K.nose, x0 = x1 - K.long, w = K.half, tall = K.tall, z = b.clearance;
   s.card(SHADOW, (u, v) => [(x0 + x1) / 2 + u * (K.long / 2 + .35), v * (w + .35), tall]);
   s.card(BEAM, (u, v) => [x1 + 6.5 + u * 6.5, v * (1.9 + u * .9), 0]);
-  if (kind < VAN) {
-    const suv = kind === SUV, h = suv ? 1.05 : .9, a = x0 + (suv ? .14 : .32), b = x1 - (suv ? 1.2 : 1.14);   // waist, and feet of the rear window and the windscreen: as in bodywork.ts
-    if (near) { s.loft([x0 + .05, x1 - .05, w, z], [x0, x1, w, .6], PAINT); s.loft([x0, x1, w, .6], [x0 + .08, x1 - .22, w - .06, h], PAINT, PAINT); s.wheels([-ax, ax], w + .015, .33); } else s.loft([x0, x1, w, z], [x0 + .05, x1 - .12, w - .04, h], PAINT, PAINT);
-    s.loft([a, b, w - .08, h], [a + (suv ? .36 : .8), b - .9, w - .22, tall], GLASS, PAINT);
-    if (kind === TAXI) s.loft([-.35, -.15, .42, tall], [-.33, -.17, .4, tall + .2], SIGN, SIGN);
-  } else if (kind === VAN) {
-    s.loft([x0, x1, w, z], [x0, x1 - .1, w, 1.05], PAINT, PAINT); s.loft([x1 - 1.95, x1 - .25, w - .01, 1.05], [x1 - 1.95, x1 - .95, w - .1, tall], GLASS, PAINT, GLASS, -1); s.loft([x0, x1 - 1.9, w, 1.05], [x0 + .06, x1 - 1.9, w - .07, tall], PAINT, PAINT, -1);
-    if (near) s.wheels([-ax, ax], w + .015, .34);
-  } else if (kind === LORRY || kind === TRUCK) {
-    const cab = kind === TRUCK ? 2.3 : 1.7, top = kind === TRUCK ? 2.95 : 2.2, foot = kind === TRUCK ? 1.25 : .85, back = x1 - cab;
-    const front = (when: number) => { s.loft([back, x1, w - .04, z], [back, x1 - .03, w - .04, top * .5], PAINT, -1, PAINT, PAINT, when); s.loft([back, x1 - .03, w - .04, top * .5], [back, x1 - .3, w - .1, top], GLASS, PAINT, GLASS, PAINT, when); };
-    front(BEHIND); s.loft([x0, back - .1, w - .25, z + .1], [x0, back - .1, w - .25, foot], DARK); s.loft([x0, back - .2, w, foot], [x0, back - .2, w, tall], BOX, BOX); front(AHEAD);
-    if (near) s.wheels(kind === TRUCK ? [-ax, -ax - 1.3, -ax + 1.3, ax] : [-ax, ax], w - .02, kind === TRUCK ? .5 : .4);
+  if (K.style === 'car') {
+    const [a, bTop, c, d] = b.line!, belt = b.waist, roof = b.roof;
+    if (near) {
+      s.loft([x0 + .05, x1 - .05, w, z], [x0, x1, w, z + .36], PAINT); s.loft([x0, x1, w, z + .36], [x0 + .08, x1 - .22, w - .06, belt], PAINT, PAINT);
+      s.wheels(K.wheel.axles, w + .015, K.wheel.r);
+    } else s.loft([x0, x1, w, z], [x0 + .05, x1 - .12, w - .04, belt], PAINT, PAINT);
+    s.loft([a, d, w - .08, belt], [bTop, c, w - .22, roof], GLASS, PAINT);
+    if (b.taxi) { const sx = (bTop + c) / 2 + .35; s.loft([sx - .1, sx + .1, .38, roof], [sx - .08, sx + .08, .36, roof + .2], SIGN, SIGN); }
+  } else if (K.style === 'van') {
+    const [ , , c, d] = b.line!, belt = b.waist, roof = b.roof, panel = b.panel!;
+    if (near) {
+      s.loft([x0 + .04, x1 - .04, w, z], [x0, x1, w, z + .32], PAINT); s.loft([x0, x1, w, z + .32], [x0 + .04, x1 - .1, w - .04, belt], PAINT, PAINT);
+      s.wheels(K.wheel.axles, w + .015, K.wheel.r);
+    } else s.loft([x0, x1, w, z], [x0 + .05, x1 - .12, w - .04, belt], PAINT, PAINT);
+    s.loft([x0, panel, w - .02, belt], [x0 + .05, panel, w - .06, roof], PAINT, PAINT);
+    s.loft([panel, d, w - .03, belt], [panel, c, w - .1, roof], GLASS, PAINT, GLASS, -1);
+  } else if (K.style === 'truck') {
+    const cab = b.cab!, cargo = b.cargo!, cs = b.coach!, w1 = cs.side1!;
+    const drawCab = (when: number) => {
+      s.loft([cab.back, x1, w - .04, z], [cab.back, x1 - .05, w - .04, w1[0]], PAINT, PAINT, PAINT, PAINT, when);
+      s.loft([cab.back + .05, x1 - .05, w - .02, w1[0]], [cab.back + .05, x1 - .28, w - .08, w1[1]], GLASS, PAINT, GLASS, PAINT, when);
+      s.loft([cab.back + .05, x1 - .28, w - .08, w1[1]], [cab.back + .08, x1 - .32, w - .13, cab.top], PAINT, PAINT, PAINT, PAINT, when);
+    };
+    drawCab(BEHIND);
+    s.loft([cargo.x0, cargo.x1, w, cargo.floor], [cargo.x0, cargo.x1, w, cargo.top], BOX, BOX);
+    s.loft([x0, cargo.x1, w - .25, z + .1], [x0, cargo.x1, w - .25, cargo.floor], DARK, DARK);
+    if (near) s.wheels(K.wheel.axles, w - .02, K.wheel.r);
+    drawCab(AHEAD);
   } else {
-    const belts = kind === BUS ? [[1.05, 2.35]] : [[1.05, 2.05], [2.75, 3.8]]; let at = z;
-    for (const [a, b] of belts as [number, number][]) { s.loft([x0, x1, w, at], [x0, x1, w, a], PAINT); s.loft([x0, x1, w, a], [x0, x1, w, b], GLASS); at = b; }
-    s.loft([x0, x1, w, at], [x0 + .05, x1 - .08, w - .05, tall], PAINT, GREY); if (near) { s.loft([x0 + .8, x0 + 3.6, w - .4, tall], [x0 + .8, x0 + 3.6, w - .45, tall + .18], GREY, GREY); s.wheels([-ax, ax], w + .015, .48); }
+    const cs = b.coach!, bands = [cs.side1, cs.side2].filter(Boolean) as [number, number, number, number][];
+    let at = z;
+    for (const [lo, hi] of bands) { if (lo > at) s.loft([x0, x1, w, at], [x0, x1, w, lo], PAINT, PAINT); s.loft([x0, x1, w, lo], [x0, x1, w, hi], GLASS, -1); at = hi; }
+    if (b.roof > at) s.loft([x0, x1, w, at], [x0 + .05, x1 - .08, w - .05, b.roof], PAINT, GREY);
+    if (near) {
+      if (b.pod) s.loft([b.pod.x0, b.pod.x1, b.pod.w, b.pod.z0], [b.pod.x0, b.pod.x1, b.pod.w, b.pod.z1], GREY, GREY);
+      s.wheels(K.wheel.axles, w + .015, K.wheel.r);
+    }
   }
-  const lz = kind < VAN ? .62 : .75, ly = w - .28, r = kind < VAN ? .17 : .16;
-  if (near) for (const y of [ly, -ly]) { s.quad(HEAD, [x1 + .015, y - r, lz - .09], [x1 + .015, y + r, lz - .09], [x1 + .015, y + r, lz + .09], [x1 + .015, y - r, lz + .09]); s.quad(TAIL, [x0 - .015, y + r, lz], [x0 - .015, y - r, lz], [x0 - .015, y - r, lz + .2], [x0 - .015, y + r, lz + .2]); }
-  for (const y of near ? [ly, -ly] : [0]) { s.card(GLOW, () => [x1 + .05, y, lz]); s.card(REAR, () => [x0 - .05, y, lz + .08]); }
+  lamps(s, spec, x0, x1, near);
   return s.v;
 }
 /** All kinds one after another, each padded to the same length, so that one draw call does for the lot. */
 function table(near: boolean): [Float32Array<ArrayBuffer>, number] {
-  const all = KINDS.map((_, k) => shape(k, near)), n = Math.max(...all.map((a) => a.length)) / 4, blank = new Float32Array(Uint32Array.of(HIDE << 24).buffer)[0]!;
+  const all = KINDS.map((k) => shape(k, near)), n = Math.max(...all.map((a) => a.length)) / 4, blank = new Float32Array(Uint32Array.of(HIDE << 24).buffer)[0]!;
   const out = new Float32Array(n * 4 * all.length); all.forEach((a, k) => { out.set(a, k * n * 4); for (let i = a.length; i < n * 4; i += 4) out[k * n * 4 + i + 3] = blank; }); return [out, n];
 }
 
-const PALETTE: Record<number, number[]> = {
-  [CAR]: [0xe9e9e6, 0xd4d6d8, 0x8d9296, 0x2b2d30, 0x1f2124, 0x2f4f7f, 0xa32a26, 0xbfae92], [SUV]: [0xeeeeea, 0xc9ccce, 0x74797d, 0x26282b, 0x35383b, 0x2b4a3f, 0x3d587c, 0x7a2b2b], [TAXI]: [0x2f74c4, 0x2f74c4, 0xe9c12e, 0xd6d9dc],
-  [VAN]: [0xefefec, 0xf3f3f0, 0xd8dadb, 0x9fa4a7], [LORRY]: [0xeceae4, 0x3c6ea5, 0xd9d6cc, 0x4d8a63, 0xc9782e, 0xe4e4e0], [TRUCK]: [0xe8e6e0, 0xb23a2e, 0x2f5f93, 0xd7a32c, 0xe8e6e0, 0x4a4f54], [BUS]: [0x5aa02c, 0x5aa02c, 0xc23a34], [DECKER]: [0x5aa02c, 0x5aa02c, 0x5aa02c] };
-const COLOURS = Object.keys(KINDS).flatMap((k) => Array.from({ length: 8 }, (_, i) => (PALETTE[+k]![i % PALETTE[+k]!.length]!)));
+const COLOURS = KINDS.flatMap((k) => Array.from({ length: 8 }, (_, i) => k.palette[i % k.palette.length]!));
+const N = KINDS.length;
+const f = (v: number) => v.toFixed(4);
+const list = (v: number[]) => v.map(f).join(', ');
+const vec4 = (v: number[]) => `vec4f(${list(v)})`;
 
 /** Is the eye inside a vehicle, or just over its roof? Then it is left out: in the view from behind your car, what queues up behind you would hide everything. */
 const HOLDS = /* wgsl */`
-const SPAN = array<vec4f, 8>(${KINDS.map((K, k) => `vec4f(${[K.base / 2 + K.nose - K.long / 2, K.long / 2 + .4, HALF[k]! + .4, TALL[k]! + 1.4].map((v) => v.toFixed(3)).join(', ')})`).join(', ')});
+const SPAN = array<vec4f, ${N}>(${KINDS.map((K, k) => vec4([K.base / 2 + K.nose - K.long / 2, K.long / 2 + .4, HALF[k]! + .4, TALL[k]! + 1.4])).join(', ')});
 fn holds(mid: vec3f, f: vec2f, kind: u32) -> bool {
   let s = SPAN[kind]; return abs(dot(mid.xy, f) + s.x) < s.y && abs(dot(mid.xy, vec2f(-f.y, f.x))) < s.z && mid.z < 1.0 && -mid.z < s.w;
 }
@@ -82,7 +113,9 @@ struct Move { at: f32, range: f32, close: f32 }
 @group(0) @binding(4) var<storage, read> cars: array<u32>;
 @group(0) @binding(5) var<storage, read> shapes: array<vec4f>;
 @group(0) @binding(6) var<uniform> tick: Move;
-const COLOURS = array<u32, 64>(${COLOURS.map((c) => c + 'u').join()});
+const COLOURS = array<u32, ${N * 8}>(${COLOURS.map((c) => c + 'u').join()});
+const STYLE = array<f32, ${N}>(${list(STYLE)});
+const CARGO = array<vec4f, ${N}>(${KINDS.map((k) => { const c = k.body.cargo; return vec4(c ? [c.painted ? 1 : 0, c.rib, c.ribFreq, 0] : [0, 0, 0, 0]); }).join(', ')});
 fn axle(w: u32) -> vec3f {
   let a = vec3f(bitcast<f32>(cars[w]), bitcast<f32>(cars[w + 1u]), bitcast<f32>(cars[w + 2u])); let b = vec3f(bitcast<f32>(cars[w + 6u]), bitcast<f32>(cars[w + 7u]), bitcast<f32>(cars[w + 8u]));
   return mix(a, b, tick.at) - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz;
@@ -117,16 +150,17 @@ fn simple(vi: u32, ii: u32, first: u32, count: u32) -> O {
   }
   let n = f * n8.x + l * n8.y + up * n8.z; let paint = hex(COLOURS[kind * 8u + ((bits >> 4u) & 15u) % 8u]); var c = paint; var glow = vec3f(0.0);
   switch role {
-    case ${GLASS}u: { c = hex(0x2a3238u) + scene.skyLow.rgb * 0.10; if (kind >= ${BUS}u) { glow = vec3f(0.55, 0.5, 0.38) * scene.night * 0.35; } }
+    case ${GLASS}u: { c = hex(0x2a3238u) + scene.skyLow.rgb * 0.10; if (STYLE[kind] > 2.5) { glow = vec3f(0.55, 0.5, 0.38) * scene.night * 0.35; } }
     case ${DARK}u: { c = hex(0x26282au); } case ${GREY}u: { c = hex(0xc9cccbu); }
     case ${HEAD}u: { c = hex(0xf4f4eeu); glow = vec3f(1.6, 1.5, 1.2) * scene.night; } case ${TAIL}u: { c = hex(0xb5221cu); glow = vec3f(0.9, 0.05, 0.03) * max(scene.night * 0.7, f32((bits >> 10u) & 1u)); }
     case ${SIGN}u: { c = hex(0xe8e6d8u); glow = vec3f(0.5, 0.8, 0.4) * scene.night; }
-    case ${BOX}u: { c = select(hex(0xe4e3deu), hex(COLOURS[kind * 8u + (((bits >> 4u) & 15u) * 5u + 1u) % 6u]), kind == ${TRUCK}u); } default: {}
+    case ${BOX}u: { let cargo = CARGO[kind]; c = mix(hex(0xe4e3deu), paint * 0.9, cargo.x); }
+    default: {}
   }
   o.pos = onRoad(rel); o.col = finish(c * (ambient(n) + scene.sunCol.rgb * max(dot(n, scene.sun.xyz), 0.0) * lit) + glow, mid); return o;
 }
 @vertex fn vsNear(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> O { return car(vi, ii, 0u, ${near}u); }
-@vertex fn vsFar(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> O { return car(vi, ii, ${near * KINDS.length}u, ${far}u); }
+@vertex fn vsFar(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> O { return car(vi, ii, ${near * N}u, ${far}u); }
 `;
 
 /**
@@ -144,7 +178,7 @@ struct Move { at: f32, range: f32, close: f32 }
 @group(0) @binding(4) var<storage, read> cars: array<u32>;
 @group(0) @binding(5) var<storage, read> shapes: array<vec4f>;
 @group(0) @binding(6) var<uniform> tick: Move;
-const COLOURS = array<u32, 64>(${COLOURS.map((c) => c + 'u').join()});
+const COLOURS = array<u32, ${N * 8}>(${COLOURS.map((c) => c + 'u').join()});
 fn axle(w: u32) -> vec3f { let a = vec3f(bitcast<f32>(cars[w]), bitcast<f32>(cars[w + 1u]), bitcast<f32>(cars[w + 2u])); let b = vec3f(bitcast<f32>(cars[w + 6u]), bitcast<f32>(cars[w + 7u]), bitcast<f32>(cars[w + 8u])); return mix(a, b, tick.at) - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz; }
 fn rig(ii: u32) -> Rig {
   let w = ii * ${WORDS}u; let bits = cars[w + 12u]; var r: Rig; r.kind = bits & 15u; r.front = axle(w); r.rear = axle(w + 3u); r.paint = COLOURS[r.kind * 8u + ((bits >> 4u) & 15u) % 8u]; r.braking = f32((bits >> 10u) & 1u); r.size = 1.0;
@@ -159,6 +193,13 @@ fn rig(ii: u32) -> Rig {
 
 /** Where in the new step to start drawing: afresh after an empty view, or carrying over any lateness. */
 export const nextAt = (at: number, had: boolean) => had && at >= 1 ? (at < 2 ? at - 1 : 0) : 0;
+/** The trailing car slots to draw in close-up: all that are within reach now, plus any later ones (the shader fades those out). */
+export function closeCount(seen: Float32Array, x: number, y: number, reach: number): number {
+  const n = seen.length / WORDS; let first = n;
+  const near = (o: number) => Math.hypot((seen[o]! + seen[o + 3]!) / 2 - x, (seen[o + 1]! + seen[o + 4]!) / 2 - y) < reach;
+  for (let i = 0; i < n; i++) { const o = i * WORDS; if (near(o) || near(o + 6)) { first = i; break; } }
+  return n - first;
+}
 
 /** Moving traffic, drawn in two calls. It exists only while switched on. */
 export class Vehicles implements Layer {
@@ -178,7 +219,7 @@ export class Vehicles implements Layer {
   private fine = 0; private close?: { bind: GPUBindGroup; pipes?: Record<Way, GPURenderPipeline[]>; shapes: GPUBuffer; n: number };
   /** The near ones as last heard of, kept only while someone is driving among them. */
   private seen = new Float32Array(0);
-   private asked = false; private spare?: ArrayBuffer; private last = 0; private wake: () => void;
+  private asked = false; private spare?: ArrayBuffer; private last = 0; private wake: () => void;
 
   constructor(r: Renderer, url: string, most: number, wake: () => void, fail: (why: string) => void) {
     this.r = r; this.most = most; this.wake = wake; const { device } = r, U = GPUBufferUsage, [near, n] = table(true), [far, f] = table(false); this.verts = [n, f]; this.triangles = [n / 3, f / 3];
@@ -200,8 +241,7 @@ export class Vehicles implements Layer {
       const all = new Float32Array(s.buffer, 0, s.count * WORDS); this.seen = you ? all.slice((s.count - s.near) * WORDS) : new Float32Array(0);
       this.spare = s.buffer;
     }
-    this.at = Math.max(0, Math.min(this.at, 1)); this.fine = 0;
-    for (let i = this.seen.length - WORDS; i >= 0 && Math.hypot(this.seen[i]! - eye.x, this.seen[i + 1]! - eye.y) < this.reach; i -= WORDS) this.fine++;
+    this.at = Math.max(0, Math.min(this.at, 1)); this.fine = closeCount(this.seen, eye.x, eye.y, this.reach);
     if (!this.asked && !this.coming) { this.asked = true; const spare = this.spare; this.spare = undefined; this.worker.postMessage({ most: this.most, eye, close: you ? Math.max(120, 4.5 * eye.px / 26) : 4.5 * eye.px / 26, you, spare } satisfies Ask, spare ? [spare] : []); }
     return !!this.pipes && (this.count > 0 || !!this.coming?.count);
   }

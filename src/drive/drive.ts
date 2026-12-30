@@ -6,11 +6,12 @@ import { clamp, Follower, type Vec3 } from '../engine/math.ts';
 import type { Layer, Renderer, Way } from '../engine/renderer.ts';
 import { Roads } from '../land/roads.ts';
 import type { Surfaces } from '../land/surfaces.ts';
-import { BUS, CAR, DECKER, KINDS, LORRY, type Net, SUV, TAXI, TRUCK, VAN, type You } from '../street/traffic.ts';
+import { CAR, KINDS, type Net, type You } from '../street/traffic.ts';
+import { VEHICLES } from '../street/vehicle-spec.ts';
 import type { Vehicles } from '../street/vehicles.ts';
 
 /** What can be driven, in the order they are offered: kind, name and paint. */
-const GARAGE: [number, string, number][] = [[CAR, 'Car', 0xb3261e], [SUV, 'SUV', 0x2b4a3f], [TAXI, 'Taxi', 0x2f74c4], [VAN, 'Van', 0xefefec], [LORRY, 'Lorry', 0x3c6ea5], [TRUCK, 'Truck', 0xb23a2e], [BUS, 'Bus', 0x5aa02c], [DECKER, 'Double-decker', 0x5aa02c]];
+const GARAGE: [number, string, number][] = VEHICLES.map((v, i) => [i, v.name, v.paint]);
 const turn = (a: number) => Math.atan2(Math.sin(a), Math.cos(a)), ease = (dt: number, rate: number) => 1 - Math.exp(-dt * rate);
 
 const SHADER = 'diagnostic(off, derivative_uniformity);' + BODY + /* wgsl */`
@@ -118,10 +119,10 @@ export class Drive {
       m.eye = [0, 1, 2].map((i) => [x, y, z][i]! + f[i]! * ex + l[i]! * ey + up[i]! * ez) as Vec3; this.swing.to(yaw, dt, .12, .2); m.yaw = this.swing.at + look.yaw;   // the head turns a moment after the car
       m.pitch = .02 + this.nod.at + look.pitch; m.roll = c.roll * .35 + jolt * .01; m.near = .08;
     } else {
-      const K = KINDS[c.kind]!, tall = HANDLING[c.kind]!.tall, far = c.kind < LORRY ? 2.4 + K.long * .95 : 5 + K.long * .9;
+      const K = KINDS[c.kind]!, large = K.large, tall = HANDLING[c.kind]!.tall, far = !large ? 2.4 + K.long * .95 : 5 + K.long * .9;
       this.swing.to(yaw, dt, .38, .7);   // no faster than the car turns, and never past it
       this.pitch += (-slope * .7 - this.pitch) * (dt ? ease(dt, 3) : 1);
-      const a = this.swing.at + look.yaw, p = clamp((c.kind < LORRY ? .17 : .24) + this.pitch + look.pitch, -.12, 1.2), from: Vec3 = [x + s * c.lead, y + q * c.lead, z + tall * .82 + .2], dir: Vec3 = [-Math.sin(a) * Math.cos(p), -Math.cos(a) * Math.cos(p), Math.sin(p)]; let room = 1;
+      const a = this.swing.at + look.yaw, p = clamp((!large ? .17 : .24) + this.pitch + look.pitch, -.12, 1.2), from: Vec3 = [x + s * c.lead, y + q * c.lead, z + tall * .82 + .2], dir: Vec3 = [-Math.sin(a) * Math.cos(p), -Math.cos(a) * Math.cos(p), Math.sin(p)]; let room = 1;
       const end: Side = [from[0], from[1], from[0] + dir[0] * far, from[1] + dir[1] * far], mx = (end[0] + end[2]) / 2, my = (end[1] + end[3]) / 2, lo = from[2] + Math.min(0, dir[2]) * far, hi = from[2] + .3;
       for (const g of [...this.walls.near(mx, my, far / 2, lo, hi), ...h.surfaces.sides(mx, my, z, far / 2, tall, tall + 1)] as unknown as Side[]) if (crosses(g, end)) { const ux = end[2] - end[0], uy = end[3] - end[1], gx = g[2] - g[0], gy = g[3] - g[1], u = ((g[0] - end[0]) * gy - (g[1] - end[1]) * gx) / (ux * gy - uy * gx); room = Math.min(room, Math.max(.12, u - .5 / far)); }
       this.back += (room - this.back) * (dt ? ease(dt, room < this.back ? 10 : 2) : 1); this.back = Math.min(this.back, room + .4 / far); const d = far * this.back, e: Vec3 = [from[0] + dir[0] * d, from[1] + dir[1] * d, from[2] + dir[2] * d + (1 - this.back) * 1.9];   // with a wall close behind it looks down over the roof instead

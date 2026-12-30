@@ -134,6 +134,14 @@ test('traffic starts afresh after an empty view instead of running backwards', a
   const { nextAt } = await import('../../src/street/vehicles.ts');
   assert.equal(nextAt(-10.5, false), 0); assert.equal(nextAt(1.25, true), .25); assert.equal(nextAt(2.4, true), 0);
 });
+test('close-up draws every nearby car even when the stream order is stale', async () => {
+  const { closeCount } = await import('../../src/street/vehicles.ts'), words = 13;
+  const seen = (...at: [number, number][]) => { const a = new Float32Array(at.length * words); at.forEach(([x, y], i) => { for (const k of [0, 3, 6, 9]) { a[i * words + k] = x; a[i * words + k + 1] = y; } }); return a; };
+  assert.equal(closeCount(seen([0, 0], [100, 0]), 0, 0, 62), 2, 'a near car is not lost behind a far one');
+  assert.equal(closeCount(seen([100, 0], [0, 0]), 0, 0, 62), 1);
+  assert.equal(closeCount(seen([100, 0], [90, 0]), 0, 0, 62), 0);
+  assert.equal(closeCount(new Float32Array(0), 0, 0, 62), 0);
+});
 
 /** A flyover running east at height 8, 10 m wide with a parapet along its north side, ramped down to the ground at x = 100. */
 const flyover = async () => {

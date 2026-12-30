@@ -7,21 +7,16 @@
 import { columns } from '../engine/columns.ts';
 import { lights } from './ahead.ts';
 import { held as red } from './times.ts';
+import { CAR, DECKER, BUS, KINDS, LORRY, SUV, TAXI, TRUCK, VAN, VEHICLES } from './vehicle-spec.ts';
+export { CAR, DECKER, BUS, KINDS, LORRY, SUV, TAXI, TRUCK, VAN };
 
 const MAGIC = 0x34524654, LAST = 0x33524654, OLD = 0x32524654;      // the old kind may still be in a browser's cache
 /** Seconds between steps. */
 export const TICK = .2;
 /** Floats per vehicle handed to the GPU: front axle and rear axle now, the same a step later, then its kind and colour as bits. */
 export const WORDS = 13;
-export const CAR = 0, SUV = 1, TAXI = 2, VAN = 3, LORRY = 4, TRUCK = 5, BUS = 6, DECKER = 7;
-/** Length, wheelbase and overhang ahead of the front axle (m), top speed (km/h), pull (m/s2), and colours to choose from. Heavy vehicles are held to 60 km/h in Singapore. */
-export const KINDS = [
-  { long: 4.5, base: 2.65, nose: .9, top: 200, pull: 2.2, colours: 8 }, { long: 4.7, base: 2.7, nose: .95, top: 200, pull: 2, colours: 8 },
-  { long: 4.6, base: 2.7, nose: .9, top: 200, pull: 2, colours: 4 }, { long: 4.8, base: 2.9, nose: .8, top: 70, pull: 1.6, colours: 4 },
-  { long: 6.2, base: 3.4, nose: 1.1, top: 60, pull: 1.2, colours: 6 }, { long: 12.5, base: 7.2, nose: 1.4, top: 60, pull: .9, colours: 6 },
-  { long: 12, base: 5.9, nose: 2.7, top: 60, pull: 1.1, colours: 3 }, { long: 12, base: 5.9, nose: 2.7, top: 60, pull: 1, colours: 3 }] as const;
 /** Share of each kind by class of road: local, main road, expressway. */
-const MIX = [[.5, .22, .08, .11, .05, .01, .02, .01], [.4, .18, .09, .13, .07, .04, .06, .03], [.33, .15, .08, .17, .12, .11, .03, .01]];
+const MIX = [0, 1, 2].map((c) => VEHICLES.map((v) => v.share[c]!));
 /** Vehicles per metre of lane, by class of road. */
 const CROWD = [.0025, .008, .011];
 const CELL = 500;
@@ -165,7 +160,7 @@ export class Traffic {
   /** Pick the road vehicle i takes after this one, its lane there, and the curve between them. Main roads and straight on are likelier. */
   private plan(i: number) {
     const n = this.net, d = this.link[i]!, node = n.to[d]!, a = n.outAt[node]!, b = n.outAt[node + 1]!; let sum = 0, pick = -1, angle = 0;
-    this.at(d, n.length[d >> 1]!, this.across(d, this.lane[i]!)); const dx = this.p[3]!, dy = this.p[4]!, ex = this.p[0]!, ey = this.p[1]!, heavy = this.kind[i]! >= TRUCK, fast = n.cls[d >> 1] === 2, from = this.ways(d), l = this.lane[i]!, say = fast ? 0 : n.arrow[d]! >> 3 * l & 7;      // turns are made as the arrows in the lane say, or else from the lane on that side
+    this.at(d, n.length[d >> 1]!, this.across(d, this.lane[i]!)); const dx = this.p[3]!, dy = this.p[4]!, ex = this.p[0]!, ey = this.p[1]!, heavy = KINDS[this.kind[i]!]!.heavy, fast = n.cls[d >> 1] === 2, from = this.ways(d), l = this.lane[i]!, say = fast ? 0 : n.arrow[d]! >> 3 * l & 7;      // turns are made as the arrows in the lane say, or else from the lane on that side
     for (let k = a; k < b; k++) {
       const q = n.outs[k]!; if (q === (d ^ 1) && b - a > 1 || n.bans.has(d * 2 * n.roads + q)) continue; let miss = 0;
       this.at(q, 0, 0); const g = Math.atan2(dx * this.p[4]! - dy * this.p[3]!, dx * this.p[3]! + dy * this.p[4]!), c = n.cls[q >> 1]!; if (fast && Math.abs(g) < .5) miss = Math.abs(this.across(q, this.beside(q, ex, ey)) - this.lat);      // an exit is taken from its own lane
@@ -212,7 +207,7 @@ export class Traffic {
   }
 
   // --- coming and going
-  private pickKind(cls: number) { let r = this.random(); const m = MIX[cls]!; for (let k = 0; k < 8; k++) if ((r -= m[k]!) < 0) return k; return CAR; }
+  private pickKind(cls: number) { let r = this.random(); const m = MIX[cls]!; for (let k = 0; k < m.length; k++) if ((r -= m[k]!) < 0) return k; return CAR; }
   private add(d: number, lane: number, s: number): boolean {
     const i = this.free.pop(); if (i === undefined) return false; const e = d >> 1, cls = this.net.cls[e]!; let k = this.pickKind(cls); if (lane > (this.ways(d) > 2 ? 1 : 0)) while (KINDS[k]!.top <= 70) k = this.pickKind(cls); const K = KINDS[k]!;
     this.link[i] = d; this.lane[i] = lane; this.s[i] = s; this.kind[i] = k; this.colour[i] = Math.floor(this.random() * K.colours); this.keen[i] = .82 + .2 * this.random(); this.side[i] = this.across(d, lane); this.still[i] = 0;

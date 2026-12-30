@@ -5,15 +5,13 @@
  * pointed, and only the handbrake makes it slide. Tyres share their grip: turning hard takes away pull and slows the car to a speed at which
  * the bend is tight, so holding a key down through a junction works. Headings are compass ones, as for the camera: 0 is north (+y) and they grow clockwise.
  */
-import { KINDS } from '../street/traffic.ts';
+import { KINDS } from '../street/vehicle-spec.ts';
 
 /** Seconds per step. At 50 m/s that is 40 cm, less than half the width of anything driven, so walls cannot be skipped. */
 export const STEP = 1 / 120;
 const G = 9.8;
 /** Half width and height (m), pull and braking (m/s2), top speed (m/s) and how hard it corners (m/s2), in the order of KINDS. */
-export const HANDLING = [
-  { wide: .9, tall: 1.45, pull: 4.8, brake: 11, top: 58, turn: 12.5 }, { wide: .94, tall: 1.72, pull: 4.2, brake: 10, top: 52, turn: 11 }, { wide: .9, tall: 1.5, pull: 4.2, brake: 10, top: 48, turn: 12 }, { wide: .88, tall: 1.95, pull: 3.3, brake: 9, top: 38, turn: 9 },
-  { wide: 1.02, tall: 2.9, pull: 2.8, brake: 8, top: 30, turn: 7 }, { wide: 1.24, tall: 4, pull: 1.9, brake: 7, top: 25, turn: 5.5 }, { wide: 1.25, tall: 3.1, pull: 2.3, brake: 7, top: 25, turn: 6 }, { wide: 1.25, tall: 4.4, pull: 2, brake: 7, top: 22, turn: 5.5 }] as const;
+export const HANDLING = KINDS.map((k) => ({ wide: k.half, tall: k.tall, ...k.handling }));
 
 export interface Floor { z: number; deck: boolean; wet?: boolean }
 /** x0, y0, x1, y1 */

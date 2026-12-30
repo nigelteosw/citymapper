@@ -279,14 +279,14 @@ def bake(ij):
         ref = B.geometry.iloc[b.parent] if b.parent >= 0 else b.geometry
         v = shapely.get_coordinates(ref); gz = TERR(v[:, 0], v[:, 1]); g0, gmin = float(np.median(gz)), float(gz.min())
         top = g0 + b.h; bot = g0 + b.base if b.base > 0 else gmin - .5
-        hall = viaducts.build(b.geometry, g0, gmin, b.h, bool(b.geometry.centroid.x > 34000 and b.geometry.centroid.y < 40500), tri2d, rings) if b.kind == 'transport' and b.base <= 0 else None
+        hall = viaducts.build(b.geometry, g0, gmin, b.h, tri2d, rings) if b.kind == 'transport' and b.base <= 0 else None
         if hall:                                                          # an above-ground station is open, not a solid block
             halls.append(hall[2])
             nm = [t.get('name:en') or t.get('name') or '', b.street or t.get('addr:street') or '', '', b.osm or '', *ll(b.geometry)]
             when = int(b.year) | int(round(gz.mean() * 10 + 600)) << 16
             for q, z0, z1 in hall[0]:
                 n = len(q) - 1; W.append(np.c_[q[:-1], q[1:]]); WZ0 += [z0] * n; WZ1 += [z1] * n; WB += [len(bl)] * n; WL += [z1 - z0] * n
-            bl.append((viaducts.CREAM | KIND.index('transport') << 24 | 1 << 30 | int(COOL[r]) << 28, int(b.s) << 24, int(round(b.h * 10)) | 1 << 16, when)); meta.append(nm)
+            bl.append((hall[3] | KIND.index('transport') << 24 | 1 << 30 | int(COOL[r]) << 28, int(b.s) << 24, int(round(b.h * 10)) | 1 << 16, when)); meta.append(nm)
             for rgb, tr, lod in hall[1]:
                 RT.append(tr); RB += [len(bl)] * len(tr); RL += [lod] * len(tr)
                 bl.append((rgb | KIND.index('transport') << 24 | 3 << 30, rgb | int(b.s) << 24 | 1 << 30, int(round(b.h * 10)) | 1 << 16, when)); meta.append(nm)

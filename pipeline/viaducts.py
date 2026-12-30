@@ -2,15 +2,46 @@
 over the tracks. Heights and the roof's shape are judged from the track's own height; nothing here is surveyed."""
 import pickle
 
+import geopandas as gpd
 import numpy as np
 import shapely
 import shapely.ops
-from common import WORK
+from common import CRS, RAW, WORK
 from roads import passages
 
 NEAR, SPAN, CONCOURSE, EAVE = 15., 5., 4.4, 5.                      # how far from a track the station reaches, roof past the outer track, concourse floor, eaves over the rail
 CREAM, GREY, ROOFING = 0xd8d2c4, 0x9a9b98, 0x8c969c
-_rail = _road = _spans = None
+_rail = _road = _spans = _names = None
+
+# Roof designs of the above-ground East-West line stations, from published descriptions and photographs; shapes, sizes and colours are judged
+# by eye. `profile` is half the cross-section, from the eave (across 0) to the middle (.5), with heights as parts of `rise`.
+ARCH = tuple((k / 8, float(np.sin(np.pi * k / 8))) for k in range(5))
+PLAIN = dict(profile=((0, 0), (.5, 1)), rise=1.1, bay=9., gap=0., over=0., sweep=0., sag=0., roof=ROOFING, trim=CREAM, post=GREY, wall=CREAM, skirt=0.)
+CATERPILLAR = dict(PLAIN, profile=ARCH, rise=6., bay=6.5, gap=.35, roof=0xc9cbc8, trim=0xe8e6e0, wall=0xd8d4ca, post=0xa9a59c)
+CHINESE = dict(PLAIN, profile=((0, .22), (.1, .1), (.3, .42), (.5, 1)), rise=5., over=2., sweep=.25, roof=0xb8404a, trim=0x7e2a2e)
+FLAT = dict(PLAIN, profile=((0, 0), (.1, 1), (.5, 1)), rise=.8, roof=0x4a4744, skirt=1.5)
+TUAS = dict(PLAIN, profile=((0, 0), (.08, .45), (.2, .74), (.35, .92), (.5, 1)), rise=7.5, roof=0xb9c0c6, trim=0x3f7f5f)
+STYLES = {
+    **{n: CATERPILLAR for n in ('Kallang', 'Aljunied', 'Paya Lebar', 'Kembangan', 'Bedok', 'Simei', 'Tampines', 'Pasir Ris')},
+    'Eunos': dict(PLAIN, profile=((0, 0), (.14, .3), (.3, .52), (.5, 1)), rise=6., over=2.5, sweep=.8, sag=.12, roof=0xc4672f, trim=0x5a2a22, post=0x1f4e8c, wall=0xe5e0d5),
+    'Chinese Garden': dict(CHINESE, post=0xd98e32), 'Lakeside': dict(CHINESE, post=0xc9ad7e),
+    'Boon Lay': dict(PLAIN, rise=5., over=2., roof=0x9e4a34, trim=0xb23a30, post=0x2a5a9a, wall=0xc9c7c0),
+    'Redhill': dict(FLAT, trim=0xd99ab0, wall=0xc98e98), 'Queenstown': dict(FLAT, trim=0x5b93c9, wall=0x5b93c9),
+    'Commonwealth': dict(FLAT, trim=0xc8a860, wall=0xc8a860), 'Clementi': dict(FLAT, trim=0x7fb4cc, wall=0x7fb4cc),
+    'Buona Vista': dict(FLAT, skirt=.6, trim=0x5e8c8a, wall=0x8fa0a4),
+    'Dover': dict(PLAIN, profile=ARCH, rise=2., over=2.5, roof=0x8e9490, trim=0xe6e6e2, post=0xe6e6e2),
+    'Jurong East': dict(PLAIN, rise=2., lanes=3, roof=0xc9cccb, trim=0x9c2f32, post=0xd9b36a, wall=0xd8d2c4),
+    'Pioneer': dict(PLAIN, profile=ARCH, rise=5., bay=8.5, roof=0x9a9c9a, trim=0xc9b48a), 'Joo Koon': dict(PLAIN, profile=ARCH, rise=5., bay=8.5, roof=0x9a9c9a, trim=0xb9bbb8),
+    'Gul Circle': dict(TUAS, trim=0x2f5fa8), 'Tuas Crescent': dict(TUAS, trim=0xf0c419), 'Tuas West Road': dict(TUAS, trim=0xb5522e), 'Tuas Link': TUAS,
+}
+
+
+def style(g):
+    """The design of the station standing on outline g, named by LTA's nearest exit."""
+    global _names
+    if _names is None:
+        ex = gpd.read_file(f'{RAW}/mrt_exits.geojson').to_crs(CRS); _names = ([n.replace(' MRT STATION', '').replace(' LRT STATION', '').title() for n in ex.STATION_NA], shapely.STRtree(ex.geometry.values))
+    return STYLES.get(_names[0][_names[1].nearest(g.centroid)], PLAIN)
 DOOR = 2.6                              # height of a doorway from a footbridge
 
 
@@ -67,8 +98,9 @@ def both(quads):
     return [t for a, b, c, d in quads for t in ((a, b, c), (a, c, d), (a, c, b), (a, d, c))]
 
 
-def build(g, g0, gmin, high, vault, tri2d, rings):
-    """None if no viaduct runs through. Else (walls [(line, from, to)], parts [(colour, triangles, size of detail)], floors one can walk on)."""
+def build(g, g0, gmin, high, tri2d, rings):
+    """None if no viaduct runs through. Else (walls [(line, from, to)], parts [(colour, triangles, size of detail)], floors one can walk on,
+    colour of the walls)."""
     P = tracks(g, g0)
     if P is None: return None
     rail = float(np.median(P[:, 2])); deck = rail - 1.3
@@ -114,23 +146,30 @@ def build(g, g0, gmin, high, vault, tri2d, rings):
         k = (u >= a - 2) & (u <= b + 2)
         if k.any(): mid.append((a, b)); lo.append(v[k].min() - SPAN); hi.append(v[k].max() + SPAN)
     ends = np.r_[[m[0] for m in mid], mid[-1][1]]; lo = np.convolve(np.r_[lo[0], lo, lo[-1]], [.5, .5], 'valid'); hi = np.convolve(np.r_[hi[0], hi, hi[-1]], [.5, .5], 'valid')
-    eave, rise = rail + EAVE, 3.2 if vault else 1.1
+    D = style(g); eave, rise = rail + EAVE, D['rise']; lo, hi = lo - D['over'], hi + D['over']
+    half = D['profile']; prof = [*half, *[(1 - t, h) for t, h in half[-2::-1]]]; lanes = D.get('lanes', 1)
+    first, span = mid[0][0], mid[-1][1] - mid[0][0]
+    # the whole roof sweeps up toward both ends, the ridge more than the eaves, and sags between
+    lift = lambda s, h: rise * (D['sweep'] * abs(2 * (s - first) / span - 1) ** 6 * (.35 + h) - D['sag'] * h * (1 - (2 * (s - first) / span - 1) ** 2))
     at = lambda s, t, z: (*(c + axis * s + side * t), z)
     for i, (a, b) in enumerate(mid):
-        gap = .7 if vault else 0.; t = np.linspace(0, 1, 9 if vault else 3)
-        arc = np.sin(np.pi * t) if vault else 1 - abs(2 * t - 1)
-        S, L, H = (a + gap / 2, b - gap / 2), (lo[i], lo[i + 1]), (hi[i], hi[i + 1])
-        for j in range(len(t) - 1):
-            q = [at(S[e], L[e] + (H[e] - L[e]) * t[k], eave + rise * arc[k]) for e, k in ((0, j), (1, j), (1, j + 1), (0, j + 1))]
-            roof += both([q])
-        for e in (0, 1):                                              # a rib at each end of a length, and the posts that carry it
-            for j in range(len(t) - 1):
-                p0, p1 = [at(S[e], L[e] + (H[e] - L[e]) * t[k], eave + rise * arc[k]) for k in (j, j + 1)]
-                trim += both([(p0, p1, (p1[0], p1[1], p1[2] - .35), (p0[0], p0[1], p0[2] - .35))])
-        for y in (lo[i] + .4, hi[i] - .4):
-            x = at(a + .6, y, 0)[:2]
-            posts += box(*x, .18, deck, eave)
+        gap = D['gap']; S, L, H = (a + gap / 2, b - gap / 2), (lo[i], lo[i + 1]), (hi[i], hi[i + 1])
+        point = lambda e, k, m: at(S[e], L[e] + (H[e] - L[e]) * (m + prof[k][0]) / lanes, eave + rise * prof[k][1] + lift(S[e], prof[k][1]))
+        for m in range(lanes):
+            for j in range(len(prof) - 1): roof += both([[point(0, j, m), point(1, j, m), point(1, j + 1, m), point(0, j + 1, m)]])
+            for e in (0, 1):                                          # a rib at each end of a length
+                for j in range(len(prof) - 1):
+                    p0, p1 = point(e, j, m), point(e, j + 1, m)
+                    trim += both([(p0, p1, (p1[0], p1[1], p1[2] - .35), (p0[0], p0[1], p0[2] - .35))])
+        for y in (lo[i] + D['over'] + .4, hi[i] - D['over'] - .4): posts += box(*at(a + .6, y, 0)[:2], .18, deck, eave)
+        k = len(prof) // 2
+        for m in range(lanes):                                        # the ridge
+            p0, p1 = point(0, k, m), point(1, k, m); trim += both([(p0, p1, (p1[0], p1[1], p1[2] + .3), (p0[0], p0[1], p0[2] + .3))])
+        if D['skirt']:                                                # a deep fascia along the flat roofs, and plant on top
+            for y in (L, H): trim += both([(at(S[0], y[0], eave), at(S[1], y[1], eave), at(S[1], y[1], eave - D['skirt']), at(S[0], y[0], eave - D['skirt']))])
+            if i % 4 == 2:
+                x = at((a + b) / 2, (L[0] + H[0]) / 2, 0)[:2]; trim += box(*x, 1.8, eave + rise, eave + rise + 1.4) + both([[at((a + b) / 2 + q, (L[0] + H[0]) / 2 + w, eave + rise + 1.4) for q, w in ((-1.8, -1.8), (1.8, -1.8), (1.8, 1.8), (-1.8, 1.8))]])
     for s, sign in ((ends, lo), (ends, hi)):                          # a low wall along each long side of the platforms
-        for i in range(len(s) - 1): trim += both([(at(s[i], sign[i], deck), at(s[i + 1], sign[i + 1], deck), at(s[i + 1], sign[i + 1], rail + 2.1), at(s[i], sign[i], rail + 2.1))])
-    parts = [(rgb, np.array(t), lod) for rgb, t, lod in ((GREY, slabs, 40.), (GREY, posts, 3.), (ROOFING, roof, 40.), (CREAM, trim, 12.)) if len(t)]
-    return walls, parts, np.array(floor, float).reshape(-1, 3, 3)
+        for i in range(len(s) - 1): slabs += both([(at(s[i], sign[i], deck), at(s[i + 1], sign[i + 1], deck), at(s[i + 1], sign[i + 1], rail + 2.1), at(s[i], sign[i], rail + 2.1))])
+    parts = [(rgb, np.array(t), lod) for rgb, t, lod in ((GREY, slabs, 40.), (D['post'], posts, 3.), (D['roof'], roof, 40.), (D['trim'], trim, 12.)) if len(t)]
+    return walls, parts, np.array(floor, float).reshape(-1, 3, 3), D['wall']

@@ -18,7 +18,7 @@
 ## Above-ground stations
 
 `pipeline/viaducts.py` draws a mapped station footprint that a viaduct runs through as an open station, not a solid block: columns at street level,
-a concourse, open platforms and a roof following the tracks. The segmented vault over the eastern EW stations follows published descriptions;
+a concourse, open platforms and a roof following the tracks. The East-West line stations have their own roof designs (`STYLES`), from published descriptions and photographs;
 colours, heights and every other roof are judged.
 
 ## Station interiors

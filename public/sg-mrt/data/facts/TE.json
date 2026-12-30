@@ -10,10 +10,10 @@
   "platform": {
    "layout": "island",
    "level": "B2",
-   "depth": -20,
+   "depth": -22,
    "doors": "full",
    "cars": 4,
-   "note": "Depth is an estimate from the number of levels, not a published figure."
+   "note": "22 m is the published depth."
   },
   "levels": [
    {

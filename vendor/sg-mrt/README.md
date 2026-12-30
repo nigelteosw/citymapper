@@ -14,5 +14,8 @@ Changed in theirs:
 - `js/station/plan.js`: a mapped underpass is one corridor, with stairs down its ends and up to the hall from its middle (`subway.js`).
 - `js/station/plan.js`: stairs to the street go to the nearest ground clear of our roads and buildings (`mouths.js`), and a passage always starts inside the hall it leaves.
 - `js/station/plan.js`: the option `streets` gives the street's height where each way in opens.
+- `js/station/plan.js`: exits that climb straight from a deep hall (`deep: true`) get wider, taller linkways (8 m, 4 m; options `pass` and `passH` override), and `also` in a line's exit options is read.
+- `js/station/ways-out.js`: a lift beside an underground exit (`also: { lift: { dist, side } }`), from its passage floor to the street.
+- `js/parts/exits.js`, `js/parts/exit-info.js`: the Bayshore entrance style (raking dark roof, timber soffit, leaning fins).
 - `js/station/ways-out.js`, `js/station/known.js`: the option `subSet` says which escalators and stairs lead from an underpass up to the hall (Tanah Merah: three escalators and stairs).
 - `js/parts/sign-core.js`, `js/parts/sign-maps.js`: fonts and data come from `base.js`, so that they are found wherever the map is published.

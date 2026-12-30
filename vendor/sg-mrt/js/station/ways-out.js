@@ -44,6 +44,16 @@ export const waysOut = {
     // 3. no way there: the building stands against the hall, its door in the nearest free piece of wall
     if (o.via || !o.last) return false; const N = D.map(q => ({ ...q, l: Math.hypot(q.at[0]-e.s, q.at[1]-e.t)+(Q[0] ? 4*Math.abs(wrap(q.a-Q[0].a)) : 0) })).sort((x, z) => x.l-z.l); for (const q of N.slice(0, 60)) { const p = add(q.at, rot(q.a), 1.2), S = fit(p, q.a); if (S) return { cost: 200+q.l, put: () => { this.note.push(`exit ${e.id}: door moved ${Math.hypot(q.at[0]-e.s, q.at[1]-e.t).toFixed(0)} m to the wall of the hall`); return put([q.in, p], p, q.a, S, q.d); } }; } return false; },
 
+  // a lift beside an underground exit, from its passage floor to the street (the back of Bayshore 2, nearer the expressway)
+  exitLift(e, K) {
+    const x = this.exits.find(q => q.id == e.id && !q.lost), id = 'exit-'+e.id, l = this.level(id); if (!x || !l || l.kind != 'passage') return false;
+    const P = l.path, p = P[P.length-1], q = P[P.length-2] || [p[0]+1, p[1]], L = Math.hypot(p[0]-q[0], p[1]-q[1]) || 1, h = [(p[0]-q[0])/L, (p[1]-q[1])/L], n = [-h[1], h[0]], d = K.dist ?? 7, side = K.side || 0, c = [p[0]-h[0]*d+n[0]*side, p[1]-h[1]*d+n[1]*side], half = 1.18, ring = rect(c[0]-half, c[1]-half, c[0]+half, c[1]+half), y = l.y, y1 = e.y, face = [p[0]-c[0], p[1]-c[1]];
+    if (!this.free(ring, Math.min(y, y1)-.5, Math.max(y, y1)+3.2, .3)) return false;
+    const join = strip(p, c, Math.min(l.width, 3.4)); l.pieces.push({ ring: join, paid: false, h: l.h }); this.busy.push({ ring: join, y0: y-.5, y1: y+l.h+.7, kind: 'pass', id });
+    this.moves.push({ id: `lift-${id}`, kind: 'lift', from: [c[0], Math.min(y, y1), c[1]], yaw: wrap(Math.atan2(face[1], face[0])), rise: Math.abs(y-y1), run: 0, width: 2.36, box: 2.36, lvl0: y < y1 ? id : 'street', lvl1: y < y1 ? 'street' : id, paid: false, ring });
+    this.busy.push({ ring, y0: Math.min(y, y1)-.5, y1: Math.max(y, y1)+3.2, kind: 'shaft', id: `lift-${id}` }); this.cuts.push({ ring, exit: e.id, y: e.y });
+    return true;
+  },
   // a covered bridge that goes on from the bridge of an exit along a mapped footbridge (way: corners in the page's metres), with stairs down at its far end
   sideBridge(e, K) {
     if (K.lift) return this.sideLift(e);

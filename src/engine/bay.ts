@@ -19,7 +19,7 @@ fn rooms(col: f32, floor_: f32, cell: vec2f, rnd: f32, fw: vec2f, k: vec3f) -> f
 }
 
 /** Light on a modelled landmark. up: height above its foot (m). */
-fn landmark(part: u32, p: vec2f, up: f32, n: vec3f) -> vec3f {
+fn landmarkGlow(part: u32, p: vec2f, up: f32, n: vec3f) -> vec3f {
   switch part {
     case 0xe8e5dfu: { return mix(vec3f(0.95, 0.30, 0.95), vec3f(0.30, 0.30, 1.10), smoothstep(8.0, 55.0, up + 14.0 * n.x)) * (0.5 + 0.35 * abs(n.z)); }     // ArtScience Museum
     case 0xd9dbdau: { return vec3f(0.34, 0.32, 0.85) * (0.75 - 0.35 * n.z); }                                                                              // the Sands: hull, rim, pool, garden terrace, tower ends, ledges, atrium
@@ -76,8 +76,17 @@ fn landmark(part: u32, p: vec2f, up: f32, n: vec3f) -> vec3f {
     case 0x3f6fc4u: { return vec3f(0.20, 0.32, 0.65); }
     case 0x7353b8u: { return vec3f(0.35, 0.25, 0.60); }
     case 0xc44f9au: { return vec3f(0.60, 0.22, 0.45); }
+    case 0x9bb9adu: { return vec3f(0.30, 0.42, 0.36) * (0.75 + 0.15 * abs(n.z)); }                             // Peranakan Museum: pale mint stucco, softly floodlit
+    case 0x49c9d8u: { return vec3f(0.25, 0.78, 0.92) * 1.2; }                                                // Capitol Theatre neon
+    case 0xf04b3au: { return vec3f(1.0, 0.16, 0.08) * 1.1; }
+    case 0x79a85au, 0x5f8a45u, 0x6f9a4cu: { return vec3f(0.10, 0.20, 0.08) * (0.8 + 0.25 * noise(p * 0.3)); }      // Parkroyal and Marina Barrage planting
     default: { return vec3f(0.0); }
   }
+}
+/** The Singapore Chinese Cultural Centre is lit more gently than the rest of the bay (its colours are shared with other landmarks). */
+fn landmark(part: u32, p: vec2f, up: f32, n: vec3f) -> vec3f {
+  let q = p - vec2f(-198.0, -1300.0);
+  return landmarkGlow(part, p, up, n) * mix(1.0, 0.45, step(dot(q, q), 75.0 * 75.0));
 }
 /** 1 within r metres of a building floodlit in gold, else 0. */
 fn gilt(p: vec2f, x: f32, y: f32, r: f32) -> f32 { let q = p - vec2f(x, y); return step(dot(q, q), r * r); }

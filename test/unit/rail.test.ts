@@ -1,0 +1,81 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { LINE_STOCK, STOCK, section } from '../../src/rail/fleet.ts';
+import { buildCar, buildShapes, carLayout, KINDS } from '../../src/rail/model.ts';
+
+/** Published figures, as cited in docs/trains.md: car without cab, car with cab, width, height, doors a side, cars. */
+const PUBLISHED: Record<string, [number, number, number, number, number, number]> = {
+  C151A: [22.8, 23.83, 3.2, 3.7, 4, 6], C151B: [22.8, 23.83, 3.2, 3.7, 4, 6], C151C: [22.8, 23.83, 3.2, 3.7, 4, 6], R151: [22.8, 23.83, 3.2, 3.7, 4, 6],
+  C751A: [22.8, 23.65, 3.2, 3.7, 4, 6], C751C: [22.8, 23.65, 3.2, 3.7, 4, 6], C851E: [22.8, 23.65, 3.2, 3.7, 4, 6],
+  C830: [22.8, 23.65, 3.21, 3.68, 4, 3], C830C: [22.8, 23.65, 3.2, 3.7, 4, 3], C851EC: [22.8, 23.65, 3.2, 3.7, 4, 3],
+  C951: [22.8, 23.65, 3.2, 3.68, 4, 3], T251: [22.8, 23.65, 3.2, 3.7, 5, 4],
+  C801A: [12.8, 12.8, 2.8, 3.4, 2, 2], C801B: [12.8, 12.8, 2.8, 3.4, 2, 2],
+  C810: [11.84, 11.84, 2.69, 3.615, 2, 1], C810A: [11.84, 11.84, 2.69, 3.615, 2, 2], C810D: [11.75, 11.75, 2.69, 3.615, 2, 2],
+};
+
+const extent = (mesh: Float32Array, axis: number) => {
+  let lo = Infinity, hi = -Infinity;
+  for (let i = axis; i < mesh.length; i += 12) { lo = Math.min(lo, mesh[i]!); hi = Math.max(hi, mesh[i]!); }
+  return [lo, hi] as const;
+};
+const near = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) < .005, `${what}: ${a} is not ${b}`);
+
+test('train figures and mesh sizes match the published ones', () => {
+  for (const [id, [mid, end, width, height, doors, cars]] of Object.entries(PUBLISHED)) {
+    const s = STOCK[id]!;
+    assert.deepEqual([s.length, s.endLength, s.width, s.height, s.doors, s.cars], [mid, end, width, height, doors, cars], id);
+    for (const kind of KINDS) {
+      const mesh = buildCar(s, kind), len = kind === 'mid' ? mid : end, [x0, x1] = extent(mesh, 0), [y0, y1] = extent(mesh, 1), [z0, z1] = extent(mesh, 2);
+      near(x0, -len / 2, `${id} ${kind} tail`); near(x1, len / 2, `${id} ${kind} head`);
+      near(y0, -width / 2, `${id} ${kind} right`); near(y1, width / 2, `${id} ${kind} left`);
+      near(z1, height, `${id} ${kind} roof`); assert.ok(z0 >= 0, `${id} ${kind} dips below the rail`);
+    }
+  }
+});
+
+test('the monorail matches its published width and train length', () => {
+  for (const id of LINE_STOCK.SE!) assert.deepEqual([STOCK[id]!.width, STOCK[id]!.endLength * STOCK[id]!.cars], [2.7, 25], id);
+});
+
+test('every vertex is finite, normals are unit length and each car is within budget', () => {
+  const table = buildShapes();
+  assert.equal(table.shapes.length, table.totalVerts * 12);
+  assert.ok(table.shapes.every(Number.isFinite));
+  for (let i = 0; i < table.shapes.length; i += 12) near(Math.hypot(table.shapes[i + 4]!, table.shapes[i + 5]!, table.shapes[i + 6]!), 1, 'normal');
+  for (const [key, shape] of table.offsets) assert.ok(shape.count % 3 === 0 && shape.count / 3 <= 400, `${key} has ${shape.count / 3} triangles`);
+});
+
+test('every line has a train and every train a shape of each kind', () => {
+  const table = buildShapes();
+  for (const line of ['NS', 'EW', 'NE', 'CC', 'DT', 'TE', 'BP', 'SK', 'PG', 'SE']) {
+    assert.ok(LINE_STOCK[line]?.length, line);
+    for (const id of LINE_STOCK[line]!) for (const kind of KINDS) assert.ok(table.offsets.get(`${id}:${kind}`), `${id}:${kind}`);
+  }
+});
+
+test('cars are laid out back to front, touching and centred', () => {
+  for (const s of Object.values(STOCK)) {
+    const cars = carLayout(s), len = (i: number) => (cars[i]!.kind === 'mid' ? s.length : s.endLength);
+    assert.equal(cars.length, s.cars);
+    near(cars[0]!.offset - len(0) / 2, -(cars.at(-1)!.offset + len(cars.length - 1) / 2), `${s.id} centre`);
+    for (let i = 1; i < cars.length; i++) near(cars[i]!.offset - len(i) / 2, cars[i - 1]!.offset + len(i - 1) / 2, `${s.id} coupling`);
+    assert.deepEqual([cars[0]!.kind, cars.at(-1)!.kind], s.cars === 1 ? ['both', 'both'] : ['back', 'front']);
+  }
+});
+
+test('no gap between body and nose', () => {
+  for (const s of Object.values(STOCK)) {
+    const mesh = buildCar(s, 'front'), t = section(s), base = s.endLength / 2 - s.look.face.length;
+    // Every corner of the body's cross-section where the nose begins is met by triangles from both sides of it.
+    for (const [y, z] of [[t.half, t.bottom], [t.half, t.shoulder], [t.half - t.inset, t.roof]]) for (const k of [-1, 1]) {
+      let body = false, nose = false;
+      for (let i = 0; i < mesh.length; i += 36) {
+        const corners = [0, 12, 24].map((o) => [mesh[i + o]!, mesh[i + o + 1]!, mesh[i + o + 2]!] as const);
+        if (!corners.some((c) => Math.abs(c[0] - base) < 1e-4 && Math.abs(c[1] - k * y!) < 1e-4 && Math.abs(c[2] - z!) < 1e-4)) continue;
+        if (corners.some((c) => c[0] < base - .05)) body = true;
+        if (corners.some((c) => c[0] > base + .05)) nose = true;
+      }
+      assert.ok(body && nose, `${s.id} is open at y=${k * y!} z=${z}`);
+    }
+  }
+});

@@ -63,9 +63,11 @@ export class Lamps implements Layer {
   /** Find the squares of lamps in view, joining neighbours in the buffer into one draw. */
   prepare(cam: Camera, night: number) {
     this.runs = []; this.drawn = 0; const [ex, ey, ez] = cam.eye, far = night > 0 ? LIGHTS : POSTS; if (ez > far + 200) return;
+    const limit = far + 380, limit2 = limit * limit;
     for (const c of this.cells) {
-      const x = c.x - ex, y = c.y - ey, z = c.z - ez, d = Math.hypot(x, y, z) - 380; if (d > far || cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -390)) continue;
-      const near = d < POSTS ? 2 : d < POOLS ? 1 : 0, q = this.runs.at(-1); if (q && q[1] === c.a && q[2] === near) q[1] = c.b; else this.runs.push([c.a, c.b, near]); this.drawn += c.b - c.a;
+      const x = c.x - ex, y = c.y - ey, z = c.z - ez, d2 = x * x + y * y + z * z; if (d2 > limit2) continue;
+      if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -390)) continue;
+      const d = Math.sqrt(d2) - 380, near = d < POSTS ? 2 : d < POOLS ? 1 : 0, q = this.runs.at(-1); if (q && q[1] === c.a && q[2] === near) q[1] = c.b; else this.runs.push([c.a, c.b, near]); this.drawn += c.b - c.a;
     }
     this.lit = night > 0;
   }

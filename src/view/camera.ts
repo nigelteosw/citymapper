@@ -84,11 +84,11 @@ export class Camera {
     return t > this.cur.dist * 12 ? null : [this.eye[0] + r[0] * t, this.eye[1] + r[1] * t];
   }
   /** World point to CSS pixels, with distance; null if behind the eye. */
-  project(x: number, y: number, z: number): [number, number, number] | null {
-    const d = [x - this.eye[0], y - this.eye[1], z - this.eye[2]], m = this.vp;
-    const w = m[3]! * d[0]! + m[7]! * d[1]! + m[11]! * d[2]!; if (w <= 1) return null;
-    const X = m[0]! * d[0]! + m[4]! * d[1]! + m[8]! * d[2]!, Y = m[1]! * d[0]! + m[5]! * d[1]! + m[9]! * d[2]!;
-    return [(X / w * .5 + .5) * this.w, (.5 - Y / w * .5) * this.h, w];
+  project(x: number, y: number, z: number, out: [number, number, number] = [0, 0, 0]): [number, number, number] | null {
+    const dx = x - this.eye[0], dy = y - this.eye[1], dz = z - this.eye[2], m = this.vp;
+    const w = m[3]! * dx + m[7]! * dy + m[11]! * dz; if (w <= 1) return null;
+    const X = m[0]! * dx + m[4]! * dy + m[8]! * dz, Y = m[1]! * dx + m[5]! * dy + m[9]! * dz;
+    out[0] = (X / w * .5 + .5) * this.w; out[1] = (.5 - Y / w * .5) * this.h; out[2] = w; return out;
   }
   /** Where a pixel meets the ground once `cur` has caught up with `goal`; null near or above the horizon. */
   private goalHit(px: number, py: number): [number, number] | null {

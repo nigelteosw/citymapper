@@ -213,9 +213,10 @@ export class Yard {
 }
 /** How detailed to draw something: -1 not at all, for what is out of view or would be a speck. `long` is its length. */
 function detail(cam: Camera, px: number, x: number, y: number, long: number): number {
-  const [ex, ey, ez] = cam.eye, dx = x - ex, dy = y - ey, d = Math.hypot(dx, dy, ez), size = long * px / d; if (size < 2.2) return -1;
+  const [ex, ey, ez] = cam.eye, dx = x - ex, dy = y - ey, d2 = dx * dx + dy * dy + ez * ez, reach = long * px / 2.2;
+  if (d2 > reach * reach) return -1;
   const r = long * .6 + 60; for (const p of cam.planes) if (p[0]! * dx + p[1]! * dy - p[2]! * ez + p[3]! < -r) return -1;
-  return size > 190 ? 2 : size > 34 ? 1 : 0;
+  const size = long * px / Math.sqrt(d2); return size > 190 ? 2 : size > 34 ? 1 : 0;
 }
 const scaleOf = (cam: Camera) => cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2));
 

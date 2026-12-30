@@ -44,6 +44,7 @@ function fail(title: string, text: string) { const f = $('fail'); f.hidden = fal
 
 async function start() {
   if (!navigator.gpu) throw new Error('no-webgpu');
+  if (matchMedia('(pointer: coarse)').matches) for (const k of ['gesturestart', 'gesturechange'] as const) addEventListener(k, (e) => e.preventDefault(), { passive: false });
   const m = await retry(async () => {
     const res = await fetch(cityUrl('manifest.json'), { cache: 'no-cache' });
     if (!res.ok || !res.headers.get('content-type')?.includes('json')) throw new Error('The map data could not be reached. Check your connection and reload. (Running it yourself? Build the data first: see the README.)');
@@ -105,7 +106,7 @@ async function start() {
       if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); void settled(); void rails(); }
       if (moving) { idle = 0; touched = now; if (resting) { resting = false; pace.begin(); } else pace.frame(gap, r.took); r.scale = pace.scale; r.smooth = pace.sharp; }
       r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0, indoors()); document.body.classList.toggle('under', r.inside); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
-      const flat = cam.goal.pitch > 1.4; tilt.textContent = flat ? '3D' : '2D'; tilt.title = flat ? 'Tilt the view' : 'Look straight down'; place();
+      const flat = cam.goal.pitch > 1.4, label = flat ? '3D' : '2D', title = flat ? 'Tilt the view' : 'Look straight down'; if (tiltText !== label) { tiltText = label; tilt.textContent = label; tilt.title = title; } place();
       if (moving && now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
     } else if ((driving || ships?.due || railing && rail!.due) && live && now - shown > (driving ? calmly : Math.max(calmly, 30))) { shown = now; r.animate(cam); }
     if (!must && fading) fading = labels.draw(cam, r.sun[2] < 0, indoors());
@@ -120,10 +121,10 @@ async function start() {
   const eye = () => { const [x, y, z] = cam.eye, l = Math.hypot(cam.fwd[0], cam.fwd[1]) || 1; return { x, y, z: z - terrain.at(x, y), dx: cam.fwd[0] / l, dy: cam.fwd[1] / l, wide: Math.atan(Math.tan(cam.fov / 2) * cam.w / cam.h), px: cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)) }; };
   /** In a station, below the street or in a hall on it: the city's names would show through its walls. */
   const indoors = () => r.inside || cam.walk && !!rail?.inside && !Number.isNaN(rail.inside.plan.floor(cam.goal.x, cam.goal.y, walker.feet));
-  let barHtml = '';
+  let barHtml = '', whereText = '', tiltText = '';
   /** Name what is in view, and draw a scale bar for the middle of the screen. */
   function place() {
-    const { x, y, dist } = cam.cur; where.textContent = dist > 22000 ? 'Singapore' : labels.nearest(x, y, dist > 6000) ?? 'Singapore';
+    const { x, y, dist } = cam.cur, name = dist > 22000 ? 'Singapore' : labels.nearest(x, y, dist > 6000) ?? 'Singapore'; if (name !== whereText) where.textContent = whereText = name;
     const m1 = dist * 2 * Math.tan(FOV / 2) / cam.h, raw = m1 * 90, e = 10 ** Math.floor(Math.log10(raw)), len = (raw / e >= 5 ? 5 : raw / e >= 2 ? 2 : 1) * e;
     const html = cam.walk ? '' : `${len >= 1000 ? `${len / 1000} km` : `${len} m`}<i style="width:${Math.round(len / m1)}px"></i>`; if (html !== barHtml) bar.innerHTML = barHtml = html;
   }
@@ -205,22 +206,27 @@ async function start() {
   }
 
   /** Say what is being downloaded, but only when something has to be. */
+  const dataBox = $('data'), dataTitle = dataBox.children[0] as HTMLElement, dataText = dataBox.children[1] as HTMLElement, loadEl = $('load'), loadBar = loadEl.firstElementChild as HTMLElement, statsEl = $('stats');
+  let dataShown = false, dataWas = '', statsWas = '', loadDone = -1;
   function showDownload(left: number) {
-    const box = $('data'), need = Math.ceil(loader.got + loader.left), stuck = loader.stuck > 0; box.hidden = !left || !(need > (loader.settled ? 5 : 1) || stuck); if (box.hidden) return;
+    const need = Math.ceil(loader.got + loader.left), stuck = loader.stuck > 0, show = !!left && (need > (loader.settled ? 5 : 1) || stuck);
+    if (show !== dataShown) { dataShown = show; dataBox.hidden = !show; } if (!show) return;
     const title = stuck ? 'Some of the map is not loading' : `Downloading this area: ${Math.min(need, Math.floor(loader.got))} of ${need} MB`;
     const text = stuck ? 'Still trying. If this stays, check your connection or reload the page.' : 'Other areas load as you go to them. Each is saved in this browser, so it opens quicker next time.';
-    const [b, s] = box.children as unknown as [HTMLElement, HTMLElement]; if (b.textContent !== title) b.textContent = title; if (s.textContent !== text) s.textContent = text;
+    const now = title + '\n' + text; if (now === dataWas) return; dataWas = now; if (dataTitle.textContent !== title) dataTitle.textContent = title; if (dataText.textContent !== text) dataText.textContent = text;
   }
   function showStats() {
     const left = loader.remaining, s = r.stats, parts: string[] = [];
-    const done = Math.round((1 - left / loader.inView) * 100), load = $('load'); load.hidden = !left; load.setAttribute('aria-valuenow', String(done)); (load.firstElementChild as HTMLElement).style.width = done + '%';
+    const done = Math.round((1 - left / loader.inView) * 100);
+    if (loadEl.hidden !== !left) loadEl.hidden = !left;
+    if (done !== loadDone) { loadDone = done; loadEl.setAttribute('aria-valuenow', String(done)); loadBar.style.width = done + '%'; }
     if (left) parts.push(`Loading ${done}%`);
     if (loader.stuck) parts.push(`${loader.stuck} map files are being retried`);
     showDownload(left);
     if (fps > 1) parts.push(`${Math.round(fps)} fps`);
     if (s.gpuMs) parts.push(`${s.gpuMs.toFixed(1)} ms GPU`);
     if (s.tris) parts.push(`${(s.tris / 1e6).toFixed(1)}M triangles`);
-    $('stats').textContent = parts.join('  ·  ');
+    const text = parts.join('  ·  '); if (text !== statsWas) statsEl.textContent = statsWas = text;
   }
   r.onStats = showStats;
 

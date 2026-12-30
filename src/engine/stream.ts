@@ -2,7 +2,7 @@ import type { Manifest, TileInfo } from './format.ts';
 
 /** What the streamer needs to know about a view: the eye, its frustum (planes relative to the eye), the point looked at, how far off that is, and pixels per metre at one metre. */
 export interface View { eye: [number, number, number]; planes: number[][]; x: number; y: number; dist: number; px: number }
-export interface Want { tile: TileInfo; level: number; rank: number;
+export interface Want { tile: TileInfo; level: number; rank: number; k: string;
   /** In view, or right beside you. The rest is fetched ahead, in case you turn or zoom out. */
   seen: boolean }
 
@@ -34,7 +34,7 @@ export function wants(m: Manifest, v: View): Want[] {
       if (!t.gz[k]) continue;
       const size = (k ? m.cuts[k - 1]! : 200) * v.px / Math.max(near, 1);
       if (!(close || size >= (seen ? SEEN : ASIDE) || (k === 0 && seen))) continue;
-      out.push({ tile: t, level: k, seen: seen || close, rank: size * (seen ? 1 : .01) * (t.sg ? 1 : .1) * (focus < v.dist * .75 || close ? 40 : 1) });
+      out.push({ tile: t, level: k, k: `${t.id}.${k}`, seen: seen || close, rank: size * (seen ? 1 : .01) * (t.sg ? 1 : .1) * (focus < v.dist * .75 || close ? 40 : 1) });
     }
   }
   return out.sort((a, b) => b.rank - a.rank);

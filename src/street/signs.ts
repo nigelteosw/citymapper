@@ -63,8 +63,8 @@ export class Signs implements Layer {
     })().catch(console.error);
   }
   prepare(cam: Camera) {
-    this.near = []; const [ex, ey, ez] = cam.eye;
-    this.list.forEach(([sx, sy, sz], i) => { const x = sx - ex, y = sy - ey, z = sz - ez; if (Math.hypot(x, y, z) < FAR && !cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -16)) this.near.push(i); });
+    this.near = []; const [ex, ey, ez] = cam.eye, far2 = FAR * FAR;
+    this.list.forEach(([sx, sy, sz], i) => { const x = sx - ex, y = sy - ey, z = sz - ez; if (x * x + y * y + z * z < far2 && !cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -16)) this.near.push(i); });
   }
   draw(p: GPURenderPassEncoder, way: Way) {
     if (!this.pipes || !this.near.length) return; p.setPipeline(this.pipes[way === 'quick' ? way : 'smooth']); p.setBindGroup(0, this.bind); p.setBindGroup(1, this.own); p.setVertexBuffer(0, this.vertices); for (const i of this.near) p.draw(this.runs[i]![1], 1, this.runs[i]![0]);

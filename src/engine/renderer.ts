@@ -258,8 +258,9 @@ export class Renderer {
     return this.device.createRenderPipeline({ layout: 'auto', vertex: { module }, fragment: { module, targets: [{ format: this.fmt }] }, multisample: { count: SAMPLES }, depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'always' } });
   }
 
+  private sceneData = new Float32Array(96); private viewData = new Float32Array(56);
   private writeView(i: number, vp: Mat4, eye: Vec3, pl: number[][], px: number, isOrtho: boolean, detail = 1) {
-    const f = new Float32Array(56), u = new Uint32Array(f.buffer), fx = Math.floor(eye[0]), fy = Math.floor(eye[1]);
+    const f = this.viewData, u = new Uint32Array(f.buffer), fx = Math.floor(eye[0]), fy = Math.floor(eye[1]);
     f.set(vp, 0); f.set([fx, fy, detail, (1 + detail) / 2, eye[0] - fx, eye[1] - fy, eye[2], 0], 16); pl.forEach((p, k) => f.set(p, 24 + k * 4));
     f[44] = px; f[45] = isOrtho ? 1 : 0; u[46] = this.used.clusters; u[47] = i * DRAWS;
     const cap = this.m.totals[5]!; for (let k = 0; k < DRAWS; k++) u[48 + k] = (i * DRAWS + k) * cap;
@@ -267,7 +268,7 @@ export class Renderer {
   }
 
   private setup(cam: Camera) {
-    const h = this.canvas.height, eye = cam.eye, f = new Float32Array(96), u = new Uint32Array(f.buffer), up = this.sun[2];
+    const h = this.canvas.height, eye = cam.eye, f = this.sceneData, u = new Uint32Array(f.buffer), up = this.sun[2];
     // From a car, nearer things hide most of what is small and far: there, sizes are judged in the page's pixels rather than the screen's finer ones.
     this.writeView(0, cam.vp, eye, cam.planes, h / (2 * Math.tan(cam.fov / 2)), false, this.whole ? clamp(cam.h / h, .5, 1) : 1);
     const day = clamp((up + .04) / .22, 0, 1), night = 1 - clamp((up + .1) / .2, 0, 1), dusk = Math.exp(-((up - .04) ** 2) / .02);
@@ -283,16 +284,17 @@ export class Renderer {
       return { key: [r, c[0], c[1], ...key, this.loaded].join(), r, c, L: key, at: this.frame };
     });
     const stale = want.map((_, i) => i).filter((i) => want[i]!.key !== this.maps[i]?.key).sort((a, b) => (this.maps[a]?.at ?? -1) - (this.maps[b]?.at ?? -1));
-    this.staleShadows = this.maps.length ? stale.slice(0, 1) : stale; for (const i of this.staleShadows) this.maps[i] = want[i]!;
+    this.staleShadows = this.maps.length ? stale.slice(0, 1) : stale;
     this.pending = stale.length > this.staleShadows.length;
-    this.maps.forEach(({ r, c, L }, i) => {
-      const side = norm(cross(Math.abs(L[2]) > .98 ? [0, 1, 0] : [0, 0, 1], L)), top = cross(L, side), rot = viewRotation(side, top, [-L[0], -L[1], -L[2]]), tex = 2 * r / SHADOW_SIZE;
+    for (const i of this.staleShadows) {
+      const w = want[i]!; this.maps[i] = w;
+      const { r, c, L } = w, side = norm(cross(Math.abs(L[2]) > .98 ? [0, 1, 0] : [0, 0, 1], L)), top = cross(L, side), rot = viewRotation(side, top, [-L[0], -L[1], -L[2]]), tex = 2 * r / SHADOW_SIZE;
       const snap = (v: Vec3) => Math.floor(dot(c, v) / tex) * tex - dot(eye, v), depth = r + 700;
       const t = Float64Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -snap(side), -snap(top), -(dot(c, L) - dot(eye, L)), 1);
       const vp = mul(mul(ortho(r, depth), t), rot);
       f.set(vp, i * 16); f[48 + i] = r;
       this.writeView(1 + i, vp, eye, planes(vp), 1 / tex, true);
-    });
+    }
     const mix3 = (a: Vec3, b: Vec3, t: number): Vec3 => [0, 1, 2].map((i) => lerp(a[i]!, b[i]!, t)) as Vec3;
     const sunC = mix3([1.25, .5, .2], [1.62, 1.47, 1.24], clamp(up / .35, 0, 1)).map((v) => v * clamp((up + .03) / .1, 0, 1)) as Vec3;
     f.set([...key, 0, ...(up > -.03 ? sunC : [.06, .072, .11]), 0], 52);

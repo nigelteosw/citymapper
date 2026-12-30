@@ -93,9 +93,11 @@ export class Signals implements Layer {
   /** Find the squares of signals in view, joining neighbours in the buffer into one draw. */
   private look(cam: Camera) {
     this.runs = []; this.drawn = 0; const [ex, ey, ez] = cam.eye; if (ez > SHOWN + 200) return;
+    const limit = SHOWN + 190, limit2 = limit * limit;
     for (const c of this.cells) {
-      const x = c.x - ex, y = c.y - ey, z = c.z - ez, d = Math.hypot(x, y, z) - 190; if (d > SHOWN || cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -200)) continue;
-      const near = d < POSTS, q = this.runs.at(-1); if (q && q[1] === c.a && q[2] === near) q[1] = c.b; else this.runs.push([c.a, c.b, near]); this.drawn += c.b - c.a;
+      const x = c.x - ex, y = c.y - ey, z = c.z - ez, d2 = x * x + y * y + z * z; if (d2 > limit2) continue;
+      if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -200)) continue;
+      const d = Math.sqrt(d2) - 190, near = d < POSTS, q = this.runs.at(-1); if (q && q[1] === c.a && q[2] === near) q[1] = c.b; else this.runs.push([c.a, c.b, near]); this.drawn += c.b - c.a;
     }
   }
   prepare(cam: Camera) { this.look(cam); if (!this.apart) this.tick(); }

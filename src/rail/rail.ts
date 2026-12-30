@@ -145,13 +145,13 @@ function sample(r: Route, s: number, out: { x: number; y: number; z: number; yaw
   out.yaw = Math.atan2(tb[1] - ta[1], tb[0] - ta[0]); out.above = t < .5 ? a[3] === 1 : b[3] === 1;
 }
 
-interface Train { route: Route; stock: Stock; layout: { offset: number; kind: Kind }[]; s: number; v: number; next: number; dwell: number; finished: boolean; cruise: number; accel: number; brake: number; dwellFor: number }
+interface Train { route: Route; stock: Stock; layout: { offset: number; kind: Kind; sh?: Shape }[]; s: number; v: number; next: number; dwell: number; finished: boolean; cruise: number; accel: number; brake: number; dwellFor: number }
 
 /** MRT and LRT trains, tunnel mouths and station entrance markers. Trains run at the solved track height, and are illustrative, not
  * live. Those below the ground are drawn only for someone down in a station: see station/room.ts. */
 export class Rail implements Layer {
   due = false; drawn = 0;
-  private r: Renderer; private data: RailData; private table: ShapeTable; private trains: Train[] = [];
+  private r: Renderer; private data: RailData; private table: ShapeTable; private trains: Train[] = []; private above = new WeakMap<Route, boolean>();
   private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private staticBuf: GPUBuffer; private pinBuf: GPUBuffer; private signBuf!: GPUBuffer;
   private normalBind!: GPUBindGroup; private staticBind!: GPUBindGroup; private pinBind!: GPUBindGroup; private signBaseBind!: GPUBindGroup; private signOwnBind!: GPUBindGroup;
   private normalData: Float32Array; private belowData: Float32Array; private pinData: Float32Array; private stationPins = 0; private pinCount = 0; private signVerts = 0;
@@ -183,7 +183,7 @@ export class Rail implements Layer {
       const seed = [...route.id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 9973, 7);
       for (let i = 0; i < n; i++) {
         const stock = STOCK[stocks[(i + seed) % stocks.length]!]!;
-        const layout = carLayout(stock).map((c) => ({ offset: c.offset, kind: c.kind }));
+        const layout = carLayout(stock).map((c) => ({ offset: c.offset, kind: c.kind, sh: this.table.offsets.get(stock.id + ':' + c.kind) }));
         const stops = route.stops, run = !route.loop && stops.length ? stops[stops.length - 1]![0] : route.len;
         const s = route.loop ? (i + .37) / n * route.len : (i + .2) / n * run;
         let next = stops.findIndex((q) => q[0] > s + 2); if (next < 0) next = route.loop ? 0 : stops.length;
@@ -377,6 +377,7 @@ export class Rail implements Layer {
     // only a train in view keeps the picture moving, and a new one is due once the train that shows it most has gone half a pixel
     const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }, [ex, ey, ez] = cam.eye as unknown as [number, number, number], px = cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)); let seen = false, fast = 0;
     for (const t of this.trains) {
+      if (!this.r.inside && !this.routeAbove(t.route)) continue;
       sample(t.route, t.s, at); if (!at.above && !this.r.inside && !this.out(t)) continue; const x = at.x - ex, y = at.y - ey, z = at.z - ez; if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -90)) continue;
       seen = true; fast = Math.max(fast, t.v * px / Math.max(1, Math.hypot(x, y, z) - 90));
     }
@@ -386,6 +387,7 @@ export class Rail implements Layer {
     if (this.inside?.live(dt, cam) && this.r.inside) { this.due = true; return true; }
     return seen;
   }
+  private routeAbove(route: Route) { let v = this.above.get(route); if (v === undefined) this.above.set(route, v = route.pts.some((p) => p[3] === 1)); return v; }
   /** The place of a train's front. */
   where(t: Train) { const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }; sample(t.route, t.s, at); return at; }
   /** Is any car of a train above ground? */
@@ -418,10 +420,10 @@ export class Rail implements Layer {
     if (cam) { this.eye = cam.eye; this.look(cam); }
     let nn = 0, nx = 0, np = this.stationPins; const pos = { x: 0, y: 0, z: 0, yaw: 0, above: true };
     for (const t of this.trains) {
-      const shapes = this.table.offsets, route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5];
+      const route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5];
       for (const c of t.layout) {
+        const sh = c.sh; if (!sh) continue;
         sample(route, t.s + c.offset, pos);
-        const sh = shapes.get(t.stock.id + ':' + c.kind) as Shape | undefined; if (!sh) continue;
         const above = pos.above, data = above ? this.normalData : this.belowData;
         const k = (above ? nn++ : nx++) * 12; if (k + 12 > data.length) { if (above) nn--; else nx--; continue; }
         data[k] = pos.x; data[k + 1] = pos.y; data[k + 2] = pos.z; data[k + 3] = pos.yaw;
@@ -440,10 +442,11 @@ export class Rail implements Layer {
 
   /** Fetch the station nearest to someone on foot, or to the middle of a view from close by. One at a time: the last is let go once the view has moved well away, or to another. */
   private look(cam: Camera) {
-    const [ex, ey] = cam.walk ? cam.eye as unknown as [number, number] : [cam.cur.x, cam.cur.y], off = (o: readonly [number, number]) => Math.hypot(ex - o[0], ey - o[1]), foot = this.foot; if (!foot) return;
-    this.hush = !!this.inside && cam.walk && off(this.inside.plan.m.origin) < 260;
-    const near = (most: number) => { let si = -1, best = most; this.data.stations.forEach((s, i) => { const d = off([s.x, s.y]); if (d < best && s.lines.length && !this.none.has(i)) { best = d; si = i; } }); return si; };
-    const held = this.inside ? off(this.inside.plan.m.origin) : 0, next = this.inside && !cam.walk && cam.cur.dist < 900 && held > 120 ? near(held * .6) : -1;   // clearly nearer, so that two do not take turns
+    const [ex, ey] = cam.walk ? cam.eye as unknown as [number, number] : [cam.cur.x, cam.cur.y], foot = this.foot; if (!foot) return;
+    const origin = this.inside?.plan.m.origin, held = origin ? Math.hypot(ex - origin[0], ey - origin[1]) : 0;
+    this.hush = !!this.inside && cam.walk && held < 260;
+    const near = (most: number) => { let si = -1, best = most * most; for (let i = 0; i < this.data.stations.length; i++) { const s = this.data.stations[i]!; if (!s.lines.length || this.none.has(i)) continue; const dx = ex - s.x, dy = ey - s.y, d2 = dx * dx + dy * dy; if (d2 < best) { best = d2; si = i; } } return si; };
+    const next = this.inside && !cam.walk && cam.cur.dist < 900 && held > 120 ? near(held * .6) : -1;   // clearly nearer, so that two do not take turns
     if (this.inside && !this.r.inside && (held > (cam.walk ? 420 : 900) || next >= 0 && next !== this.at) && !this.inside.plan.owns(cam.goal.x, cam.goal.y, foot.walker.feet)) this.leave();
     if (this.inside || this.loading || !(cam.walk || cam.cur.dist < 900)) return;
     const si = near(cam.walk ? 320 : 600);

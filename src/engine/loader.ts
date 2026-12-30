@@ -12,7 +12,7 @@ const files = () => /^h[23]/.test((performance.getEntriesByName(cityUrl('manifes
 interface Walls { x: number; y: number; key: number; walls: Uint32Array }
 /** name, address, postal code, OSM id, latitude, longitude. Index 0 is a placeholder for tile infrastructure. */
 export type Meta = [string, string, string, string, number, number];
-interface Job { tile: TileInfo; level: number }
+interface Job { tile: TileInfo; level: number; k: string }
 /** What a worker sends back. */
 interface Done { id: string; tile?: TileData; raised?: Raised | null; error?: string }
 
@@ -95,7 +95,7 @@ export class Loader {
     for (const q of this.queue) {
       const k = key(q); if (out.has(k) || here.has(k) || this.resting.has(k)) continue;
       const free = [...this.busy].sort((a, b) => a[1].size - b[1].size)[0]; if (!free || flying > FLIGHT || out.size >= this.most) return;
-      out.add(k); free[1].set(k, { tile: q.tile, level: q.level }); flying += size(q); free[0].postMessage({ id: k, url: partUrl(q.tile, q.level), v: q.tile.v[q.level] });
+      out.add(k); free[1].set(k, { tile: q.tile, level: q.level, k }); flying += size(q); free[0].postMessage({ id: k, url: partUrl(q.tile, q.level), v: q.tile.v[q.level] });
     }
   }
   private done(w: Worker, e: Done) {
@@ -147,6 +147,6 @@ export class Loader {
   }
 }
 export const cityUrl = (f: string, v = '') => new URL(BASE + f + (v && `?v=${v}`), location.href).href;
-const key = (j: Job) => `${j.tile.id}.${j.level}`, size = (j: Job) => j.tile.gz[j.level]! / 1e6;
+const key = (j: { tile: TileInfo; level: number; k?: string }) => j.k ?? `${j.tile.id}.${j.level}`, size = (j: { tile: TileInfo; level: number }) => j.tile.gz[j.level]! / 1e6;
 const partUrl = (t: TileInfo, level: number) => cityUrl(`${t.id}.${level}.bin`, t.v[level]);
 const metaUrl = (t: TileInfo) => cityUrl(`${t.id}.meta`, t.meta);

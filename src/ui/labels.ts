@@ -46,8 +46,9 @@ export function tag([name, detail, , , type]: Entry): [string, string] {
 
 /** Draws place names on a 2D overlay, highest rank first, skipping overlaps. */
 export class Labels {
-  private g: CanvasRenderingContext2D; private c: HTMLCanvasElement; private items: Entry[] = []; private width = new Map<string, number>();
+  private g: CanvasRenderingContext2D; private c: HTMLCanvasElement; private items: Entry[] = []; private width = new Map<string, Map<string, number>>();
   private shown: { box: [number, number, number, number]; e: Entry }[] = [];
+  private codes = new WeakMap<Entry, string[]>(); private codesFor(e: Entry) { let c = this.codes.get(e); if (!c) this.codes.set(e, c = codesOf(e[1])); return c; }
   /** The label under a CSS pixel, if any. */
   hit(x: number, y: number): Entry | undefined { return this.shown.find(({ box: b }) => x > b[0] && x < b[2] && y > b[1] && y < b[3])?.e; }
   constructor(c: HTMLCanvasElement) { this.c = c; this.g = c.getContext('2d')!; }
@@ -88,9 +89,14 @@ export class Labels {
   private fades = new Map<Entry, number>(); private drawn = 0;
 
   /** Names in the order they are given room: those of towns first, and within each kind the ones already on the screen, so that a small movement does not swap two that compete. */
+  private orderBuf: [Entry[], Entry[], Entry[], Entry[]] = [[], [], [], []]; private ordered: Entry[] = [];
   private order(): Entry[] {
-    const on = (e: Entry) => this.fades.has(e), town = (e: Entry) => e[4] === 'area'; if (!this.fades.size) return this.items;
-    const had = this.items.filter(on), rest = this.items.filter((e) => !on(e)); return [...had.filter(town), ...rest.filter(town), ...had.filter((e) => !town(e)), ...rest.filter((e) => !town(e))];
+    if (!this.fades.size) return this.items;
+    const [hadTowns, restTowns, hadOther, restOther] = this.orderBuf; hadTowns.length = restTowns.length = hadOther.length = restOther.length = 0;
+    for (const e of this.items) { const shown = this.fades.has(e), town = e[4] === 'area'; (town ? (shown ? hadTowns : restTowns) : (shown ? hadOther : restOther)).push(e); }
+    const out = this.ordered; out.length = 0;
+    for (const list of this.orderBuf) for (const e of list) out.push(e);
+    return out;
   }
 
   /** True while names are still fading in or out. Signs follow the ones on the street: green name signs on a post for towns, brown for attractions, line-coloured codes for stations. Schools are plain blue text. */
@@ -103,19 +109,20 @@ export class Labels {
     if (hide) { this.shown = []; this.fades.clear(); return false; }
     g.textAlign = 'left'; g.textBaseline = 'middle'; g.lineJoin = 'round';
     const small = cam.w <= 700 || cam.h <= 500, most = small ? 16 : 60, boxes: [number, number, number, number][] = [...this.covered], high = cam.cur.dist, budget = small ? 4 : Math.max(5, Math.min(8, cam.w * cam.h / 150000));
-    const measure = (font: string, s: string) => { g.font = font; const key = font + s; let w = this.width.get(key); if (w === undefined) this.width.set(key, w = g.measureText(s).width); return w; };
+    const measure = (font: string, s: string) => { let col = this.width.get(font); if (!col) this.width.set(font, col = new Map()); let w = col.get(s); if (w === undefined) { g.font = font; col.set(s, w = g.measureText(s).width); } return w; };
     const plate = (x: number, y: number, w: number, h: number, r: number, c: string) => { g.beginPath(); g.roundRect(x, y, w, h, r); g.fillStyle = c; g.fill(); };
     const towns = Math.min(1, Math.max(0, Math.min((high - NEAR) / 700, (FAR - high) / 6000))), said = new Set<string>(); let n = 0, sights = 0, busy = false; this.shown = [];
-    const placed = new Set<Entry>(), order = this.order(), going = order.filter((e) => this.fades.has(e));
+    const placed = new Set<Entry>(), order = this.order(), going: Entry[] = [], p: [number, number, number] = [0, 0, 0];
+    for (const e of order) if (this.fades.has(e)) going.push(e);
     /** Give a name its place and draw it; or, on its way out, only draw it. */
     const put = (e: Entry, out: boolean) => {
-      const [name, detail, x, y, type, , z] = e, had = this.fades.has(e), room = out ? -1e4 : had ? 0 : 6, hold = had ? 1.06 : 1;   // a new name needs more room than one that is already there
+      const [name, , x, y, type, , z] = e, had = this.fades.has(e), room = out ? -1e4 : had ? 0 : 6, hold = had ? 1.06 : 1;   // a new name needs more room than one that is already there
       if (!out && n >= most) return;
       if (type === 'area' ? !towns : type === 'subzone' ? high > 7000 || high < 1200 : false) return;
       if (!out && type === 'landmark' && sights >= budget) return;
       if (!out && type === 'subzone' && said.has(name)) return;   // its town or station is already named
-      const p = cam.project(x, y, z); if (!p) return;
-      const [sx, sy, d] = p, max = type === 'area' ? Math.max(REACH[type]!, high * 1.9) : type === 'subzone' ? Math.min(REACH[type]!, high * 1.7 + 500) : Math.min(REACH[type]!, high * 5 + 500);
+      if (!cam.project(x, y, z, p)) return;
+      const sx = p[0], sy = p[1], d = p[2], max = type === 'area' ? Math.max(REACH[type]!, high * 1.9) : type === 'subzone' ? Math.min(REACH[type]!, high * 1.7 + 500) : Math.min(REACH[type]!, high * 5 + 500);
       if (d > max * hold || sx < 0 || sy < 0 || sx > cam.w || sy > cam.h) return;
       if (type === 'area') {
         const s = this.sign(name, small, dpr), b: [number, number, number, number] = [sx - s.w / 2, sy - s.post - s.h, sx + s.w / 2, sy];
@@ -123,7 +130,7 @@ export class Labels {
         if (!out) { boxes.push(b); n++; said.add(name); this.shown.push({ box: b, e }); } g.globalAlpha = towns * fade(e, out) * Math.min(1, Math.max(0, 1 - d / max) * 12);
         g.drawImage(s.c, Math.round((b[0] - EDGE) * dpr) / dpr, Math.round((b[1] - EDGE) * dpr) / dpr, s.c.width / dpr, s.c.height / dpr); return;
       }
-      const font = FONT[type]!, w = measure(font, name), codes = type === 'station' ? codesOf(detail) : [];
+      const font = FONT[type]!, w = measure(font, name), codes = type === 'station' ? this.codesFor(e) : [];
       const pills = codes.map((c) => measure(PILL, c) + 10), side = pills.reduce((a, b) => a + b, 0), lead = type !== 'station' ? 0 : side ? side + 7 : 14;
       const pad = type === 'landmark' ? 7 : 0, half = 11, left = sx - (w + lead) / 2, b: [number, number, number, number] = [left - pad, sy - half, left + lead + w + pad, sy + half];
       if (b[0] < 4 || b[2] > cam.w - 4) return;   // no half names at the edges

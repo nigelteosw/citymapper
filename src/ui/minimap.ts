@@ -5,17 +5,17 @@ const X = 2000, Y = 20000, W = 52000, H = 31000;
 
 /** Overview of the island showing where you are looking. Click or drag to go there. */
 export class Minimap {
-  private c: HTMLCanvasElement; private img = new Image();
+  private c: HTMLCanvasElement; private g: CanvasRenderingContext2D; private img = new Image();
   constructor(c: HTMLCanvasElement, src: string, go: (x: number, y: number, drag: boolean) => void, ready: () => void) {
-    this.c = c; this.img.onload = ready; this.img.src = src;
+    this.c = c; this.g = c.getContext('2d')!; this.img.onload = ready; this.img.src = src;
     const at = (e: PointerEvent, drag: boolean) => { const r = c.getBoundingClientRect(); go(X + (e.clientX - r.left) / r.width * W, Y + H - (e.clientY - r.top) / r.height * H, drag); };
     c.onpointerdown = (e) => { c.setPointerCapture(e.pointerId); at(e, false); };
     c.onpointermove = (e) => { if (e.buttons && Math.hypot(e.movementX, e.movementY) > 0) at(e, true); };
   }
   draw(cam: Camera, dark: boolean) {
     const c = this.c, w = c.clientWidth, h = c.clientHeight, k = Math.min(devicePixelRatio, 2); if (!w) return;
-    if (c.width !== Math.round(w * k)) { c.width = Math.round(w * k); c.height = Math.round(h * k); }
-    const g = c.getContext('2d')!; g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, w, h);
+    if (c.width !== Math.round(w * k) || c.height !== Math.round(h * k)) { c.width = Math.round(w * k); c.height = Math.round(h * k); }
+    const g = this.g; g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, w, h);
     if (this.img.complete && this.img.naturalWidth) { g.drawImage(this.img, 0, 0, w, h); if (dark) { g.fillStyle = '#0a1f1ab0'; g.fillRect(0, 0, w, h); } }
     const px = (x: number) => (x - X) / W * w, py = (y: number) => (Y + H - y) / H * h, x = px(cam.cur.x), y = py(cam.cur.y);
     const ex = px(cam.eye[0]), ey = py(cam.eye[1]), reach = Math.max(16, cam.cur.dist / W * w * 1.4), a = cam.cur.yaw - Math.PI / 2, half = .42;

@@ -4,7 +4,7 @@ import { CLEAR, CROSS, held, MAN, MAN_END, RED, STAGGER, TURN, WALK } from '../.
 
 test('cars are held at a junction except during their own turn', () => {
   for (let turns = 2; turns <= 4; turns++) for (let mine = 0; mine < turns; mine++) for (const lamp of [0, 1, 7, 1825]) for (let t = 0; t < 400; t += .13) {
-    const into = (t + lamp * STAGGER) % (turns * TURN) - mine * TURN; assert.equal(held(1 + mine | turns << 3, lamp, t), into < 0 || into > TURN - CLEAR, `turn ${mine} of ${turns}, lights ${lamp}, at ${t}`);
+    const into = (t + lamp * STAGGER) % (turns * TURN) - mine * TURN; assert.equal(held(1 + mine | turns << 3, lamp, t), into < 0 || into >= TURN - CLEAR, `turn ${mine} of ${turns}, lights ${lamp}, at ${t}`);
   }
 });
 

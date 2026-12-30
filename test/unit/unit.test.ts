@@ -130,13 +130,16 @@ test('traffic keeps left, keeps to speed limits, and is fastest on expressways',
   }
   assert.ok(left > 40 && right === 0, `${left} left, ${right} right`);
 });
+test('traffic starts afresh after an empty view instead of running backwards', async () => {
+  const { nextAt } = await import('../../src/street/vehicles.ts');
+  assert.equal(nextAt(-10.5, false), 0); assert.equal(nextAt(1.25, true), .25); assert.equal(nextAt(2.4, true), 0);
+});
 
 /** A flyover running east at height 8, 10 m wide with a parapet along its north side, ramped down to the ground at x = 100. */
 const flyover = async () => {
   const { raised, Surfaces } = await import('../../src/land/surfaces.ts'), out: number[] = [];
   const v = (x: number, y: number) => ((x + 512) * 32 | ((y + 512) * 32) << 16) >>> 0, h = (z: number) => Math.round((z + 60) * 100);
   const quad = (m: number, ...p: [number, number, number][]) => { for (const [a, b, c] of [[0, 1, 2], [0, 2, 3]] as const) out.push(v(p[a]![0], p[a]![1]), v(p[b]![0], p[b]![1]), v(p[c]![0], p[c]![1]), (h(p[a]![2]) | h(p[b]![2]) << 16) >>> 0, (h(p[c]![2]) | m << 16) >>> 0, 0); };
-  quad(33, [0, 10, 0], [100, 10, 0], [100, 20, 0], [0, 20, 0]); out.length = 0;
   quad(33, [200, 10, 8], [300, 10, 8], [300, 20, 8], [200, 20, 8]); quad(33, [100, 10, .3], [200, 10, 8], [200, 20, 8], [100, 20, .3]); quad(45, [200, 20, 8], [300, 20, 8], [300, 20, 9], [200, 20, 9]);
   const s = new Surfaces(() => 0); s.add(0, 0, raised(Uint32Array.from(out))!); return s;
 };

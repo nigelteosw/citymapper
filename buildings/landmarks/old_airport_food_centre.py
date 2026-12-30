@@ -1,9 +1,8 @@
 """Old Airport Road Food Centre & Shopping Mall (Blk 51)."""
-import math
 import numpy as np
 import shapely
 from ..catalogue import landmark
-from ..kit.shapes import _beam, _cap, _edges, _parts, _quad, _wall
+from ..kit.shapes import _cap, _edges, _parts, _quad, _wall
 
 STONE, TRIM, ROOF, DARK, RED, GREEN, BLUE, YELLOW, ORANGE, TEAL = 0xf2eadb, 0xfaf5ea, 0x7c8288, 0x2f3236, 0xd94b3f, 0x45a86a, 0x3f6fc4, 0xf2cd4a, 0xef9c3a, 0x2f8f9d
 PAL = (RED, GREEN, BLUE, YELLOW, ORANGE, TEAL)

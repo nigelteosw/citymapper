@@ -2,7 +2,6 @@
 
 The satellite blurs a deep cutting between two narrow ridges into a gentle dip: Henderson Road came out 8 m too high and the hilltops either side 10 m too low.
 The heights below are read from SLA's contours, the satellite where nothing hides the ground, and the published heights of the bridges. The ground between them bends as little as it can."""
-import json
 import os
 import shutil
 import sys

@@ -9,7 +9,6 @@ import math
 import pickle
 import zlib
 from collections import Counter, defaultdict
-import geopandas as gpd
 import numpy as np
 import osmium
 import pandas as pd

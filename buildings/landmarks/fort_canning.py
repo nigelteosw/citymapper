@@ -3,7 +3,7 @@ import math
 import numpy as np
 import shapely
 from ..catalogue import landmark
-from ..kit.shapes import _cap, _lathe, _parts, _quad, _wall
+from ..kit.shapes import _lathe, _parts, _quad, _wall
 from ..kit.site import Site
 
 STONE, STONE2, TRIM, TILE, GLASS, DARK = 0xf2eadb, 0xd9d2c4, 0xfaf5ea, 0xb65b3f, 0x3c535b, 0x2f3236

@@ -3,8 +3,6 @@
 Writes data/work/audit.pkl and prints how many of each fault there are.
 
 Each road is followed along the lane a car keeps to, and each way through a junction along the curve that traffic drives."""
-import json
-import math
 import os
 import pickle
 import sys

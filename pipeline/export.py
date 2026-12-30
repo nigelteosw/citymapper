@@ -4,7 +4,6 @@ Each file keeps to one family of licences. HDB blocks and MOE's school list (Sin
 OpenStreetMap's buildings and school grounds (ODbL, share-alike); postal codes let a user join them. sources.json lists every original source.
 Positions are WGS84 longitude and latitude, except terrain.tif, which is SVY21 (EPSG:3414).
 """
-import gzip
 import hashlib
 import json
 import re

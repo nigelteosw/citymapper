@@ -56,7 +56,7 @@ async function start() {
   const saved = parse(location.hash);
   const cam = new Camera(saved ? { x: saved[0]!, y: saved[1]!, dist: saved[2]!, yaw: saved[3]!, pitch: saved[4]! } : HOME, (x, y) => terrain.at(x, y));
   const labels = new Labels($<HTMLCanvasElement>('labels'));
-  let hour = saved?.[5] ?? 10, dirty = true, running = false, last = 0, ticked = 0, resting = true, fading = false, idle = 0, frames = 0, fpsAt = 0, fps = 0;
+  let hour = Math.min(24, Math.max(0, saved?.[5] ?? 10)), dirty = true, running = false, last = 0, ticked = 0, resting = true, fading = false, idle = 0, frames = 0, fpsAt = 0, fps = 0;
   /** A phone starts without smooth edges while moving, to spare its battery, and gets them once it proves to have time to spare. */
   const pace = new Pace(!matchMedia('(pointer: coarse)').matches);
   const day = Math.floor((Date.now() - Date.UTC(new Date().getUTCFullYear(), 0, 1)) / 864e5) + 1;
@@ -67,7 +67,7 @@ async function start() {
   const time = (h: number) => `${String(Math.floor(h) % 24).padStart(2, '0')}:${String(Math.floor(h % 1 * 60 + .01)).padStart(2, '0')}`;
   const setSun = () => { r.sun = sunDirection(day, hour); $('clock').textContent = time(hour); document.documentElement.classList.toggle('night', r.sun[2] < -.02); invalidate(); };
   const [sunrise, sunset] = [[5, 1], [21, -1]].map(([h, step]) => { let t = h!; while (sunDirection(day, t)[2] < -.0145) t += step! / 120; return t; }) as [number, number];
-  const resize = () => { cam.w = innerWidth; cam.h = innerHeight; cover(); invalidate(); };
+  const resize = () => { cam.w = innerWidth; cam.h = innerHeight; cover(); void showStrip(); invalidate(); };
   /** Tell the labels which parts of the screen are under panels. True if that has changed. */
   const cover = () => {
     const was = String(labels.covered);
@@ -105,7 +105,7 @@ async function start() {
       if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); void settled(); void rails(); }
       if (moving) { idle = 0; touched = now; if (resting) { resting = false; pace.begin(); } else pace.frame(gap, r.took); r.scale = pace.scale; r.smooth = pace.sharp; }
       r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0, indoors()); document.body.classList.toggle('under', r.inside); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
-      tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
+      const flat = cam.goal.pitch > 1.4; tilt.textContent = flat ? '3D' : '2D'; tilt.title = flat ? 'Tilt the view' : 'Look straight down'; place();
       if (moving && now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
     } else if ((driving || ships?.due || railing && rail!.due) && live && now - shown > (driving ? calmly : Math.max(calmly, 30))) { shown = now; r.animate(cam); }
     if (!must && fading) fading = labels.draw(cam, r.sun[2] < 0, indoors());
@@ -148,7 +148,7 @@ async function start() {
     cam.travel(p, done); invalidate();
   }
   const visitEntry = (e: Entry) => visit({ x: e[2], y: e[3], dist: e[4] === 'area' ? 5000 : e[4] === 'subzone' ? 2200 : Math.max(420, (e[6] - terrain.at(e[2], e[3])) * 3.5), pitch: Math.min(.6, Math.max(.35, cam.goal.pitch)) });
-  addEventListener('popstate', () => { const v = parse(location.hash); if (!v) return; if (drive) park(); if (cam.walk) { surface(); street(false); } cam.travel({ x: v[0]!, y: v[1]!, dist: v[2]!, yaw: v[3]!, pitch: v[4]! }); invalidate(); });
+  addEventListener('popstate', () => { const v = parse(location.hash); if (!v) return; if (drive) park(); if (cam.walk) { surface(); street(false); } if (v[5] !== undefined) { hour = Math.min(24, Math.max(0, v[5])); hourEl.value = String(hour); setSun(); } cam.travel({ x: v[0]!, y: v[1]!, dist: v[2]!, yaw: v[3]!, pitch: v[4]! }); invalidate(); });
 
   let placing = false, sheet: '' | 'layers' | 'key' = '';
   const arm = (on: boolean) => { placing = on; canvas.classList.toggle('place', on); walkBtn.setAttribute('aria-pressed', String(on || cam.walk)); };
@@ -388,7 +388,7 @@ async function start() {
     if (farmsAsked || !m.ships || !loader.settled || cam.cur.dist > 16000) return; farmsAsked = true;
     try { const { fleet, yard, Moored } = await atSea(); r.scenery.push(Moored.farms(yard, fleet.farms)); invalidate(); } catch (e) { console.error(e); setTimeout(() => { farmsAsked = false; }, 30_000); }
   };
-  const dock = () => { if (moored) r.scenery.splice(r.scenery.indexOf(moored), 1); moored?.destroy(); ships?.destroy(); moored = ships = undefined; movers(); shipsBtn.setAttribute('aria-pressed', 'false'); invalidate(); };
+  const dock = () => { const at = moored ? r.scenery.indexOf(moored) : -1; if (at >= 0) r.scenery.splice(at, 1); moored?.destroy(); ships?.destroy(); moored = ships = undefined; movers(); shipsBtn.setAttribute('aria-pressed', 'false'); invalidate(); };
   shipsBtn.onclick = async () => {
     open(''); if (ships) return dock(); shipsBtn.disabled = true;
     try {

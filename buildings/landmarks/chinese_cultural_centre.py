@@ -1,5 +1,4 @@
 """Singapore Chinese Cultural Centre."""
-import math
 import numpy as np
 import shapely
 from ..catalogue import landmark

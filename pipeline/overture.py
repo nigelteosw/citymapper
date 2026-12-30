@@ -1,5 +1,4 @@
 """Machine-detected footprints from Overture, used only where no other source has a building."""
-import sys
 import urllib.request
 import re
 import duckdb

@@ -4,10 +4,7 @@ OSM's `layer` only says what passes over what, so it orders crossings and never 
 viaducts rise from where they meet the ground, anything crossing overhead is lifted clear of what is below, and each lift runs out along
 the ways joined to it at a drivable grade. An overpass whose approaches are not tagged as bridges therefore gets ramps instead of a dip."""
 import heapq
-import json
-import re
 from collections import Counter, defaultdict
-import geopandas as gpd
 import numpy as np
 import shapely
 from scipy.sparse import coo_matrix

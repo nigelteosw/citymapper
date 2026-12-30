@@ -1,6 +1,5 @@
 """What a driver feels: junctions that lean, steep roads, and kinks and steps where pieces of road meet. Run from pipeline/ as `python -m roads.slopes [network.pkl]`.
 Prints how many there are of each kind and where the worst lie."""
-import json
 import pickle
 import sys
 from collections import defaultdict

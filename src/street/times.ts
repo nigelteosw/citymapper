@@ -9,5 +9,5 @@ export const CROSS = 56, GO = 42, RED = 44, MAN = 45, MAN_END = 53;
 /** Whether cars must stop at time t at the lights numbered `lamp`, on a road whose turn there is `code` (1 + turn | turns << 3). */
 export function held(code: number, lamp: number, t: number): boolean {
   if (code === WALK) return (t + lamp * STAGGER) % CROSS > GO;
-  const into = (t + lamp * STAGGER) % ((code >> 3) * TURN) - ((code & 7) - 1) * TURN; return into < 0 || into > TURN - CLEAR;
+  const into = (t + lamp * STAGGER) % ((code >> 3) * TURN) - ((code & 7) - 1) * TURN; return into < 0 || into >= TURN - CLEAR;
 }

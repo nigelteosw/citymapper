@@ -1,5 +1,4 @@
 """Old Hill Street Police Station."""
-import math
 import numpy as np
 import shapely
 from ..catalogue import landmark

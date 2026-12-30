@@ -2,7 +2,6 @@
 road as the map draws it, it is moved to the nearest clear ground. Run by itself, lists any entrance in the built map that is still on a road."""
 import json
 import math
-import struct
 import sys
 import gzip
 

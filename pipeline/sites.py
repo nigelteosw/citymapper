@@ -50,7 +50,6 @@ def kind(t):
 
 
 def find_worship(B, T, keep, base, h, src):
-    import geopandas as gpd
     import pandas as pd
     import pyarrow.compute as pc
     import pyarrow.parquet as pq

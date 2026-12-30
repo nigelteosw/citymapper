@@ -157,6 +157,9 @@ fn rig(ii: u32) -> Rig {
 @vertex fn vsShade(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V { return shade(rig(ii), vi); }
 `;
 
+/** Where in the new step to start drawing: afresh after an empty view, or carrying over any lateness. */
+export const nextAt = (at: number, had: boolean) => had && at >= 1 ? (at < 2 ? at - 1 : 0) : 0;
+
 /** Moving traffic, drawn in two calls. It exists only while switched on. */
 export class Vehicles implements Layer {
   count = 0; near = 0; range = 0;
@@ -192,12 +195,12 @@ export class Vehicles implements Layer {
   advance(now: number, eye: Eye, you?: You): boolean {
     this.at += Math.min(.1, Math.max(0, now - this.last) / 1000) / TICK; this.last = now;
     if ((this.at >= 1 || !this.count) && this.coming) {   // an empty road is not worth waiting on
-      const s = this.coming; this.coming = undefined; this.at = this.at < 2 ? this.at - 1 : 0; this.count = s.count; this.near = s.near; this.range = s.range; this.ms = s.ms; this.time = s.time;
+      const s = this.coming, had = this.count > 0; this.coming = undefined; this.at = nextAt(this.at, had); this.count = s.count; this.near = s.near; this.range = s.range; this.ms = s.ms; this.time = s.time;
       if (s.count) this.r.device.queue.writeBuffer(this.cars, 0, s.buffer, 0, s.count * WORDS * 4);
       const all = new Float32Array(s.buffer, 0, s.count * WORDS); this.seen = you ? all.slice((s.count - s.near) * WORDS) : new Float32Array(0);
       this.spare = s.buffer;
     }
-    this.at = Math.min(this.at, 1); this.fine = 0;
+    this.at = Math.max(0, Math.min(this.at, 1)); this.fine = 0;
     for (let i = this.seen.length - WORDS; i >= 0 && Math.hypot(this.seen[i]! - eye.x, this.seen[i + 1]! - eye.y) < this.reach; i -= WORDS) this.fine++;
     if (!this.asked && !this.coming) { this.asked = true; const spare = this.spare; this.spare = undefined; this.worker.postMessage({ most: this.most, eye, close: you ? Math.max(120, 4.5 * eye.px / 26) : 4.5 * eye.px / 26, you, spare } satisfies Ask, spare ? [spare] : []); }
     return !!this.pipes && (this.count > 0 || !!this.coming?.count);

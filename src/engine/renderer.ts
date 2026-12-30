@@ -45,6 +45,8 @@ export class Renderer {
   took = 0;
   onStats?: () => void;
   /** Still things drawn with the city, and moving things. While the view rests, the city is drawn once and kept, and only moving things are drawn over it. */
+  /** While the view is inside something, such as a station, only that is drawn: the city above is neither seen nor paid for. */
+  indoors: ((cam: Camera) => Layer | null) | null = null; inside = false;
   readonly scenery: Layer[] = []; private moving: Layer[] = []; private held?: GPUTexture; private spare?: GPUTexture; private copied = false; private heldBind?: GPUBindGroup; private fresh = false; private blit?: GPURenderPipeline;
   /** Draw moving things in the same pass as the city, even at rest. For when the view itself never rests, as when driving. */
   whole = false;
@@ -318,6 +320,7 @@ export class Renderer {
 
   render(cam: Camera) {
     this.resize(cam); this.setup(cam);
+    const room = this.indoors?.(cam); this.inside = !!room; if (room) return this.within(cam, room);
     const enc = this.device.createCommandEncoder(), ts = this.ts, time = !!ts && !ts.busy;
     this.cull(enc, [0, ...this.staleShadows.map((i) => i + 1)], time);
     for (const i of this.staleShadows) {
@@ -340,9 +343,16 @@ export class Renderer {
     this.fresh = keep; if (keep) this.over(enc, cam, time);
     this.send(enc, time, true);
   }
+  private within(cam: Camera, room: Layer) {
+    const enc = this.device.createCommandEncoder(), rough = this.rough, out = this.ctx.getCurrentTexture().createView(), dark = this.night > .5;
+    const clear = { loadOp: 'clear' as const, clearValue: dark ? [.04, .06, .1, 1] : [.55, .7, .86, 1] };   // the sky, up the stairwells
+    const p = enc.beginRenderPass({ colorAttachments: [rough ? { ...clear, view: out, storeOp: 'store' } : { ...clear, view: this.msaa!.createView(), resolveTarget: out, storeOp: 'discard' }],
+      depthStencilAttachment: { view: (rough ? this.depth1 : this.depth)!.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
+    room.prepare(cam, this.night); room.draw(p, rough ? 'quick' : 'smooth'); p.end(); this.fresh = false; this.send(enc, false, false);
+  }
   /** Only what moves has changed since the last frame, which was of the city at rest: draw that over the kept picture. */
   animate(cam: Camera) {
-    if (!this.fresh) return this.render(cam);
+    if (!this.fresh || this.indoors?.(cam)) return this.render(cam);
     const enc = this.device.createCommandEncoder(), time = !!this.ts && !this.ts.busy; this.over(enc, cam, time, true); this.send(enc, time, false);
   }
   private over(enc: GPUCommandEncoder, cam: Camera, time: boolean, alone = false) {

@@ -88,7 +88,7 @@ async function start() {
       if (cam.walk && !cam.mount) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
       if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); void settled(); }
       if (moving) { idle = 0; if (resting) { resting = false; pace.begin(); } else pace.frame(gap, r.took); r.scale = pace.scale; r.smooth = pace.sharp; }
-      r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
+      r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0); document.body.classList.toggle('under', r.inside); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       tilt.textContent = cam.goal.pitch > 1.4 ? '3D' : '2D'; place();
       if (moving && now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
     } else if ((driving || ships?.due || rail?.due) && live && now - shown > calmly) { shown = now; r.animate(cam); }
@@ -118,19 +118,19 @@ async function start() {
   const needle = document.querySelector<SVGElement>('#north svg')!, tilt = $('tilt'), where = $('where'), bar = $('bar'), walkBtn = $('walk'), hint = $('hint');
   const walker = new Walker(cam, () => loader.tiles, (x, y) => terrain.at(x, y), surfaces); cam.floor = (x, y) => walker.floor(x, y);
   /** The spot on a road, a bridge or the ground that a pixel shows. */
-  const spot = (x: number, y: number) => { const p = surfaces.hit(cam.eye, cam.ray(x, y), cam.walk ? 400 : cam.cur.dist * 12); return p && { x: p[0], y: p[1], z: p[2], deck: p[2] > terrain.at(p[0], p[1]) + .7 }; };
+  const spot = (x: number, y: number) => { const room = walker.space; if (cam.walk && room?.under(cam.goal.x, cam.goal.y, walker.feet)) { const q = rail?.inside?.plan.hit(cam.eye, cam.ray(x, y)); return q ? { x: q[0], y: q[1], z: q[2], deck: false } : null; } const p = surfaces.hit(cam.eye, cam.ray(x, y), cam.walk ? 400 : cam.cur.dist * 12); return p && { x: p[0], y: p[1], z: p[2], deck: p[2] > terrain.at(p[0], p[1]) + .7 }; };
   let hintTimer = 0;
   const say = (text: string, ms = 5000) => { clearTimeout(hintTimer); hint.textContent = text; hint.hidden = !text; if (ms) hintTimer = window.setTimeout(() => { hint.hidden = true; }, ms); };
   const touch = matchMedia('(pointer: coarse)').matches;
 
   // --- getting around. Each trip is a history entry, so the browser's Back button returns to the last view.
   function visit(p: Partial<Pose>, done?: () => void) {
-    if (drive) park(); if (cam.walk) { street(false); Object.assign(cam.goal, { dist: 300, pitch: .5 }); Object.assign(cam.cur, cam.goal); }
+    if (drive) park(); if (cam.walk) { surface(); street(false); Object.assign(cam.goal, { dist: 300, pitch: .5 }); Object.assign(cam.cur, cam.goal); }
     save(); const g = cam.goal; history.pushState(null, '', '#' + [p.x ?? g.x, p.y ?? g.y, p.dist ?? g.dist, p.yaw ?? g.yaw, p.pitch ?? g.pitch, hour].map((v) => +v.toFixed(3)).join(','));
     cam.travel(p, done); invalidate();
   }
   const visitEntry = (e: Entry) => visit({ x: e[2], y: e[3], dist: e[4] === 'area' ? 5000 : e[4] === 'subzone' ? 2200 : Math.max(420, (e[6] - terrain.at(e[2], e[3])) * 3.5), pitch: Math.min(.6, Math.max(.35, cam.goal.pitch)) });
-  addEventListener('popstate', () => { const v = parse(location.hash); if (!v) return; if (drive) park(); if (cam.walk) street(false); cam.travel({ x: v[0]!, y: v[1]!, dist: v[2]!, yaw: v[3]!, pitch: v[4]! }); invalidate(); });
+  addEventListener('popstate', () => { const v = parse(location.hash); if (!v) return; if (drive) park(); if (cam.walk) { surface(); street(false); } cam.travel({ x: v[0]!, y: v[1]!, dist: v[2]!, yaw: v[3]!, pitch: v[4]! }); invalidate(); });
 
   let placing = false, sheet: '' | 'layers' | 'key' = '';
   const arm = (on: boolean) => { placing = on; canvas.classList.toggle('place', on); walkBtn.setAttribute('aria-pressed', String(on || cam.walk)); };
@@ -145,7 +145,7 @@ async function start() {
       say(touch ? 'Tap a spot to walk there. Drag to look around.' : 'Click a spot to walk there, or use W A S D. Drag to look, hold Shift to run, Esc to leave.', 8000);
     }); invalidate();
   }
-  const leave = () => { if (drive) { park(); cam.travel({ dist: 420, pitch: .5 }); invalidate(); } else if (placing) { arm(false); say('', 0); } else if (cam.walk) { street(false); cam.interrupt(); Object.assign(cam.goal, { dist: 40, pitch: .12 }); Object.assign(cam.cur, cam.goal); cam.travel({ dist: 700, pitch: .55 }); invalidate(); } };
+  const leave = () => { if (drive) { park(); cam.travel({ dist: 420, pitch: .5 }); invalidate(); } else if (placing) { arm(false); say('', 0); } else if (cam.walk) { surface(); street(false); cam.interrupt(); Object.assign(cam.goal, { dist: 40, pitch: .12 }); Object.assign(cam.cur, cam.goal); cam.travel({ dist: 700, pitch: .55 }); invalidate(); } };
   // --- driving. The code is fetched the first time; traffic comes on with it, and goes off again if it was off before.
   let drive: Drive | undefined, guest = false; const driveBtn = $<HTMLButtonElement>('drive'); driveBtn.hidden = !m.streets;
   const park = () => {
@@ -153,7 +153,7 @@ async function start() {
     Object.assign(cam.goal, { x, y, yaw, dist: 40, pitch: .2 }); Object.assign(cam.cur, cam.goal); cam.rise = cam.lift = 0; invalidate();
   };
   driveBtn.onclick = async () => {
-    if (drive) return leave(); driveBtn.disabled = true; const on = cam.walk, from = { x: cam.goal.x, y: cam.goal.y, yaw: cam.goal.yaw, z: on ? walker.feet : undefined }; say('Getting the car ready…', 0); open(''); arm(false);
+    if (drive) return leave(); surface(); driveBtn.disabled = true; const on = cam.walk, from = { x: cam.goal.x, y: cam.goal.y, yaw: cam.goal.yaw, z: on ? walker.feet : undefined }; say('Getting the car ready…', 0); open(''); arm(false);
     try {
       const [{ Drive }, { decode }, raw] = await Promise.all([import('./drive/drive.ts'), import('./street/traffic.ts'), fetchGz(cityUrl('traffic.bin', m.streets!.traffic), (b) => b)]), net = decode(raw), { Roads } = await import('./land/roads.ts'), at = new Roads(net).lane(from.x, from.y, from.yaw, from.z); if (!at) throw new Error('no road');
       if (on) street(false); save(); await new Promise<void>((done) => { cam.travel({ x: at.x, y: at.y, yaw: cam.cur.yaw + Math.atan2(Math.sin(at.yaw - cam.cur.yaw), Math.cos(at.yaw - cam.cur.yaw)), dist: 40, pitch: .3 }, done); invalidate(); setTimeout(done, 6000); });
@@ -345,15 +345,20 @@ async function start() {
   }
   // --- at sea. Fish farms are part of the city and come with the lamps. Ships are fetched when switched on, and dropped when switched off.
   // --- rail. Loaded on request; above-ground trains run on the solved track, underground lines appear as a cutaway with their trains.
+  /** Below the street in a station: back up to the nearest way out. */
+  const surface = () => {
+    const room = rail?.inside, g = cam.goal; if (!cam.walk || !room?.plan.under(g.x, g.y, walker.feet)) return;
+    const [x, y] = room.plan.doorstep(g.x, g.y); walker.stop(); walker.land(x, y); Object.assign(g, { x, y }); Object.assign(cam.cur, g); cam.rise = cam.lift = 0; clear = false; invalidate();
+  };
   const railBtn = $<HTMLButtonElement>('rail'); railBtn.hidden = !m.rail; let rail: Rail | undefined;
   railBtn.onclick = async () => {
     open('');
-    if (rail) { r.scenery.splice(r.scenery.indexOf(rail.still), 1); rail.destroy(); rail = undefined; movers(); railBtn.setAttribute('aria-pressed', 'false'); invalidate(); return; }
+    if (rail) { surface(); r.scenery.splice(r.scenery.indexOf(rail.still), 1); rail.destroy(); rail = undefined; movers(); railBtn.setAttribute('aria-pressed', 'false'); invalidate(); return; }
     railBtn.disabled = true;
     try {
       const { Rail: Layer } = await import('./rail/rail.ts');
       const data = await fetchGzJson<RailData>(cityUrl('rail.bin', m.rail!));
-      rail = new Layer(r, data, invalidate); r.scenery.push(rail.still); movers(); railBtn.setAttribute('aria-pressed', 'true');
+      rail = new Layer(r, data, invalidate, { walker, ground: (x, y) => terrain.at(x, y) }); r.scenery.push(rail.still); movers(); railBtn.setAttribute('aria-pressed', 'true');
       say('Trains, tunnels and station exits are on.', 8000); invalidate();
     } catch (e) { console.error(e); say('The rail layer could not be loaded. Check your connection and try again.'); }
     railBtn.disabled = false;

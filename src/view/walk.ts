@@ -2,6 +2,15 @@ import type { Camera } from './camera.ts';
 import type { Surfaces } from '../land/surfaces.ts';
 
 /** `key` tells tiles apart; the walls of one tile may come in several of these. */
+/** A place with floors and walls of its own, such as a station below the street. */
+export interface Space {
+  /** Height after walking a straight line; NaN if it forbids that; undefined if it is the street's business. */
+  tread(ax: number, ay: number, bx: number, by: number, z: number): number | undefined;
+  floor(x: number, y: number, z: number): number;
+  /** Below the street, where buildings above count for nothing. */
+  under(x: number, y: number, z: number): boolean;
+  walls(z: number): [number, number, number, number][];
+}
 export interface TileWalls { x: number; y: number; key: number; walls: Uint32Array }
 /** x0, y0, x1, y1, building key, bottom, top, and how high the ground is at its middle */
 type Seg = [number, number, number, number, number, number, number, number];
@@ -12,6 +21,7 @@ const BODY = .6, NEAR = 140, UP = .6, DOWN = 1, HEAD = 1.9;
 export class Walker {
   /** Height of what is underfoot. */
   feet = NaN;
+  space: Space | null = null;
   private near: Seg[] = []; private segs: Seg[] = []; private level = NaN; private at: [number, number, number] = [NaN, NaN, 0];
   private cam: Camera; private tiles: () => TileWalls[]; private ground: (x: number, y: number) => number; private surfaces: Surfaces | null;
   private target: [number, number, number] | null = null;
@@ -55,10 +65,10 @@ export class Walker {
     return [x, y];
   }
   /** Step out of a building that arrived after you did. Only for use when every wall nearby is here. */
-  settle() { const g = this.cam.goal; this.land(g.x, g.y, this.feet); if (this.surfaces?.at(g.x, g.y, this.feet).deck) return; this.gather(g.x, g.y); if (this.inside(g.x, g.y)) [g.x, g.y] = this.open(g.x, g.y); }
+  settle() { const g = this.cam.goal; if (this.space?.under(g.x, g.y, this.feet)) return; this.land(g.x, g.y, this.feet); if (this.surfaces?.at(g.x, g.y, this.feet).deck) return; this.gather(g.x, g.y); if (this.inside(g.x, g.y)) [g.x, g.y] = this.open(g.x, g.y); }
   /** Push a body of radius r out of any wall it touches. Third value counts contacts. */
   private push(x: number, y: number, r: number): [number, number, number] {
-    let hits = 0; const sides = this.surfaces && this.feet > -99 ? this.surfaces.sides(x, y, this.feet, r) : [];
+    let hits = 0; const sides = [...(this.surfaces && this.feet > -99 ? this.surfaces.sides(x, y, this.feet, r) : []), ...(this.space?.walls(this.feet) ?? [])];
     for (const [x0, y0, x1, y1] of sides.length ? [...this.segs, ...sides] : this.segs) {
       const dx = x1 - x0, dy = y1 - y0, t = Math.min(1, Math.max(0, ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy || 1)));
       const ex = x - x0 - dx * t, ey = y - y0 - dy * t, d = Math.hypot(ex, ey);
@@ -67,11 +77,12 @@ export class Walker {
     return [x, y, hits];
   }
   /** Stand at a point: on the surface at about height z, or on the ground if none is given. */
-  land(x: number, y: number, z = NaN) { this.feet = Number.isNaN(z) || !this.surfaces ? this.ground(x, y) : this.surfaces.at(x, y, z, 1).z; }
+  land(x: number, y: number, z = NaN) { const own = this.space && !Number.isNaN(z) ? this.space.floor(x, y, z) : NaN; this.feet = !Number.isNaN(own) ? own : Number.isNaN(z) || !this.surfaces ? this.ground(x, y) : this.surfaces.at(x, y, z, 1).z; }
   /** Height of the floor for an eye that trails a little behind the feet, so may be cutting a corner over a drop. */
-  floor(x: number, y: number): number { if (!this.surfaces || Number.isNaN(this.feet)) return this.ground(x, y); const z = this.surfaces.at(x, y, this.feet, 1.5).z; return z < this.feet - 1.5 ? this.feet : z; }
+  floor(x: number, y: number): number { const own = this.space && !Number.isNaN(this.feet) ? this.space.floor(x, y, this.feet) : NaN; if (!Number.isNaN(own)) return own; if (!this.surfaces || Number.isNaN(this.feet)) return this.ground(x, y); const z = this.surfaces.at(x, y, this.feet, 1.5).z; return z < this.feet - 1.5 ? this.feet : z; }
   /** Walk the floor from one point to another, up and down stairs and ramps. The height at the end, or NaN if there is a drop, a step too high or too little headroom on the way. */
   private tread(ax: number, ay: number, bx: number, by: number): number {
+    const own = this.space?.tread(ax, ay, bx, by, this.feet); if (own !== undefined) return own;
     const s = this.surfaces; if (!s) return this.ground(bx, by); if (Number.isNaN(this.feet)) this.land(ax, ay);
     let z = this.feet; const n = Math.ceil(Math.hypot(bx - ax, by - ay) / .12), raised = s.at(ax, ay, z).deck;
     for (let i = 1; i <= n; i++) { const x = ax + (bx - ax) * i / n, y = ay + (by - ay) * i / n, f = s.at(x, y, z, UP); if (raised && z - f.z > DOWN || s.over(x, y, f.z, UP) < f.z + HEAD) return NaN; z = f.z; }
@@ -82,11 +93,12 @@ export class Walker {
     const g = this.cam.goal, sx = g.x, sy = g.y, n = Math.max(1, Math.ceil(Math.hypot(dx, dy) / (BODY * .8)));
     this.gather(g.x, g.y);
     for (let i = 0; i < n; i++) {
-      let [x, y] = this.push(g.x + dx / n, g.y + dy / n, BODY); let c: number; [x, y, c] = this.push(x, y, BODY * .98);
-      if (c > 1 || this.crosses(g.x, g.y, x, y)) break;
+      const deep = !!this.space?.under(g.x, g.y, this.feet), bump = (p: number, q: number) => !deep && (this.push(p, q, BODY * .98)[2] > 0 || this.crosses(g.x, g.y, p, q));
+      let x = g.x + dx / n, y = g.y + dy / n;
+      if (!deep) { [x, y] = this.push(x, y, BODY); let c: number; [x, y, c] = this.push(x, y, BODY * .98); if (c > 1 || this.crosses(g.x, g.y, x, y)) break; }
       let z = this.tread(g.x, g.y, x, y);
       for (const a of Number.isNaN(z) ? [.5, -.5, 1, -1, 1.4, -1.4] : []) {
-        const u = x - g.x, v = y - g.y, k = Math.cos(a), c = Math.cos(a) * k, s = Math.sin(a) * k, p = g.x + u * c - v * s, q = g.y + u * s + v * c; z = this.push(p, q, BODY * .98)[2] || this.crosses(g.x, g.y, p, q) ? NaN : this.tread(g.x, g.y, p, q);
+        const u = x - g.x, v = y - g.y, k = Math.cos(a), c = Math.cos(a) * k, s = Math.sin(a) * k, p = g.x + u * c - v * s, q = g.y + u * s + v * c; z = bump(p, q) ? NaN : this.tread(g.x, g.y, p, q);
         if (!Number.isNaN(z)) { x = p; y = q; break; }
       }
       if (Number.isNaN(z)) break;

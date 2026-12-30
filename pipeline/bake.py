@@ -203,7 +203,7 @@ def init():
     DM = np.r_[[d[0] for d in G['decks']], SX['mat']]; global DI, MT, SP; DI = np.r_[np.array([d[2] for d in G['decks']], 'u4'), np.zeros(len(SX['mat']), 'u4')]; global FAR; FAR = np.r_[np.zeros(len(G['decks']), bool), SX['far']]
     MT = np.floor((G['marks'][0].mean(1) - [X0, Y0]) / TILE).astype(int); SP = list(sites.bridges(SX['named'], TERR)); D = np.concatenate([np.array([d[1] for d in G['decks']]), SX['tris']]); G['D'] = D
     DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
-    PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
+    PI = np.concatenate([np.array(G['piers']), SX['posts']]); TR = G['trees']; TR = TR[away_from_exits(TR[:, :2])]; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
     shapely.prepare(G['SG'])
     global ROOT_, TOP; ROOT_ = np.where(B.parent.values >= 0, B.parent.values, np.arange(len(B))); TOP = np.zeros(len(B)); np.maximum.at(TOP, ROOT_, np.where(B.keep.values, B.h.values, 0))      # the building each part belongs to, and how high that is
     global HO; HO = shapely.STRtree(G['holes'])
@@ -214,6 +214,13 @@ def init():
 def solid(material, c):
     """Whether a tall building has small windows in a wall of its mapped colour, not a glass front. With no material mapped, only a warm colour is taken for stone. Pale metal is cladding."""
     return material in ('stone', 'concrete', 'brick', 'granite', 'marble', 'plaster', 'tiles') or material in (None, 'metal') and (c >> 16) - (c & 255) >= 12 or material == 'metal' and min(c >> 16, c >> 8 & 255) > 185 and (c & 255) - (c >> 16) < 15
+
+
+def away_from_exits(xy, clear=4.5):
+    """Which of these places are clear of every station exit, where a canopy and the stairs down stand."""
+    ex = gpd.read_file(f'{RAW}/mrt_exits.geojson').to_crs(CRS); tree = shapely.STRtree(shapely.points(shapely.get_coordinates(ex.geometry.values)))
+    ok = np.ones(len(xy), bool); ok[tree.query(shapely.points(xy), predicate='dwithin', distance=clear)[0]] = False
+    return ok
 
 
 def bake(ij):

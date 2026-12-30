@@ -10,6 +10,8 @@ export interface Space {
   /** Below the street, where buildings above count for nothing. */
   under(x: number, y: number, z: number): boolean;
   walls(z: number): [number, number, number, number][];
+  /** The points to walk by for a click along a way up or down; null for an ordinary click. */
+  along(x: number, y: number, z: number, eye: readonly number[], dir: readonly number[]): [number, number][] | null;
 }
 export interface TileWalls { x: number; y: number; key: number; walls: Uint32Array }
 /** x0, y0, x1, y1, building key, bottom, top, and how high the ground is at its middle */
@@ -24,7 +26,7 @@ export class Walker {
   space: Space | null = null;
   private near: Seg[] = []; private segs: Seg[] = []; private level = NaN; private at: [number, number, number] = [NaN, NaN, 0];
   private cam: Camera; private tiles: () => TileWalls[]; private ground: (x: number, y: number) => number; private surfaces: Surfaces | null;
-  private target: [number, number, number] | null = null;
+  private target: [number, number, number] | null = null; private next: [number, number][] = [];
   constructor(cam: Camera, tiles: () => TileWalls[], ground: (x: number, y: number) => number, surfaces: Surfaces | null = null) { this.cam = cam; this.tiles = tiles; this.ground = ground; this.surfaces = surfaces; }
 
   private gather(x: number, y: number) {
@@ -111,13 +113,17 @@ export class Walker {
     return this.segs.some(([x0, y0, x1, y1]) => side(ax, ay, bx, by, x0, y0) * side(ax, ay, bx, by, x1, y1) < 0 && side(x0, y0, x1, y1, ax, ay) * side(x0, y0, x1, y1, bx, by) < 0);
   }
   /** Walk toward a point chosen with a click. */
-  goTo(x: number, y: number) { const d = Math.hypot(x - this.cam.goal.x, y - this.cam.goal.y); this.target = [x, y, Math.min(45, Math.max(5, d / 1.3))]; }
-  stop() { this.target = null; }
+  goTo(x: number, y: number) { this.next = []; this.head(x, y); }
+  /** Walk by several points in turn. */
+  route([first, ...rest]: [number, number][]) { if (!first) return; this.next = rest; this.head(...first); }
+  private head(x: number, y: number) { const d = Math.hypot(x - this.cam.goal.x, y - this.cam.goal.y); this.target = [x, y, Math.min(45, Math.max(5, d / 1.3))]; }
+  stop() { this.target = null; this.next = []; }
   /** Advance a click-to-walk; true while under way. */
   tick(dt: number): boolean {
     const t = this.target; if (!t) return false;
     const g = this.cam.goal, dx = t[0] - g.x, dy = t[1] - g.y, d = Math.hypot(dx, dy), s = Math.min(d, t[2] * dt);
-    if (d < .3 || this.move(dx / d * s, dy / d * s) < s * .15) this.target = null;
+    if (d < .3) { this.target = null; const n = this.next.shift(); if (n) this.head(...n); }
+    else if (this.move(dx / d * s, dy / d * s) < s * .15) this.stop();
     return this.target !== null;
   }
 }

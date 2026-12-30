@@ -237,7 +237,11 @@ async function start() {
   bindControls(canvas, cam, walker, invalidate, async (x, y) => {
     if (drive) return;
     if (placing) { const p = spot(x, y); if (p) land(p); else say('That is the sky. Pick a spot on the ground.', 0); return; }
-    if (cam.walk) { const p = spot(x, y); if (p) { walker.goTo(p.x, p.y); invalidate(); } return; }
+    if (cam.walk) {
+      const way = walker.space?.along(cam.goal.x, cam.goal.y, walker.feet, cam.eye, cam.ray(x, y)), p = way ? null : spot(x, y);
+      if (way) walker.route(way); else if (p) walker.goTo(p.x, p.y);
+      invalidate(); return;
+    }
     const at = cam.hit(x, y);
     const l = labels.hit(x, y); if (l) return visitEntry(l);
     await choose(await r.pick(cam, x, y), at);

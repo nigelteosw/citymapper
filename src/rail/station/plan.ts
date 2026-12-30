@@ -139,6 +139,31 @@ export class Plan {
     }
     return out;
   }
+  /** A click that looks along a flight of stairs or an escalator means: go to its other end. The points to walk by, or null for an ordinary
+   * click. A click ray meets the ground short of anything below it, so without this a walker stops part way down, with no way on by tap. */
+  along(x: number, y: number, z: number, eye: readonly number[], dir: readonly number[]): [number, number][] | null {
+    const [u, v] = toLocal(this.site, x, y), [eu, ev] = toLocal(this.site, eye[0]!, eye[1]!), [au, av] = toLocal(this.site, eye[0]! + dir[0]!, eye[1]! + dir[1]!), du = au - eu, dv = av - ev;
+    const on = this.at(u, v, z).ramp;
+    if (on) return [this.beyond(on, du * (on.to - on.from) > 0 ? on.to : on.from)];
+    for (let t = .3; t < 40; t += .25) {
+      const p = eu + du * t, q = ev + dv * t, h = eye[2]! + dir[2]! * t;
+      for (const r of this.ramps) {
+        if (q < r.v0 || q > r.v1 || (p - r.from) * (p - r.to) > 0) continue;
+        const s = r.z0 + (r.z1 - r.z0) * (p - r.from) / (r.to - r.from); if (h > s + .3 || h < s - 1.5) continue;
+        // from whichever end is on the walker's floor
+        const [end, other] = Math.abs(z - r.z0) < 1 ? [r.from, r.to] : [r.to, r.from], endZ = end === r.from ? r.z0 : r.z1, o = Math.sign(end - other), mid = (r.v0 + r.v1) / 2;
+        if (Math.abs(z - endZ) > 1 || (u - end) * o < -12 || Math.hypot(u - end, v - mid) > 30) continue;
+        const via: [number, number][] = [];
+        // from beside the stairs, come round to their open end first
+        if ((u - end) * o < 1.8 && Math.abs(v - mid) > HALF - BODY) via.push(toWorld(this.site, end + o * 2.5, v < mid ? Math.min(v, r.v0 - 1) : Math.max(v, r.v1 + 1)));
+        via.push(toWorld(this.site, end + o * (r.exit >= 0 && end === r.to ? 1.8 : .8), mid), this.beyond(r, other));
+        return via;
+      }
+    }
+    return null;
+  }
+  /** Just past one end of a flight. */
+  private beyond(r: Ramp, end: number): [number, number] { return toWorld(this.site, end + Math.sign(end - (end === r.to ? r.from : r.to)) * 1.5, (r.v0 + r.v1) / 2); }
   /** Where a ray first meets a floor or flight below the eye: a spot to walk to. */
   hit(eye: readonly number[], dir: readonly number[], far = 60): [number, number, number] | null {
     let [pu, pv] = toLocal(this.site, eye[0]!, eye[1]!), pz = eye[2]!;

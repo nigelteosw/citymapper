@@ -286,9 +286,10 @@ export class Renderer {
     const stale = want.map((_, i) => i).filter((i) => want[i]!.key !== this.maps[i]?.key).sort((a, b) => (this.maps[a]?.at ?? -1) - (this.maps[b]?.at ?? -1));
     this.staleShadows = this.maps.length ? stale.slice(0, 1) : stale;
     this.pending = stale.length > this.staleShadows.length;
-    for (const i of this.staleShadows) {
-      const w = want[i]!; this.maps[i] = w;
-      const { r, c, L } = w, side = norm(cross(Math.abs(L[2]) > .98 ? [0, 1, 0] : [0, 0, 1], L)), top = cross(L, side), rot = viewRotation(side, top, [-L[0], -L[1], -L[2]]), tex = 2 * r / SHADOW_SIZE;
+    for (const i of this.staleShadows) this.maps[i] = want[i]!;
+    // the matrices follow the eye every frame even when the maps themselves are kept
+    for (let i = 0; i < want.length; i++) {
+      const { r, c, L } = want[i]!, side = norm(cross(Math.abs(L[2]) > .98 ? [0, 1, 0] : [0, 0, 1], L)), top = cross(L, side), rot = viewRotation(side, top, [-L[0], -L[1], -L[2]]), tex = 2 * r / SHADOW_SIZE;
       const snap = (v: Vec3) => Math.floor(dot(c, v) / tex) * tex - dot(eye, v), depth = r + 700;
       const t = Float64Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -snap(side), -snap(top), -(dot(c, L) - dot(eye, L)), 1);
       const vp = mul(mul(ortho(r, depth), t), rot);

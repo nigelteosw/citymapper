@@ -300,9 +300,9 @@ B = gpd.read_parquet(f'{WORK}/buildings.parquet').reset_index(drop=True); solid 
 BT = shapely.STRtree(B.geometry.values[solid]); roofs = shapely.STRtree(B.geometry.values[B.keep.values & (B.kind.values == 'roof')])
 nw = 0; LANES = shapely.STRtree([shapely.buffer(r[0], r[1] + .5, cap_style='flat') for r in passages.roads() if not r[3] and r[2][:, 2].min() < T(*r[2][0, :2]) + 2.5])      # main roads on the ground: a roof this low ends at the kerb
 for i, t in enumerate(lt):
-    if i in use or t.get('covered') != 'yes' or t.get('highway') not in ('footway', 'path', 'pedestrian') or buried(t) or yes(t, 'bridge') or raised(t): continue
+    if i in use or t.get('covered') != 'yes' or t.get('highway') not in ('footway', 'path', 'pedestrian') or t.get('footway') == 'crossing' or buried(t) or yes(t, 'bridge') or raised(t): continue
     g = geo[i]; hit = np.r_[BT.geometries[BT.query(g, predicate='intersects')], roofs.geometries[roofs.query(g, predicate='intersects')]]
-    lanes = LANES.geometries[LANES.query(g, predicate='intersects')]
+    lanes = np.r_[LANES.geometries[LANES.query(g, predicate='intersects')], KERB.geometries[KERB.query(g, predicate='intersects')]]
     if len(lanes): g = shapely.difference(g, shapely.union_all(lanes))
     if len(hit): g = shapely.difference(g, shapely.union_all(shapely.buffer(hit, .3)))
     for g in shapely.get_parts(g):

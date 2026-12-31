@@ -14,10 +14,34 @@ import re
 from collections import defaultdict
 
 import numpy as np
+import shapely
 from common import OUT, WORK, Terrain
 
 RAIL_BIN = f'{OUT}/rail.bin'
 LRT_LINES = {'BP', 'SK', 'PG'}
+_ROADS = None
+
+
+def clear_of_roads(geom, z0, z1):
+    """Subtract surface/raised road lanes whose clearance envelope intersects [z0, z1]."""
+    global _ROADS
+    if _ROADS is None:
+        try:
+            from roads import passages
+            R = passages.roads()
+            _ROADS = (R, shapely.STRtree([r[0] for r in R]))
+        except Exception:
+            _ROADS = ([], None)
+    R, tree = _ROADS
+    if tree is None:
+        return geom
+    cut = [
+        shapely.buffer(line, R[k][1] + 1.2, cap_style='flat')
+        for k in tree.query(geom.buffer(12), predicate='intersects')
+        for line in (R[k][0], R[k][4])
+        if not R[k][3] and R[k][2][:, 2].min() + 0.5 < z1 and R[k][2][:, 2].max() + 4.8 > z0
+    ]
+    return shapely.make_valid(shapely.difference(geom, shapely.union_all(cut))) if cut else geom
 
 
 def slugify(name):
@@ -224,6 +248,19 @@ class MeshBuilder:
             for i in range(n):
                 self.add_tri(bc, pts0[(i + 1) % n], pts0[i], rgb)
 
+    def extrude_poly(self, poly, z0, z1, wall_rgb, top_rgb=None):
+        """Extrude a 2D shapely Polygon from z0 to z1 with outer walls and a flat roof."""
+        poly = shapely.geometry.polygon.orient(poly, 1.0)
+        coords = list(poly.exterior.coords)
+        for i in range(len(coords) - 1):
+            a, b = coords[i], coords[i + 1]
+            self.quad((a[0], a[1], z0), (b[0], b[1], z0), (b[0], b[1], z1), (a[0], a[1], z1), wall_rgb)
+        c = poly.representative_point()
+        trgb = top_rgb if top_rgb is not None else wall_rgb
+        for i in range(len(coords) - 1):
+            a, b = coords[i], coords[i + 1]
+            self.add_tri((c.x, c.y, z1), (a[0], a[1], z1), (b[0], b[1], z1), trgb)
+
     def export(self, first_index):
         parts, arrays = [], []
         at = first_index
@@ -355,7 +392,7 @@ def build_elevated_group(mb, g, style, T):
         mb.quad(pt_at(k, -1.0, -deck_d), pt_at(k, 1.0, -deck_d), pt_at(k + 1, 1.0, -deck_d), pt_at(k + 1, -1.0, -deck_d), conc_c)
         mb.quad(pt_at(k, -0.85, 0.85), pt_at(k + 1, -0.85, 0.85), pt_at(k + 1, 0.85, 0.85), pt_at(k, 0.85, 0.85), plat_c)
 
-    # 2. Concourse box below the middle third of the station + viaduct piers outside it
+    # 2. Concourse hall(s) below the middle of the station, split clear of any road passing underneath, plus viaduct piers
     c0, c1 = int(n_seg * 0.25), int(n_seg * 0.75)
     mid_k = n_seg // 2
     mcx, mcy, mz, myaw, _, _, mhalf, _ = frames[mid_k]
@@ -366,14 +403,26 @@ def build_elevated_group(mb, g, style, T):
         c_wid = mhalf * (1.55 if not lrt else 1.35)
         c_z0 = gz - 0.5
         c_z1 = deck_bot
-        mb.box(mcx, mcy, c_z0, c_z1, c_len, c_wid, myaw, wall_c, conc_c)
-        # Glazed / dark louvre upper band on concourse
+        ca, sa = math.cos(myaw), math.sin(myaw)
+        lx, ly = -sa, ca
+        hl, hw = c_len * 0.5, c_wid * 0.5
+        foot = shapely.Polygon([
+            (mcx + ca * u + lx * v, mcy + sa * u + ly * v)
+            for u, v in ((-hl, -hw), (hl, -hw), (hl, hw), (-hl, hw))
+        ])
+        band_c = 0x5c7474 if fam in ('slab', 'arch', 'ship', 'lrt-hub') else 0x545a58
         band_z0 = c_z0 + (c_z1 - c_z0) * 0.62
-        mb.box(mcx, mcy, band_z0, c_z1 - 0.25, c_len + 0.16, c_wid + 0.16, myaw, 0x5c7474 if fam in ('slab', 'arch', 'ship', 'lrt-hub') else 0x545a58)
-        # Eunos sage-green low concourse canopy
-        if fam == 'malay' and 'canopy' in style:
-            mb.box(mcx, mcy, gz + 3.4, gz + 3.85, c_len + 6.0, c_wid + 6.5, myaw, style['canopy'])
-        # Piers along the viaduct outside the concourse
+        for piece in shapely.get_parts(clear_of_roads(foot, c_z0, c_z1)):
+            if piece.geom_type != 'Polygon' or piece.area < 25.0:
+                continue
+            mb.extrude_poly(piece, c_z0, band_z0, wall_c, conc_c)
+            mb.extrude_poly(piece, band_z0, c_z1 - 0.25, band_c, conc_c)
+            mb.extrude_poly(piece, c_z1 - 0.25, c_z1, wall_c, conc_c)
+            if fam == 'malay' and 'canopy' in style:
+                for cp in shapely.get_parts(clear_of_roads(piece.buffer(3.0), gz + 3.4, gz + 3.85)):
+                    if cp.geom_type == 'Polygon' and cp.area > 5.0:
+                        mb.extrude_poly(cp, gz + 3.4, gz + 3.85, style['canopy'])
+        # Piers along the viaduct outside the concourse, kept clear of road lanes
         for k in range(1, n_seg, 3):
             if c0 <= k <= c1:
                 continue
@@ -382,7 +431,10 @@ def build_elevated_group(mb, g, style, T):
             if pz - deck_d - pgz < 1.5:
                 continue
             for s_off in ((-0.45, 0.45) if not lrt else (0.0,)):
-                mb.box(px + plx * (s_off * phalf), py + ply * (s_off * phalf), pgz - 0.5, pz - deck_d, 1.3, 1.3, pyaw, pier_c)
+                qx, qy = px + plx * (s_off * phalf), py + ply * (s_off * phalf)
+                if clear_of_roads(shapely.Point(qx, qy).buffer(0.75), pgz - 0.5, pz - deck_d).area < 1.0:
+                    continue
+                mb.box(qx, qy, pgz - 0.5, pz - deck_d, 1.3, 1.3, pyaw, pier_c)
 
     # 3. Architectural roof by family
     def sweep_profile(profile_fn, v_steps=10, eave_scale=1.08, end_caps=False, cap_rgb=None):

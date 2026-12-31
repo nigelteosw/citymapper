@@ -8,6 +8,7 @@ import re
 
 import numpy as np
 import shapely
+import shapely.ops
 from common import NX, NY, TILE, WORK, X0, Y0, to_wgs
 
 STATION = {'train_station', 'station'}
@@ -133,6 +134,30 @@ class Stations:
         """Which of these places are clear of every station's roof/pavilions and of its ways in."""
         P = shapely.points(xy); ok = np.ones(len(xy), bool)
         for things, far in ((self.over, 0), ([shapely.Point(e[2], e[3]) for s in self.list for e in s['exits'] if e[1] != 'door'], 5), (mouths(), 1.5)):
+            non_empty = [g for g in things if not g.is_empty]
+            if non_empty: ok[shapely.STRtree(non_empty).query(P, predicate='dwithin', distance=far)[0]] = False
+        return ok
+
+    def clear_walkways(self, xy):
+        """Which walkway/footbridge/stair points are clear of every station shell, its exits, and elevated station access bridges."""
+        if not len(xy): return np.ones(0, bool)
+        P = shapely.points(xy); ok = np.ones(len(xy), bool)
+        links = []
+        for s, ov in zip(self.list, self.over):
+            if ov.is_empty or not s.get('pads'): continue
+            for e in s['exits']:
+                if e[1] == 'door': continue
+                ep = shapely.Point(e[2], e[3])
+                d = ov.distance(ep)
+                if 0 < d < 45:
+                    a, b = shapely.ops.nearest_points(ov, ep)
+                    links.append(shapely.LineString([a, b]).buffer(4.5))
+        for things, far in (
+            (self.over, 1.5),
+            ([shapely.Point(e[2], e[3]) for s in self.list for e in s['exits'] if e[1] != 'door'], 6.0),
+            (mouths(), 2.5),
+            (links, 0.0),
+        ):
             non_empty = [g for g in things if not g.is_empty]
             if non_empty: ok[shapely.STRtree(non_empty).query(P, predicate='dwithin', distance=far)[0]] = False
         return ok

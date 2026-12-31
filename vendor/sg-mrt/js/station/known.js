@@ -46,7 +46,8 @@ export const KNOWN = {
   'gul-circle': { yc: { EW: 7 } }, // the hall is on Level 2, under both platforms, with a bridge on each side (data/audit/EW.json)
   // one hall at street level serves both the North East Line and the light rail
   sengkang: { share: { SK: 'NE' }, banks: { NE: { sets: [['E', 'S', 'E'], ['E', 'E', 'E']], at: [[0, 1, 3.4, true], [1, 1, 20.6, true]], lift: 30 }, SK: { hub: { y: 6.1, h: 3.9, up: [[['S', 'E'], 9, -4.75, 'up'], [['E'], 9, 3.75, 'down']], top: [['E', 'E', 'E'], 24.6, -.3], floor: [-7.4, -7, 36, 7], lift: [30, 0] } } }, exits: { C: { walk: [[-8.1, 9.8], [-13.6, 9.8], [-13.6, .4], [-65.1, .4]], width: 4.6 } } }, // docs/notes/sengkang.md: two flights to the LRT, either side of the opening and back over it
-  punggol: { share: { PG: 'NE' } },
+  punggol: { share: { PG: 'NE' }, hall: { NE: { kind: 'two', apart: [-7, 13], booth: [false, true] } }, banks: { NE: { lift: -42 }, PG: { at: [[0, 1, -13]], lift: -14 } } },
+  bakau: { banks: { SK: { lift: 12.5 } } },
   serangoon: { hall: { NE: { wings: [-28, -28], long: [-39, 24] } }, linkBy: [[-46, -166], [-35, -140], [-35, -60]], belts: [{ level: 'link-NE-CC', from: [-35, -136.5], to: [-35, -63.5] }], subAt: [2, -30] }, // a film from the transfer walk shows all gates at the far end, and from them B, C, H to the left and A, D to the right. How far the public floor runs beside the paid part is a guess
   // platform A is the old island, walled off from the southbound track beside it; platform B was added outside that track in 2008
   'tanah-merah': { subSet: ['E', 'E', 'S', 'E'] }, // ours: from the underpass up to the hall, two escalators up, one down, and stairs

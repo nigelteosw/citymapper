@@ -202,11 +202,17 @@ def init():
     c = shapely.get_coordinates(shapely.centroid(B.geometry.values)); BT = np.floor((c - [X0, Y0]) / TILE).astype(int)
     PT = {k: shapely.STRtree(v) for k, v in G['polys'].items() if len(v)}
     global HOUSE, PARENTS; PARENTS = set(B.parent[B.keep].tolist()); SX = pickle.load(open(f'{WORK}/street.pkl', 'rb')); HOUSE = SX['house']; global COOL; COOL = np.load(f'{WORK}/lights.npy')
-    DM = np.r_[[d[0] for d in G['decks']], SX['mat']]; global DI, MT, SP; DI = np.r_[np.array([d[2] for d in G['decks']], 'u4'), np.zeros(len(SX['mat']), 'u4')]; global FAR; FAR = np.r_[np.zeros(len(G['decks']), bool), SX['far']]
-    MT = np.floor((G['marks'][0].mean(1) - [X0, Y0]) / TILE).astype(int); SP = list(sites.bridges(SX['named'], TERR)); D = np.concatenate([np.array([d[1] for d in G['decks']]), SX['tris']]); G['D'] = D
-    DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
     global MRT; MRT = stations.Stations(B, protected=sites.OWNED)
-    PO = SX['posts']; PO = np.delete(PO, np.unique(shapely.STRtree(stations.mouths()).query(shapely.points(PO[:, :2]), predicate='dwithin', distance=1.5)[0]), 0); PI = np.concatenate([np.array(G['piers']), PO]); TR = G['trees']; TR = TR[away_from_exits(TR[:, :2])]; TR = TR[MRT.clear(TR[:, :2])]; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
+    # Drop auto-generated walkway/footbridge/stair/railing geometry where detailed station exteriors & access bridges already stand
+    sx_tris, sx_mat, sx_far = SX['tris'], SX['mat'], SX['far']
+    wk_mask = np.isin(sx_mat, (35, 37, 38, 39, 42, 43)) & ~sx_far
+    keep_sx = np.ones(len(sx_tris), bool)
+    if wk_mask.any(): keep_sx[wk_mask] = MRT.clear_walkways(sx_tris[wk_mask].mean(1)[:, :2])
+    sx_tris, sx_mat, sx_far = sx_tris[keep_sx], sx_mat[keep_sx], sx_far[keep_sx]
+    DM = np.r_[[d[0] for d in G['decks']], sx_mat]; global DI, MT, SP; DI = np.r_[np.array([d[2] for d in G['decks']], 'u4'), np.zeros(len(sx_mat), 'u4')]; global FAR; FAR = np.r_[np.zeros(len(G['decks']), bool), sx_far]
+    MT = np.floor((G['marks'][0].mean(1) - [X0, Y0]) / TILE).astype(int); SP = list(sites.bridges(SX['named'], TERR)); D = np.concatenate([np.array([d[1] for d in G['decks']]), sx_tris]); G['D'] = D
+    DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
+    PO = SX['posts']; PO = PO[MRT.clear_walkways(PO[:, :2])]; PI = np.concatenate([np.array(G['piers']), PO]); TR = G['trees']; TR = TR[away_from_exits(TR[:, :2])]; TR = TR[MRT.clear(TR[:, :2])]; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
     shapely.prepare(G['SG'])
     global ROOT_, TOP; ROOT_ = np.where(B.parent.values >= 0, B.parent.values, np.arange(len(B))); TOP = np.zeros(len(B)); np.maximum.at(TOP, ROOT_, np.where(B.keep.values, B.h.values, 0))      # the building each part belongs to, and how high that is
     global HO; HO = shapely.STRtree(G['holes'])

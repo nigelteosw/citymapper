@@ -1,7 +1,8 @@
 /** Fits sg-mrt's description of the network to this map: the same place on our grid, our street heights, and our viaducts. Its planner then lays the
  * station out between our street and our tracks, so stairs end at the pavement and platforms lie beside the trains. Pure, no drawing. */
-import type { Facts, Net, NetPath, NetStation, P3, StationPlan } from '../../../vendor/sg-mrt/index.js';
+import type { Facts, Net, NetPath, NetStation, P3, PlanPlatform, PlanTrack, StationPlan } from '../../../vendor/sg-mrt/index.js';
 import type { RailData, Route } from '../rail.ts';
+import type { RouteBinding } from '../schedule.ts';
 
 /** sg-mrt counts metres east and south from 103.8198 E, 1.3521 N; this is that point in SVY21. */
 export const EAST = 26495.5, NORTH = 37133.9;
@@ -75,20 +76,31 @@ export const mapOf = (plan: StationPlan) => {
 
 /** Bends our tracks onto the platforms of a planned station, eases them back over a distance that keeps the added slope under 4%, and moves the
  * stops to the platforms' stopping points. Changes `data` in place. */
-export function settle(data: RailData, station: number, plan: StationPlan) {
-  const m = mapOf(plan), smooth = (q: number) => { const k = Math.min(1, Math.max(0, q)); return k * k * (3 - 2 * k); };
+export function settle(data: RailData, station: number, plan: StationPlan): RouteBinding[] {
+  const m = mapOf(plan), smooth = (q: number) => { const k = Math.min(1, Math.max(0, q)); return k * k * (3 - 2 * k); }, bindings: RouteBinding[] = [];
   for (const r of data.routes) {
-    const stop = r.stops.find((q) => q[1] === station); if (!stop) continue;
+    const stopIdx = r.stops.findIndex((q) => q[1] === station); if (stopIdx < 0) continue;
+    const stop = r.stops[stopIdx]!;
     const n = r.pts.length, step = r.len / (n - 1), wrap = (i: number) => r.loop ? (i % (n - 1) + n - 1) % (n - 1) : i, mid = Math.round(stop[0] / step), P = r.pts[Math.min(n - 1, wrap(mid))]!, height = P[2] - m.ground;
     // the platform track this route stops at: beside the stop, on the right line, nearest across and in height
-    let best = 9e9, pick: { p: StationPlan['platforms'][number]; edge: P3[]; stop: number } | undefined;
-    const local = (p: StationPlan['platforms'][number], x: number, y: number): [number, number] => { const [s, t] = m.in(x, y), a = s - p.s, b = t - p.t, c = Math.cos(p.yaw), k = Math.sin(p.yaw); return [c * a + k * b, -k * a + c * b]; };
+    let best = 9e9, pick: { p: PlanPlatform; track: PlanTrack; edge: P3[]; stop: number } | undefined;
+    const local = (p: PlanPlatform, x: number, y: number): [number, number] => { const [s, t] = m.in(x, y), a = s - p.s, b = t - p.t, c = Math.cos(p.yaw), k = Math.sin(p.yaw); return [c * a + k * b, -k * a + c * b]; };
     const across = (edge: P3[], u: number): [number, number] => { let i = 1; while (i < edge.length - 1 && edge[i]![0] < u) i++; const a = edge[i - 1]!, b = edge[i]!, k = Math.min(1.5, Math.max(-.5, (u - a[0]) / (b[0] - a[0] || 1))); return [a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]; };
-    for (const p of plan.platforms) for (const t of p.tracks) {
-      if (LINE[t.path] !== r.line || !t.edge?.length) continue; const [u, v] = local(p, P[0], P[1]), [off, y] = across(t.edge, u), score = Math.abs(v - off) * 4 + Math.abs(y - height) + Math.abs(u) * .1;
-      if (score < best) { best = score; pick = { p, edge: t.edge, stop: t.stop }; }
+    const nextStop = stopIdx + 1 < r.stops.length ? r.stops[stopIdx + 1]![2] : r.loop && r.stops.length > 1 ? r.stops[0]![2] : '';
+    const nextPlain = nextStop ? plain(nextStop) : '';
+    for (const p of plan.platforms) {
+      const tracks = p.also ? [...p.tracks, ...p.also] : p.tracks;
+      for (const t of tracks) {
+        if (LINE[t.path] !== r.line || !t.edge?.length) continue;
+        const [u, v] = local(p, P[0], P[1]), [off, y] = across(t.edge, u);
+        // prefer a track whose next stop matches this route's next stop when two tracks are close
+        const dirPenalty = nextPlain && t.next ? (plain(t.next) === nextPlain ? 0 : 12) : 0;
+        const score = Math.abs(v - off) * 4 + Math.abs(y - height) + Math.abs(u) * .1 + dirPenalty;
+        if (score < best) { best = score; pick = { p, track: t, edge: t.edge, stop: t.stop }; }
+      }
     }
     if (!pick || best > 90) continue;
+    bindings.push({ route: r, stopIdx, platform: pick.p, track: pick.track });
     const { p, edge } = pick, flat = p.length / 2 + 15, c = Math.cos(p.yaw), k = Math.sin(p.yaw), done = new Set<number>();
     // how far the track must rise at each end of the platform, on from which it is eased back
     const end = (way: number) => { for (let j = 0; ; j += way) { const i = wrap(mid + j), q = r.pts[i]; if (!q || Math.abs(j) > 60) return across(edge, 0)[1] + m.ground - P[2]; const u = local(p, q[0], q[1])[0]; if (Math.abs(u) >= flat) return across(edge, Math.sign(u) * p.length / 2)[1] + m.ground - q[2]; } };
@@ -104,4 +116,5 @@ export function settle(data: RailData, station: number, plan: StationPlan) {
     stop[0] += dir * (pick.stop - at) + (mid * step - stop[0]);
     if (!r.loop) stop[0] = Math.max(0, Math.min(r.len, stop[0]));
   }
+  return bindings;
 }

@@ -145,6 +145,9 @@ export class Room implements Layer {
   readonly away: number;
   /** Parts that move by themselves: escalator steps, lifts, gates, doors. Each has a run of `placed`, twelve numbers a copy, which `live` keeps up to date. */
   private movers: { o: Object3D; group: Object3D; first: number; count: number }[] = []; private placed = new Float32Array(0); private clock = 0;
+  /** Sign canvases that may redraw themselves (arrival billboards, departure screens), tracked by their Three.js texture version. */
+  private liveTexs: { tex: { version: number; image: HTMLCanvasElement }; gpu: GPUTexture; levels: number; version: number }[] = [];
+  private doorState = new Map<string, number>();
   private r: Renderer; private fleet: Fleet; private built: Built; private draws: Draw[] = []; private bufs: GPUBuffer[] = []; private texs: GPUTexture[] = [];
   private corners!: GPUBuffer; private index!: GPUBuffer; private insts!: GPUBuffer; private st!: GPUBuffer; private carBuf!: GPUBuffer;
   private bind!: GPUBindGroup; private carBind!: GPUBindGroup; private carData = new Float32Array(CARMAX * 12); private cars = 0; private at: readonly number[] = [0, 0, 0];
@@ -191,7 +194,7 @@ export class Room implements Layer {
         for (let row = 0; row < 3; row++) { const b = at * 12 + row * 4, v = inst[b]! * s.center.x + inst[b + 1]! * s.center.y + inst[b + 2]! * s.center.z + inst[b + 3]!; lo[row] = Math.min(lo[row]!, v); hi[row] = Math.max(hi[row]!, v); }
       }
       const mat = o.material!, tex = mat.uniforms['uTex']?.value, sort: Sort = tex ? 'sign' : mat.transparent ? 'glass' : 'solid', light = lightOf(mat), key = id(light) + ':' + (tex ? id(tex) : '');
-      let page = white; if (tex) { page = pages.get(tex) ?? this.picture(tex.image as HTMLCanvasElement); pages.set(tex, page); }
+      let page = white; if (tex) { let hit = pages.get(tex); if (!hit) { const { gpu, levels } = this.picture(tex.image as HTMLCanvasElement); hit = gpu; pages.set(tex, hit); this.liveTexs.push({ tex, gpu, levels, version: tex.version }); } page = hit; }
       let bind = binds.get(key); if (!bind) binds.set(key, bind = device.createBindGroup({ layout: texLayout, entries: [{ binding: 0, resource: { buffer: light.buf } }, { binding: 1, resource: light.tex.createView() }, { binding: 2, resource: page.createView() }, { binding: 3, resource: smp }] }));
       const mid = lo.map((v, k) => (v + hi[k]!) / 2), rad = Math.hypot(hi[0]! - lo[0]!, hi[1]! - lo[1]!, hi[2]! - lo[2]!) / 2 + s.radius, [x, y] = m.out(mid[0]!, mid[2]!), z = mid[1]! + m.ground, g = geos.get(o.geometry)!;
       const below = lo[1]! - s.radius + m.ground, near = holes.some((h) => Math.hypot(h[0] - x, h[1] - y) < h[3] + rad + 4 && below < h[2] - .3), above = hi[1]! + s.radius + m.ground > Math.min(bare(x, y), ...holes.map((h) => h[2])) - .5;
@@ -213,31 +216,47 @@ export class Room implements Layer {
     const t = this.r.device.createTexture({ size: [w, h], format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST }); this.r.device.queue.writeTexture({ texture: t }, data as Uint8Array<ArrayBuffer>, { bytesPerRow: w * bytes }, [w, h]); this.texs.push(t); return t;
   }
   /** A page of drawn signs, with smaller copies for reading from afar. */
-  private picture(src: HTMLCanvasElement): GPUTexture {
-    const { device } = this.r, levels = 6, t = device.createTexture({ size: [src.width, src.height], mipLevelCount: levels, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT }); let c = src;
-    for (let k = 0; k < levels; k++) { const w = src.width >> k, h = src.height >> k; if (k) { const q = document.createElement('canvas'); q.width = w; q.height = h; const g = q.getContext('2d')!; g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, w, h); c = q; } device.queue.copyExternalImageToTexture({ source: c }, { texture: t, mipLevel: k, premultipliedAlpha: true }, [w, h]); }
-    this.texs.push(t); return t;
+  private picture(src: HTMLCanvasElement): { gpu: GPUTexture; levels: number } {
+    const { device } = this.r, levels = Math.min(6, Math.floor(Math.log2(Math.max(1, Math.min(src.width, src.height)))) + 1);
+    const gpu = device.createTexture({ size: [src.width, src.height], mipLevelCount: levels, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+    this.upload(gpu, src, levels);
+    this.texs.push(gpu); return { gpu, levels };
+  }
+  private upload(t: GPUTexture, src: HTMLCanvasElement, levels: number) {
+    const { device } = this.r; let c = src;
+    for (let k = 0; k < levels; k++) { const w = Math.max(1, src.width >> k), h = Math.max(1, src.height >> k); if (k) { const q = document.createElement('canvas'); q.width = w; q.height = h; const g = q.getContext('2d')!; g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, w, h); c = q; } device.queue.copyExternalImageToTexture({ source: c }, { texture: t, mipLevel: k, premultipliedAlpha: true }, [w, h]); }
   }
 
   /** Let time pass for the moving parts: `eye` in the station's own frame, so that those far away can rest; null moves all. */
   private turn(dt: number, eye: Vector3 | null) { this.clock += dt; for (const f of this.built.kit.ticks) f(dt, this.clock, { eye }); }
-  /** Open the platform doors where a train stands, and shut the others. `trains` holds the middle of each standing train and how far its doors are open, 0 to 1. */
-  berth(trains: readonly (readonly [x: number, y: number, z: number, open: number])[]) {
+  /** Open the platform doors where a train stands, and shut the others. `trains` holds the middle of each standing train and how far its doors are open, 0 to 1. Returns true if any door changed. */
+  berth(trains: readonly (readonly [x: number, y: number, z: number, open: number])[]): boolean {
     const { m } = this.plan, here = trains.map(([x, y, z, open]) => { const [s, t] = m.in(x, y); return { s, t, y: z - m.ground, open }; });
+    let changed = false;
     for (const p of this.plan.plan.platforms) for (const q of p.tracks) {
       const c = Math.cos(p.yaw), n = Math.sin(p.yaw), v = q.edge[12]![1] + q.side * 1.6, s = p.s + c * q.stop - n * v, t = p.t + n * q.stop + c * v;
-      this.built.doors(p.id, q.side, Math.max(0, ...here.map((e) => Math.hypot(e.s - s, e.t - t) < 5 && Math.abs(e.y - p.y) < 3 ? e.open : 0)));
+      const open = Math.max(0, ...here.map((e) => Math.hypot(e.s - s, e.t - t) < 5 && Math.abs(e.y - p.y) < 3 ? e.open : 0));
+      const key = p.id + '|' + q.side;
+      if (Math.abs((this.doorState.get(key) ?? 0) - open) > 1e-3) { this.doorState.set(key, open); changed = true; }
+      this.built.doors(p.id, q.side, open);
     }
+    return changed;
   }
-  /** Move escalators, lifts, gates and doors on. True if any part near the eye has moved, so that a new picture is due. */
-  live(dt: number, cam: Camera): boolean {
-    if (!this.pipes) return false; const { m } = this.plan, [s, t] = m.in(cam.eye[0]!, cam.eye[1]!), y = cam.eye[2]! - m.ground; this.turn(dt, new Vector3(s, y, t)); let any = false; const was = new Float32Array(12);
+  /** Move escalators, lifts, gates, doors and live arrival billboards on. Reports whether any nearby mesh moved and whether any billboard canvas redrew. */
+  live(dt: number, cam: Camera): { moved: boolean; screen: boolean } {
+    if (!this.pipes) return { moved: false, screen: false }; const { m } = this.plan, [s, t] = m.in(cam.eye[0]!, cam.eye[1]!), y = cam.eye[2]! - m.ground; this.turn(dt, new Vector3(s, y, t)); let moved = false, screen = false; const was = new Float32Array(12);
     for (const { o, group, first, count } of this.movers) {
-      const e = group.matrix.elements; if (Math.hypot(e[12]! - s, e[13]! - y, e[14]! - t) > 60) continue; group.updateMatrixWorld(true); let moved = false;
-      for (let i = 0; i < count; i++) { const k = (first + i) * 12; was.set(this.placed.subarray(k, k + 12)); place(this.placed, first + i, o, i); if (!moved) for (let j = 0; j < 12; j++) if (was[j] !== this.placed[k + j]) { moved = true; break; } }
-      if (moved) { any = true; this.r.device.queue.writeBuffer(this.insts, first * 48, this.placed.buffer as ArrayBuffer, first * 48, count * 48); }
+      const e = group.matrix.elements; if (Math.hypot(e[12]! - s, e[13]! - y, e[14]! - t) > 60) continue; group.updateMatrixWorld(true); let dirty = false;
+      for (let i = 0; i < count; i++) { const k = (first + i) * 12; was.set(this.placed.subarray(k, k + 12)); place(this.placed, first + i, o, i); if (!dirty) for (let j = 0; j < 12; j++) if (was[j] !== this.placed[k + j]) { dirty = true; break; } }
+      if (dirty) { moved = true; this.r.device.queue.writeBuffer(this.insts, first * 48, this.placed.buffer as ArrayBuffer, first * 48, count * 48); }
     }
-    return any;
+    for (const lt of this.liveTexs) {
+      if (lt.tex.version === lt.version) continue;
+      lt.version = lt.tex.version;
+      this.upload(lt.gpu, lt.tex.image, lt.levels);
+      screen = true;
+    }
+    return { moved, screen };
   }
   get ready(): boolean { return !!this.pipes; }
   /** Is the view from below the street, where only the station can be seen? */

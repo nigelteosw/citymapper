@@ -5,7 +5,8 @@ export interface NetStation { name: string; codes: string[]; lines: string[]; x:
 export interface NetPath { id: string; loop: boolean; stations: string[]; tracks: P3[][]; stops: number[][] }
 export interface Net { meta: unknown; lines: Record<string, { name: string; color: string; paths: NetPath[] }>; stations: Record<string, NetStation> }
 export type Facts = Record<string, Record<string, unknown>>;
-export interface PlanPlatform { id: string; line: string; s: number; t: number; y: number; yaw: number; length: number; width: number; up?: boolean; tracks: { side: number; line: string; path: string; index: number; stop: number; edge: P3[] }[] }
+export interface PlanTrack { side: number; line: string; path: string; index: number; stop: number; edge: P3[]; dir?: number; end?: string | null; next?: string | null; list?: number; idle?: boolean }
+export interface PlanPlatform { id: string; line: string; s: number; t: number; y: number; yaw: number; length: number; width: number; up?: boolean; letter?: string; letters?: Record<string, string>; tracks: PlanTrack[]; also?: PlanTrack[] }
 export interface PlanExit { width: number; move?: string | null; id: string; code: string; style: string; lost?: boolean; same?: boolean; top: { s: number; y: number; t: number; yaw: number }; to?: string[] }
 export interface StationPlan { moves: { kind: string; dir: string | null; lvl0: string; lvl1: string; paid: boolean }[]; slug: string; name: string; frame: { x: number; z: number; yaw: number }; ground: number; note: string[]; platforms: PlanPlatform[]; exits: PlanExit[]; wells: { id: string; w: number; hF: number; hC: number }[]; cuts: { ring: P2[]; exit?: string }[]; bodies: { id: string; up?: boolean; street: boolean; yc: number; plats: string[] }[]; levels: { id: string; kind: string; y: number; h: number; zone: string }[] }
 export interface Floor { ring: P2[]; y: number; from?: P3; to?: P3; carry?: number; rev?: boolean; off?: boolean; zone: string }
@@ -19,6 +20,7 @@ export interface Built { root: Object3D; kit: Kit; plan: StationPlan; spots: Rec
 export function planStation(slug: string, net: Net, facts: Facts, options?: { hold?: Record<string, number>; /** the street's height where each way in opens, by its id */ streets?: Record<string, number> }): StationPlan;
 export function useLines(lines: unknown[]): void; export const LINES: unknown[];
 export function useData(net: Net, facts: Facts): void;
+export function setArrivals(fn: ((q: { slug: string; line: string; path?: string; toward?: string; letter?: string }) => number[] | null) | null): void;
 export function buildStationSliced(plan: StationPlan, o: { network: Net; facts: Facts }): Promise<Built>;
 export function buildStation(plan: StationPlan, o: { network: Net; facts: Facts }): Built;
 export function buildShell(plan: StationPlan, detail?: 'near' | 'far'): Omit<Built, 'spots'>;

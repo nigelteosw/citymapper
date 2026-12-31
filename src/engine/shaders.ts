@@ -126,7 +126,7 @@ fn wall(vi: u32, ii: u32) -> V {
 
 /** Stacking order of ground covers. The first twenty are numbered in order; later ones slot in between. */
 fn layer(m: u32) -> f32 {
-  switch m { case 21u: { return 2.4; } case 23u: { return 11.4; } case 24u: { return 10.5; } case 25u: { return 21.0; } case 26u: { return 22.0; } case 27u, 28u, 29u: { return 23.0; } default: { return f32(m); } }
+  switch m { case 21u: { return 2.4; } case 23u: { return 11.4; } case 24u: { return 10.5; } case 25u: { return 21.0; } case 26u: { return 22.0; } case 27u, 28u, 29u, 30u: { return 23.0; } default: { return f32(m); } }
 }
 fn triangle(vi: u32, slot: u32, ground: bool) -> V {
   let c = clusters[visible[slot]];
@@ -625,7 +625,7 @@ fn noise(p: vec2f) -> f32 {
 fn streetlight(rel: vec3f) -> f32 { if (!NIGHT) { return 0.0; } return mix(0.055, 0.2, smoothstep(600.0, 3500.0, length(rel))) * scene.night; }
 fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
   var t = array<u32, 51>(0u, 0xcfcabdu, 0xb9bdaeu, 0x869e60u, 0x7a985au, 0x44633au, 0xe3d6b2u, 0x93b56cu, 0x8fa07au, 0xc3c1bbu, 0x7fae84u, 0x5f93a8u, 0x7cc7d8u, 0x77797bu, 0x8c8e8eu, 0xd9d4c8u, 0x8f9091u, 0x74767au, 0x65686cu, 0x5a5d62u, 0x8f8a84u,
-    0x80985bu, 0u, 0x4f8a80u, 0x8b8a66u, 0x65686cu, 0x65686cu, 0x74767au, 0x65686cu, 0x5a5d62u, 0u, 0u, 0x5a5d62u, 0x65686cu, 0x74767au, 0xd3cfc5u, 0x9a958eu, 0xb5b2aau, 0xc9d0cdu, 0x5e6468u, 0xd6d3cbu, 0x7fa3b8u, 0x7d8a86u, 0xb3aea4u, 0x5a7f96u, 0xd6d3ccu, 0x9c9a94u, 0xc9c6bcu, 0x5d6064u, 0xfff6e4u, 0x9b9b97u);
+    0x80985bu, 0u, 0x4f8a80u, 0x8b8a66u, 0x65686cu, 0x65686cu, 0x74767au, 0x65686cu, 0x5a5d62u, 0x8f9091u, 0u, 0x5a5d62u, 0x65686cu, 0x74767au, 0xd3cfc5u, 0x9a958eu, 0xb5b2aau, 0xc9d0cdu, 0x5e6468u, 0xd6d3cbu, 0x7fa3b8u, 0x7d8a86u, 0xb3aea4u, 0x5a7f96u, 0xd6d3ccu, 0x9c9a94u, 0xc9c6bcu, 0x5d6064u, 0xfff6e4u, 0x9b9b97u);
   var s: Surf; s.col = hex(t[min(m, 49u)]); s.gloss = 0.0;
   let far = clamp(length(rel) / 6000.0, 0.0, 1.0);
   if (m == 24u) { s.col = mix(hex(0x9a8f70u), hex(0x66794au), smoothstep(0.35, 0.65, mix(noise(p * 0.045), 0.5, far * 0.6))); s.gloss = 0.35; }

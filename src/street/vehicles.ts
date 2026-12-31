@@ -14,7 +14,7 @@ const AHEAD = 16, BEHIND = 32;
 type P3 = [number, number, number];
 class Shape {
   v: number[] = [];
-  private put(p: P3, n: P3, role: number) { const b = (k: number) => Math.round(n[k]! * 127) & 255; this.v.push(...p, new Float32Array(Uint32Array.of(b(n[0]) | b(n[1]) << 8 | b(n[2]) << 16 | role << 24 >>> 0).buffer)[0]!); }
+  private put(p: P3, n: P3, role: number) { const b = (k: number) => Math.round(n[k]! * 127) & 255; this.v.push(...p, new Float32Array(Uint32Array.of((b(0) | b(1) << 8 | b(2) << 16 | role << 24) >>> 0).buffer)[0]!); }
   quad(role: number, a: P3, b: P3, c: P3, d: P3) {
     const u = [0, 1, 2].map((k) => c[k]! - a[k]!) as P3, w = [0, 1, 2].map((k) => d[k]! - b[k]!) as P3, n: P3 = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]], l = Math.hypot(...n) || 1, m = n.map((q) => q / l) as P3;
     for (const p of [a, b, c, a, c, d]) this.put(p, m, role);
@@ -90,12 +90,14 @@ function shape(spec: VehicleSpec, near: boolean): number[] {
   return s.v;
 }
 /** All kinds one after another, each padded to the same length, so that one draw call does for the lot. */
-function table(near: boolean): [Float32Array<ArrayBuffer>, number] {
+export function vehicleTable(near: boolean): [Float32Array<ArrayBuffer>, number] {
   const all = KINDS.map((k) => shape(k, near)), n = Math.max(...all.map((a) => a.length)) / 4, blank = new Float32Array(Uint32Array.of(HIDE << 24).buffer)[0]!;
   const out = new Float32Array(n * 4 * all.length); all.forEach((a, k) => { out.set(a, k * n * 4); for (let i = a.length; i < n * 4; i += 4) out[k * n * 4 + i + 3] = blank; }); return [out, n];
 }
+const table = vehicleTable;
 
-const COLOURS = KINDS.flatMap((k) => Array.from({ length: 8 }, (_, i) => k.palette[i % k.palette.length]!));
+export const VEHICLE_COLOURS = KINDS.flatMap((k) => Array.from({ length: 8 }, (_, i) => k.palette[i % k.palette.length]!));
+const COLOURS = VEHICLE_COLOURS;
 const N = KINDS.length;
 const f = (v: number) => v.toFixed(4);
 const list = (v: number[]) => v.map(f).join(', ');

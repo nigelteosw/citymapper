@@ -348,6 +348,7 @@ async function start() {
         streets.signals ? import('./street/signals.ts') : undefined, streets.signals ? get('signals.bin', streets.signals) : undefined, streets.signs?.length ? import('./street/signs.ts') : undefined]);
       r.scenery.push(new Lamps(r, raw, invalidate)); if (signs) r.scenery.push(new signs.Signs(r, streets.signs!, invalidate));
       if (m.nightlights) get('nightlights.bin', m.nightlights).then((b) => { r.scenery.push(new Lamps(r, b, invalidate)); invalidate(); }).catch(console.error);
+      if (m.parked) Promise.all([import('./street/parked.ts'), get('parked.bin', m.parked)]).then(([{ Parked }, b]) => { r.scenery.push(new Parked(r, b, invalidate)); invalidate(); }).catch(console.error);
       if (lights) { signals = new lights.Signals(r, heads!, () => cars?.count ? cars.clock : performance.now() / 1000, invalidate); r.scenery.push(signals); movers(); }
     } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
   };

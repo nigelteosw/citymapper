@@ -31,7 +31,7 @@ NEXT = f'{WORK}/city-next'          # tiles are written here, then moved into pl
 Q, ZQ, Z0 = 32.0, 100.0, 60.0       # xy: 1/32 m from tile corner - 512 m; z: 1 cm from -60 m
 CL = 64
 WALL, ROOF, GROUND, TREE = 0, 1, 2, 3
-LAYER_LOD = {15: 2, 16: 4, 17: 6.5, 18: 10, 19: 12, 12: 5, 20: 5, 21: 9, 25: 1.6, 26: 1.2, 27: .15, 28: .15, 29: .15}
+LAYER_LOD = {15: 2, 16: 4, 17: 6.5, 18: 10, 19: 12, 12: 5, 20: 5, 21: 9, 25: 1.6, 26: 1.2, 27: .15, 28: .15, 29: .15, 30: .15}
 CROWN = np.array([2.7, 2.05, 2.5, 5.2, 2.6, 4.6])        # tallest a tree of each species grows, in crown radii (see tree() in src/engine/shaders.ts)
 
 
@@ -250,7 +250,7 @@ def bake(ij):
     if k.any():
         q, inf, mt = [a[k] for a in G['marks']]; o = np.argsort(mt * 4096 + morton((q[:, 0, 0] - s.x) / 32, (q[:, 0, 1] - s.y) / 32), kind='stable'); q, inf, mt = q[o], inf[o], mt[o]
         q = np.dstack([q, TERR(q[:, :, 0], q[:, :, 1])]); q[:, :, 2] += poke(q)[:, None]; t = np.stack([q[:, [0, 1, 2]], q[:, [0, 2, 3]]], 1).reshape(-1, 3, 3); mt = np.repeat(mt, 2)
-        for v in (25, 26, 27, 28, 29): w = mt == v; s.tris(GROUND, t[w], mt[w], np.stack([inf, inf | 1 << 26], 1).ravel()[w], np.full(w.sum(), LAYER_LOD[v]))
+        for v in (25, 26, 27, 28, 29, 30): w = mt == v; s.tris(GROUND, t[w], mt[w], np.stack([inf, inf | 1 << 26], 1).ravel()[w], np.full(w.sum(), LAYER_LOD[v]))
     bl, meta = [], []
     rows = np.nonzero((BT[:, 0] == i) & (BT[:, 1] == j) & B.keep.values)[0]
     cen = shapely.get_coordinates(shapely.centroid(B.geometry.values[rows])) if len(rows) else np.zeros((0, 2))

@@ -12,6 +12,7 @@ import sites
 from roads import decks as D
 from roads import markings
 from roads import taxiways
+import parking
 from common import *
 from roads.network import RANK, RC, Network, check, hidden, isbridge, kind, width
 
@@ -216,7 +217,10 @@ decks += tdecks; piers += tpiers
 polys['taxi'] = list(shapely.difference(np.array(polys['taxi'], dtype=object), tunder))          # the road runs open under the decks
 print('taxiway bridge triangles', len(tdecks), 'piers', len(tpiers), 'taxiway and runway paint quads', len(tq))
 
-marks = np.concatenate([all_, lq, tq]), np.r_[mi, li, ti], np.r_[mm, lc, tm]
+B = gpd.read_parquet(f'{WORK}/buildings.parquet'); BT = shapely.STRtree(B.geometry.values[B.keep.values])
+lot_polys, (pq, pi, pm), _ = parking.build(A, at, L, lt, B, polys, prints, holes, T)
+polys['service'] += lot_polys
+marks = np.concatenate([all_, lq, tq, pq]), np.r_[mi, li, ti, pi], np.r_[mm, lc, tm, pm]
 
 # --- trees: mapped ones, mapped rows, canopy in mapped forest, and the street, park and estate planting that maps leave out.
 # Species follow where each grows in Singapore. Columns: x, y, crown radius, species, height variation.
@@ -225,7 +229,6 @@ rng = np.random.default_rng(7)
 nd_ = gpd.pd.read_parquet(f'{WORK}/nodes.parquet'); tag = [json.loads(s) for s in nd_.tags]; is_tree = np.array([t.get('natural') == 'tree' for t in tag])
 tr = nd_[is_tree][['x', 'y']].values; palm = np.array([('palm' in json.dumps(t).lower()) for t, k in zip(tag, is_tree) if k])
 rows = [shapely.get_coordinates(shapely.line_interpolate_point(g, np.arange(0, g.length, 9.))) for g, t in zip(L.geometry, lt) if t.get('natural') == 'tree_row']
-B = gpd.read_parquet(f'{WORK}/buildings.parquet'); BT = shapely.STRtree(B.geometry.values[B.keep.values])
 HARD = shapely.STRtree(np.concatenate([np.array(polys[k], dtype=object) for k in ('water', 'pond', 'express', 'major', 'minor', 'service', 'pave', 'rail', 'runway', 'taxi', 'pitch', 'pool')] + [shapely.buffer(np.array([g for g, *_ in prints], dtype=object), np.array([w for _, w, _ in prints]) + 2), shapely.buffer(np.array(holes, dtype=object), 2)]
                                      + [np.array([g.buffer(sites.BRIDGES[t['name']].clear if t.get('name') in sites.BRIDGES else 3) for g, t in zip(L.geometry, lt) if isbridge(t) and RC.get(t.get('highway'), '')[:1] == ('path',)], dtype=object)]))
 def clear(p, keep_off=1.2):

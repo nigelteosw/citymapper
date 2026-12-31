@@ -86,7 +86,7 @@ dialog button { background: var(--accent); color: var(--on-accent); margin-top: 
 #fail { position: fixed; inset: 0; z-index: 3; display: grid; place-content: center; padding: 24px; text-align: center; background: #edf2ee; color: #14231d; } #fail p { max-width: 44ch; margin: 6px auto; }
 
 /* Narrower screens: the clock fits between the small map and the tools (--tools, how wide they are, is measured in main.ts), then takes the small map's place, then goes under the tools. */
-@media (max-width: 1660px) and (min-width: 701px) and (min-height: 501px) { .tools label span { display: none; } .time { left: auto; right: calc(2 * var(--gap) + var(--tools, 600px)); transform: none; width: min(440px, calc(100vw - var(--tools, 600px) - 236px - 4 * var(--gap))); } }
+@media (max-width: 2000px) and (min-width: 701px) and (min-height: 501px) { .tools label span { display: none; } .time { left: auto; right: calc(2 * var(--gap) + var(--tools, 600px)); transform: none; width: min(440px, calc(100vw - var(--tools, 600px) - 236px - 4 * var(--gap))); } }
 @media (max-width: 1240px) { .over { display: none; } .time { left: var(--gap); right: auto; transform: none; width: min(440px, calc(100vw - var(--tools, 600px) - 3 * var(--gap))); } }
 @media (max-width: 980px) and (min-width: 701px) and (min-height: 501px) { .time { width: min(440px, calc(100vw - 2 * var(--gap))); } .tools { bottom: calc(var(--foot) + 68px); } #legend { bottom: calc(var(--foot) + 136px); } #hint { bottom: calc(var(--foot) + 140px); } }
 /* Short desktop windows: keep the right-hand controls clear of the bottom bar. */

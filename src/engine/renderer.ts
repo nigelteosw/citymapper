@@ -347,11 +347,12 @@ export class Renderer {
     this.send(enc, time, true);
   }
   private within(cam: Camera, room: Layer) {
-    const enc = this.device.createCommandEncoder(), rough = this.rough, out = this.ctx.getCurrentTexture().createView(), dark = this.night > .5;
-    const clear = { loadOp: 'clear' as const, clearValue: dark ? [.04, .06, .1, 1] : [.55, .7, .86, 1] };   // the sky, up the stairwells
+    room.prepare(cam, this.night);
+    const enc = this.device.createCommandEncoder(), rough = this.rough, out = this.ctx.getCurrentTexture().createView(), dark = this.night > .5 || !!(room as { dark?: boolean }).dark;
+    const clear = { loadOp: 'clear' as const, clearValue: dark ? [.04, .045, .055, 1] : [.55, .7, .86, 1] };   // dark tunnel depth, or sky up the stairwells
     const p = enc.beginRenderPass({ colorAttachments: [rough ? { ...clear, view: out, storeOp: 'store' } : { ...clear, view: this.msaa!.createView(), resolveTarget: out, storeOp: 'discard' }],
       depthStencilAttachment: { view: (rough ? this.depth1 : this.depth)!.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
-    room.prepare(cam, this.night); room.draw(p, rough ? 'quick' : 'smooth'); p.end(); this.fresh = false; this.send(enc, false, false);
+    room.draw(p, rough ? 'quick' : 'smooth'); p.end(); this.fresh = false; this.send(enc, false, false);
   }
   /** Only what moves has changed since the last frame, which was of the city at rest: draw that over the kept picture. */
   animate(cam: Camera) {

@@ -8,6 +8,7 @@ import { LINE_STOCK, STOCK, doorCenters, section } from '../../src/rail/fleet.ts
 import { buildCar, buildShapes, carLayout, KINDS, TAG_DOOR_LB, TAG_DOOR_LF, TAG_DOOR_RB, TAG_DOOR_RF } from '../../src/rail/model.ts';
 import { TrainSpace, carLocalToWorld, clampInsideCar, probeTrain, worldToCarLocal, type TrainView } from '../../src/rail/train-space.ts';
 import { GAUGE_HALF, bogieHalf, buildTrackGeometry, sampleCarPose, sampleTrack, type CarTrackPose, type TrackSample } from '../../src/rail/track.ts';
+import { buildPortals, buildTunnelWindow, stationHalfLength } from '../../src/rail/tunnels.ts';
 import type { Route } from '../../src/rail/rail.ts';
 import type { Space } from '../../src/view/walk.ts';
 
@@ -208,6 +209,60 @@ test('3D rail track geometry sits on the exact route spline at standard gauge', 
     if (Math.abs(z - 10.15) < .005 && Math.abs(y + GAUGE_HALF) < .06) sawRightRail = true;
   }
   assert.ok(sawLeftRail && sawRightRail, 'both standard-gauge steel railheads present at z + 0.15');
+});
+
+test('bored tunnel interiors have precast rings, LED lights, and leave gaps at station platforms', () => {
+  const pts: [number, number, number, number][] = [];
+  for (let x = 0; x <= 300; x += 10) pts.push([x, 0, -14, 0]);
+  const route: Route = { id: 'ew-ug', line: 'EW', name: 'EW', from_: 'A', to: 'B', loop: false, len: 300, pts, stops: [[150, 0, 'Lavender']] };
+  const data: RailData = { v: 'SGRL1', lines: { EW: { name: 'EW', colour: '#009645' } }, routes: [route], stations: [] };
+  const verts = buildTunnelWindow(data, 150, 0, 400);
+  assert.ok(verts.length > 0 && verts.length % 30 === 0, 'valid tunnel triangle stream');
+  let sawGlow = false, inStationGap = false;
+  for (let i = 0; i < verts.length; i += 10) {
+    const x = verts[i]!, nx = verts[i + 3]!, ny = verts[i + 4]!, nz = verts[i + 5]!, glow = verts[i + 9]!;
+    assert.ok(Number.isFinite(x) && Number.isFinite(verts[i + 1]!) && Number.isFinite(verts[i + 2]!));
+    near(Math.hypot(nx, ny, nz), 1, 'tunnel normal unit length');
+    if (glow > .5) sawGlow = true;
+    if (x > 100 && x < 200) inStationGap = true;
+  }
+  assert.ok(sawGlow, 'tunnel contains glowing LED luminaires');
+  assert.ok(!inStationGap, 'tunnel leaves a clean gap across the station platform box');
+
+  // Shorter-train underground lines (TE 4-car like Bayshore, CC/DT 3-car) match their platform lengths closely
+  assert.equal(stationHalfLength('TE'), 47);
+  assert.equal(stationHalfLength('CC'), 36);
+  assert.equal(stationHalfLength('DT'), 36);
+  const teRoute: Route = { id: 'te-ug', line: 'TE', name: 'TE', from_: 'Bayshore', to: 'Woodlands', loop: false, len: 300, pts, stops: [[150, 0, 'Bayshore']] };
+  const teVerts = buildTunnelWindow({ v: 'SGRL1', lines: { TE: { name: 'TE', colour: '#9D5B25' } }, routes: [teRoute], stations: [] }, 150, 0, 400);
+  let teNearPlatformEnd = false;
+  for (let i = 0; i < teVerts.length; i += 10) {
+    const x = teVerts[i]!;
+    if (x > 200 && x < 215) teNearPlatformEnd = true;
+  }
+  assert.ok(teNearPlatformEnd, 'TE tunnel starts right past the 4-car platform end (no void gap at Bayshore)');
+});
+
+test('twin-track tunnel portals keep both track clearance envelopes unobstructed', () => {
+  const makeRoute = (id: string, y: number): Route => ({
+    id, line: 'EW', name: id, from_: 'A', to: 'B', loop: false, len: 120,
+    pts: Array.from({ length: 13 }, (_, i): [number, number, number, number] => [i * 10, y, 5 - i * .3, i < 6 ? 1 : 0]),
+    stops: [],
+  });
+  // Twin parallel tracks 4.2 m apart (like Kallang-Lavender / Bedok-Kembangan / Expo-Changi Airport)
+  const data: RailData = { v: 'SGRL1', lines: { EW: { name: 'EW', colour: '#009645' } }, routes: [makeRoute('eb', 0), makeRoute('wb', 4.2)], stations: [] };
+  const verts = buildPortals(data);
+  assert.ok(verts.length > 0 && verts.length % 30 === 0, 'valid portal triangle stream');
+  for (let i = 0; i < verts.length; i += 10) {
+    const x = verts[i]!, y = verts[i + 1]!, z = verts[i + 2]!, nx = verts[i + 3]!, ny = verts[i + 4]!, nz = verts[i + 5]!;
+    assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z));
+    near(Math.hypot(nx, ny, nz), 1, 'portal normal unit length');
+    // At train body height (z between deck + 0.3 and deck + 4.1), no portal pier may enter either track's ±1.6 m gauge
+    const deckZ = 5 - (x / 10) * .3;
+    if (z > deckZ + .3 && z < deckZ + 4.1) {
+      assert.ok(Math.abs(y - 0) > 1.62 && Math.abs(y - 4.2) > 1.62, `portal vertex at (${x.toFixed(1)}, ${y.toFixed(2)}, ${z.toFixed(2)}) intrudes into track gauge`);
+    }
+  }
 });
 
 test('no platform at any station comes into a train\'s way', (t) => {

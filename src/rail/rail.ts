@@ -9,6 +9,7 @@ import type { Room } from './station/room.ts';
 import type { Walker } from '../view/walk.ts';
 import { TrainSpace, carLocalToWorld, clampInsideCar, DOOR_OPEN, worldToCarLocal, type CarPose, type TrainView } from './train-space.ts';
 import { bogieHalf, buildTrackGeometry, sampleCarPose, sampleTrack, type CarTrackPose, type TrackSample } from './track.ts';
+import { buildPortals, buildTunnelWindow } from './tunnels.ts';
 
 export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: [number, number, string][] }
 export interface Station { name: string; codes: string[]; lines: string[]; x: number; y: number; exits: [string, number, number, number, number?][]; roofed?: string[]; viaduct?: { z: number; outline: [number, number][]; columns: [number, number][] } }
@@ -157,10 +158,10 @@ interface Train { route: Route; stock: Stock; layout: { offset: number; kind: Ki
 export class Rail implements Layer {
   due = false; drawn = 0; carried = false;
   private r: Renderer; private data: RailData; private table: ShapeTable; private trains: Train[] = []; private above = new WeakMap<Route, boolean>();
-  private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private staticBuf: GPUBuffer; private trackBuf!: GPUBuffer; private pinBuf: GPUBuffer; private signBuf!: GPUBuffer;
+  private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private staticBuf: GPUBuffer; private trackBuf!: GPUBuffer; private portalBuf!: GPUBuffer; private tunnelBuf?: GPUBuffer; private pinBuf: GPUBuffer; private signBuf!: GPUBuffer;
   private normalBind!: GPUBindGroup; private staticBind!: GPUBindGroup; private pinBind!: GPUBindGroup; private signBaseBind!: GPUBindGroup; private signOwnBind!: GPUBindGroup;
   private normalData: Float32Array; private belowData: Float32Array; private pinData: Float32Array; private stationPins = 0; private pinCount = 0; private signVerts = 0;
-  private normalCount = 0; private belowCount = 0; private normalStat = 0; private trackVerts = 0;
+  private normalCount = 0; private belowCount = 0; private normalStat = 0; private trackVerts = 0; private portalVerts = 0; private tunnelVerts = 0; private tunnelAt: [number, number] = [NaN, NaN];
   private lineRgb: Record<string, [number, number, number]> = {};
   readonly still: Layer = { prepare: () => {}, draw: (p, way) => this.drawStill(p, way) };
   private eye: readonly number[] = [0, 0, 0]; /** pixels the most visible train has moved since the last picture */ private crept = 0;
@@ -219,11 +220,10 @@ export class Rail implements Layer {
     this.pinData = new Float32Array(stationPins.length + Math.max(1, maxCars) * 8); this.pinData.set(stationPins);
     this.pinBuf = device.createBuffer({ label: 'rail pins', size: Math.max(16, this.pinData.byteLength), usage: U.STORAGE | U.COPY_DST });
 
-    // Static geometry: station shells, entrances, signs and tunnel portals.
+    // Static geometry: station shells, entrances, signs, 3D tracks and tunnel portals.
     const normal = new Pile(), signPile = new SignPile();
     this.stationShells(normal, signPile);
     this.stationMarkers(normal, signPile);
-    this.portals(normal);
     const still = normal.done(); this.normalStat = still.length / 10;
     this.staticBuf = device.createBuffer({ label: 'rail static', size: Math.max(40, still.byteLength), usage: U.VERTEX | U.COPY_DST });
     device.queue.writeBuffer(this.staticBuf, 0, still as Float32Array<ArrayBuffer>);
@@ -356,21 +356,6 @@ export class Rail implements Layer {
     }
   }
 
-  /** Tunnel portals where an underground route meets the open air. */
-  private portals(p: Pile) {
-    const concrete = rgba('#a7abad');
-    for (const route of this.data.routes) {
-      const pts = route.pts;
-      for (let i = 0; i + 1 < pts.length; i++) {
-        if (pts[i]![3] === pts[i + 1]![3]) continue;
-        const a = pts[i]!, b = pts[i + 1]!, p0 = a[3] === 1 ? a : b;
-        const dx = b[0] - a[0], dy = b[1] - a[1], yaw = Math.atan2(dy, dx) + (a[3] === 1 ? 0 : Math.PI), lx = -Math.sin(yaw), ly = Math.cos(yaw);
-        for (const lat of [-2.55, 2.55]) p.box(p0[0] + lx * lat, p0[1] + ly * lat, p0[2] - .3, p0[2] + 4.4, yaw, .9, .75, concrete);
-        p.box(p0[0], p0[1], p0[2] + 4.05, p0[2] + 4.8, yaw, 1.0, 5.85, concrete);
-      }
-    }
-  }
-
   private calls?: { route: Route; stop: number; wait: number }[];
   /** Trains come far apart in the city. While someone is down in a station, one is brought up from out of sight whenever a platform has gone without for long. */
   private serve(dt: number) {
@@ -401,14 +386,41 @@ export class Rail implements Layer {
     return hit ? [left, right] : [true, true];
   }
 
-  /** Build (or rebuild after a station settles its tracks) the 3D rail track buffer from the exact route splines. */
+  /** Build (or rebuild after a station settles its tracks) the 3D rail track and tunnel portal buffers from the exact route splines. */
   private rebuildTracks() {
     const geom = buildTrackGeometry(this.data);
     this.trackVerts = geom.length / 10;
-    const old = this.trackBuf;
+    const oldTrack = this.trackBuf;
     this.trackBuf = this.r.device.createBuffer({ label: 'rail tracks', size: Math.max(40, geom.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     if (geom.byteLength) this.r.device.queue.writeBuffer(this.trackBuf, 0, geom as Float32Array<ArrayBuffer>);
-    if (old) setTimeout(() => old.destroy(), 1200);
+    if (oldTrack) setTimeout(() => oldTrack.destroy(), 1200);
+
+    const pgeom = buildPortals(this.data);
+    this.portalVerts = pgeom.length / 10;
+    const oldPortal = this.portalBuf;
+    this.portalBuf = this.r.device.createBuffer({ label: 'rail portals', size: Math.max(40, pgeom.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    if (pgeom.byteLength) this.r.device.queue.writeBuffer(this.portalBuf, 0, pgeom as Float32Array<ArrayBuffer>);
+    if (oldPortal) setTimeout(() => oldPortal.destroy(), 1200);
+
+    // Force underground tunnel window to refresh if routes shifted
+    this.tunnelAt = [NaN, NaN];
+  }
+
+  /** Streamed bored-tunnel interior geometry within 450 m of `(ex, ey)`, rebuilt only when the viewer moves > 180 m. */
+  private tunnels(ex: number, ey: number): { buf: GPUBuffer; verts: number } | null {
+    if (!this.tunnelBuf || Number.isNaN(this.tunnelAt[0]) || Math.hypot(ex - this.tunnelAt[0], ey - this.tunnelAt[1]) > 180) {
+      this.tunnelAt = [ex, ey];
+      const geom = buildTunnelWindow(this.data, ex, ey, 450);
+      this.tunnelVerts = geom.length / 10;
+      const need = Math.max(40, geom.byteLength);
+      if (!this.tunnelBuf || this.tunnelBuf.size < need) {
+        const old = this.tunnelBuf;
+        this.tunnelBuf = this.r.device.createBuffer({ label: 'rail tunnels', size: Math.ceil(need * 1.25 / 4) * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+        if (old) setTimeout(() => old.destroy(), 1200);
+      }
+      if (geom.byteLength) this.r.device.queue.writeBuffer(this.tunnelBuf, 0, geom as Float32Array<ArrayBuffer>);
+    }
+    return this.tunnelVerts > 0 && this.tunnelBuf ? { buf: this.tunnelBuf, verts: this.tunnelVerts } : null;
   }
 
   /** Build a `TrainView` with exact two-bogie car poses matching what is rendered. */
@@ -613,7 +625,7 @@ export class Rail implements Layer {
     if (this.loading || !(cam.walk || cam.cur.dist < 900)) return;
     const si = this.inside ? (under && next >= 0 && next !== this.at ? next : -1) : near(cam.walk ? 320 : 600);
     if (si < 0) return; this.loading = true;
-    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; } }, this.wake)).then((room) => {
+    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; }, tunnels: (x, y) => this.tunnels(x, y), inTunnel: () => this.ridingUnder() }, this.wake)).then((room) => {
       this.loading = false; if (!room) { this.none.add(si); return; } if (this.gone) { room.destroy(); return; }
       const old = this.inside;
       this.inside = room; this.at = si; this.calls = undefined; this.trainSpace.base = room.plan; this.r.indoors = (c) => (room.holds(c) || this.ridingUnder() ? room : null);
@@ -649,13 +661,14 @@ export class Rail implements Layer {
     const shown = (all: number, gaps: [number, number][]) => { let from = 0; for (const [a, b] of [...gaps, [all, all] as const]) { if (a > from) p.draw(a - from, 1, from, 0); from = b; } };
     if (this.normalStat) shown(this.normalStat, skip.map((q) => q.verts));
     if (this.trackVerts) { p.setVertexBuffer(0, this.trackBuf); p.draw(this.trackVerts, 1, 0, 0); }
+    if (this.portalVerts) { p.setVertexBuffer(0, this.portalBuf); p.draw(this.portalVerts, 1, 0, 0); }
     if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); shown(this.signVerts, skip.map((q) => q.signs)); }
     this.inside?.drawStreet(p, way, this.eye);
   }
 
   destroy() {
     this.gone = true; this.leave();
-    for (const b of [this.shapesBuf, this.normalBuf, this.staticBuf, this.trackBuf, this.pinBuf, this.signBuf]) b?.destroy();
+    for (const b of [this.shapesBuf, this.normalBuf, this.staticBuf, this.trackBuf, this.portalBuf, this.tunnelBuf, this.pinBuf, this.signBuf]) b?.destroy();
     this.trains = [];
   }
 }

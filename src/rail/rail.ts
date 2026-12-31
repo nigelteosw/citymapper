@@ -14,7 +14,9 @@ import type { TrainFeed } from '../audio/dsp.ts';
 import { bogieHalf, buildTrackRuns, RUN, sampleCarPose, sampleTrack, TRACK_BARS, type CarTrackPose, type TrackCell, type TrackSample } from './track.ts';
 import { buildPortals, buildTunnelWindow, type TrackBox } from './tunnels.ts';
 
-export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: [number, number, string][] }
+/** A stop: metres along the route, the station's place in `stations`, its name, and the side of the train that has a platform: 1 left, 2 right, 3 both. */
+export type Stop = [number, number, string, number?];
+export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: Stop[] }
 export interface Station { name: string; codes: string[]; lines: string[]; x: number; y: number; exits: [string, number, number, number, number?][]; roofed?: string[]; viaduct?: { z: number; outline: [number, number][]; columns: [number, number][] } }
 export interface RailData { v: string; lines: Record<string, { name: string; colour: string }>; routes: Route[]; stations: Station[] }
 
@@ -417,6 +419,7 @@ export class Rail implements Layer {
         if ((p.x - pos.x) * lx + (p.y - pos.y) * ly >= 0) left = true; else right = true;
       }
     }
+    const known = hit ? 0 : t.route.stops.find((s) => Math.abs(s[0] - t.s) < 8)?.[3]; if (known) return [!!(known & 1), !!(known & 2)];
     return hit ? [left, right] : [true, true];
   }
 

@@ -11,13 +11,23 @@ The rail layer is always on, and is fetched once the first view is complete. It 
 
 **Clear of everything else.** Buildings the tracks run through are opened by `pipeline/roads/passages.py`. Platforms are laid out from the tracks themselves (`src/rail/stations.ts`) and never come within a car's width of one. Where the map's own building covers a station, no second roof is drawn, and an exit inside a building gets no canopy.
 
-**Guessed:** underground depth (`8 + 4.2 × |layer|` m below ground), platform and roof sizes, train speeds and which train runs which trip.
+**Guessed:** underground depth (`8 + 4.2 × |layer|` m below ground, until `bores.ts` replaces it, see Tunnels), platform and roof sizes, train speeds and which train runs which trip.
 
 `rail.py` writes `public/city/rail.bin`; run it after `bake.py`, `index.py` and `ships.py`. A change to `passages.py` needs a rebake: `bake`, `split`, `index`, `traffic`, `nightlights`, `ships`, `rail`.
 
+## Trains
+
+`src/rail/fleet.ts` holds each type's figures and looks (see [trains.md](trains.md)), `model.ts` builds its cars outside and in, 16 bytes a corner. The full cars are built in a worker (`shapes.worker.ts`) and drawn only near the viewer and for the train one rides; all others, and every train until the worker is done, are drawn without their insides. One mesh serves both ends of a train.
+
+## Tunnels
+
+`pipeline/bores.ts`, the last step of the data build, re-lays the buried tracks in `rail.bin`: at the platforms' own depths, on even slopes between them, one geometry for services that share a track, and at least 6 m between the middles of two tunnels, beside or above each other. It also notes on which side of the train each buried platform lies. `node pipeline/bores.ts --laid` tells whether it has run.
+
+`src/rail/tunnels.ts` builds the tunnels round the viewer: a round lining with walkway, cables, third rail (an overhead wire on the North East Line) and a lamp every 12 m; a box where two tracks lie too near for a lining each. At the station that is open, each tunnel turns into the shape of the station's own trough (`troughs` in `refit.ts`) and ends at its rim. `node test/tools/leaks.ts [station]` looks out all round from the tracks near each platform and reports where nothing is met.
+
 ## Stations
 
-Station layouts, interiors, outsides and signs are built by code from [sg-mrt](https://github.com/satviksinha/sg-mrt) (MIT), kept in `vendor/sg-mrt`; its README lists our changes, and `public/licences.txt` carries the notices. Sentosa Express stations are not in it and stay simple.
+[stations.md](stations.md) holds every station against the real one. Station layouts, interiors, outsides and signs are built by code from [sg-mrt](https://github.com/satviksinha/sg-mrt) (MIT), kept in `vendor/sg-mrt`; its README lists our changes, and `public/licences.txt` carries the notices. Sentosa Express stations are not in it and stay simple.
 
 - **`src/rail/station/refit.ts`** gives its planner our street and track heights, so stairs end at our pavement and platforms lie beside our tracks. `settle` bends our tracks the last metres onto the platforms. It plans twice or more: a way in opens some way from the point it is mapped at, so the street's height is measured where it opened and the station planned again.
 - **What the planner is told about the city** is in `public/sg-mrt/data/network.json`. `pipeline/surroundings.py` writes `blocked`, the roads and buildings no stairs may open on, and `subways`, the mapped underpasses that reach both sides of a road (Tanah Merah, Bedok). `pipeline/waysin.ts` then walks every station and writes `keep` and `fixed`, for the few where the usual heights or a moved stairwell would cut something off.

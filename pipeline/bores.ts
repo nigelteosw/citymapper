@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import type { RailData, Route } from '../src/rail/rail.ts';
-import { plain, plan as lay, settle } from '../src/rail/station/refit.ts';
+import { mapOf, plain, plan as lay, settle } from '../src/rail/station/refit.ts';
 import { sampleTrack, type TrackSample } from '../src/rail/track.ts';
 import type { StationPlan } from '../vendor/sg-mrt/index.js';
 
@@ -105,10 +105,17 @@ function spread(data: RailData, free: Float64Array[], turns: number, ground: (x:
   return left;
 }
 
+/** The side of a train at a stop that has a platform, or both. */
+function sides(r: Route, stop: number, plan: StationPlan): number {
+  const t = sampleTrack(r, r.stops[stop]![0], sample()), m = mapOf(plan); let out = 0;
+  for (const p of plan.platforms) { const [x, y] = m.out(p.s, p.t), [x2, y2] = m.out(p.s + Math.cos(p.yaw), p.t + Math.sin(p.yaw)), dx = x - t.x, dy = y - t.y, across = -Math.sin(t.yaw) * dx + Math.cos(t.yaw) * dy, along = Math.cos(t.yaw) * dx + Math.sin(t.yaw) * dy, skew = Math.abs((x2 - x) * Math.cos(t.yaw) + (y2 - y) * Math.sin(t.yaw)); if (skew > .95 && Math.abs(along) < p.length / 2 && Math.abs(Math.abs(across) - p.width / 2 - p.edge) < 3 && Math.abs(p.rail + plan.ground - t.z) < 1.5) out |= across > 0 ? 1 : 2; }
+  return out;
+}
+
 /** Lays the tracks of `data` anew, in place. */
 export function bores(data: RailData, plans: { station: number; plan: StationPlan }[], ground: (x: number, y: number) => number, turns = 160): Record<string, number> {
   const lines = new Map<string, number>(); for (const { plan } of plans) for (const p of plan.platforms) lines.set(p.line, Math.max(lines.get(p.line) ?? 0, p.length)); const under = plans.map((q) => ({ station: q.station, plan: { ...q.plan, platforms: q.plan.platforms.filter((p) => !p.up) } })).filter((q) => q.plan.platforms.length);
-  const place = () => { for (const q of under) settle(data, q.station, q.plan); }; trim(data, lines); for (let i = 0; i < 3; i++) { place(); profile(data, lines); } const shared = share(data), free = freedom(data, lines);
+  const place = () => { for (const q of under) for (const b of settle(data, q.station, q.plan)) b.route.stops[b.stopIdx]![3] = sides(b.route, b.stopIdx, q.plan); }; trim(data, lines); for (let i = 0; i < 3; i++) { place(); profile(data, lines); } const shared = share(data), free = freedom(data, lines);
   // a buried stretch must keep under the street from 150 m past its opening on; short ones under a road or a building stay as level as they are
   const deep = data.routes.map((r) => { const n = r.pts.length, w = Math.ceil(150 / (r.len / (n - 1))), out = new Uint8Array(n); for (let i = 0; i < n; i++) { if (r.pts[i]![3]) continue; let ok = true; for (let j = -w; j <= w && ok; j++) { const k = r.loop ? (i + j + n - 1) % (n - 1) : i + j; if (k >= 0 && k < n && r.pts[k]![3]) ok = false; } out[i] = ok ? 1 : 0; } return out; }); let left = 0; for (let i = 0; i < 3; i++) { left = spread(data, free, turns, ground, deep); place(); share(data); } const steep = data.routes.flatMap((r) => r.pts.slice(1).map((p, i) => p[3] ? 0 : Math.abs(p[2] - r.pts[i]![2]) / (r.len / (r.pts.length - 1)))).sort((a, b) => b - a);
   for (const r of data.routes) { for (const p of r.pts) for (let c = 0; c < 3; c++) p[c] = Math.round(p[c]! * 1000) / 1000; for (const s of r.stops) s[0] = Math.round(s[0] * 100) / 100; if (r.loop) r.pts[r.pts.length - 1] = [...r.pts[0]!]; }

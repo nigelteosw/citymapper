@@ -7,7 +7,7 @@ All of Singapore in 3D in the browser: 142,000 building shapes, terrain, roads, 
 
 Drag to move, right-drag to turn, scroll to zoom, click a building for details. WASD, QE and RF also work. Buttons on the right zoom, turn, find you, show the whole island, or drop you at street level to walk. **Master Plan** colours the map by URA land use; click a building or any ground to see its zone and plot ratio. Click the overview map or a label to go there; the browser's Back button returns.
 
-**Vehicles** puts moving traffic on the roads: cars, SUVs, taxis, vans, lorries, trucks and buses. It is simulated, not live. Street lamps and traffic lights are always there; the lamps are lit after dark, and the lights change with the traffic. **Ships** fills the ports, anchorages, marinas and ferry lines with vessels, also made up rather than live. **Rail** draws the MRT and LRT routes with a simplified model of each train stock, moving between stations, and a marker at every station exit; underground lines and their trains show as a translucent cutaway. See `docs/rail.md`.
+**People** walk the pavements, wait at the kerb for the cars' red light, and wait at bus stops. They come by themselves near the streets: more of them at rush hour and in town, fewer at night and in the rain. **Vehicles** puts moving traffic on the roads: cars, SUVs, taxis, vans, lorries, trucks and buses, which stop at the city's bus stops to let people on and off. All of it is simulated, not live. Street lamps and traffic lights are always there; the lamps are lit after dark, and the lights change with the traffic. **Ships** fills the ports, anchorages, marinas and ferry lines with vessels, also made up rather than live. **Rail** draws the MRT and LRT routes with a simplified model of each train stock, moving between stations, and a marker at every station exit; underground lines and their trains show as a translucent cutaway. See `docs/rail.md`.
 
 **Drive** puts you on the nearest road in one of eight vehicles, seen from the driver's seat or from behind, on the open road or down the expressway tunnels.
 
@@ -18,7 +18,7 @@ Drag to move, right-drag to turn, scroll to zoom, click a building for details. 
     src/view/          camera, mouse, keyboard and touch controls, walking
     src/ui/            map labels, search, overview map
     src/land/          terrain, surfaces to stand on, roads as a driver meets them, Master Plan, coordinates
-    src/street/        traffic, vehicles, street lamps, traffic lights, tunnel exit signs
+    src/street/        traffic, vehicles, people, bus stops, street lamps, traffic lights, tunnel exit signs
     src/sea/           ships, boats and fish farms
     src/rail/          MRT/LRT trains, tunnels and stations, always on (docs/rail.md)
     vendor/sg-mrt/     the code stations are built with, by others (see its README)
@@ -43,6 +43,8 @@ The baked city lives in `public/city` (about 170 MB, of which a visitor download
     npm run data:download -- --force
     npm run data:build
     (cd pipeline && ../.venv/bin/python validate.py)
+
+The build ends with `npm run data:finish`, which needs no Python. `pipeline/unclip.ts` goes over the baked tiles and takes out buildings drawn twice or hidden in others, sets apart walls and roofs that share a plane, and lays the roofs of terraces afresh. `pipeline/streetlife.ts` then writes `life.bin`: pavements to walk on, how they join, and where buses stop. Both work on any copy of `public/city`, and neither does harm if run again.
 
 To refresh only the Master Plan layer, delete `data/raw/masterplan.geojson`, then run `node pipeline/download.ts` and `(cd pipeline && ../.venv/bin/python masterplan.py)`.
 

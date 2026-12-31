@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import test, { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { MOODS, Weather } from '../../src/engine/weather.ts';
 
@@ -35,4 +35,9 @@ describe('weather state', () => {
     assert.equal(w.wet, 0);
     assert.equal(w.active, false);
   });
+});
+
+test('a change of weather says where it is going, and for how long the whole picture changes', () => {
+  const w = new Weather(); assert.ok(!w.turning); w.set('storm'); assert.deepEqual(w.aim, MOODS.storm); const v = w.cloudVersion; let steps = 0; while (w.turning) { w.tick(.05); steps++; assert.ok(steps < 60); }
+  assert.ok(steps > 20); assert.equal(w.cloudVersion, v, 'the clouds are baked once for each change'); assert.equal(w.mood.rain, MOODS.storm.rain);
 });

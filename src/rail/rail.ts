@@ -2,11 +2,12 @@ import type { Camera } from '../view/camera.ts';
 import { DEPTH, SAMPLES, type Layer, type Renderer, type Way } from '../engine/renderer.ts';
 import { SIMPLE } from '../engine/simple.ts';
 import { buildShapes, carLayout, lin, type Kind, type Shape, type ShapeTable } from './model.ts';
-import { stationShells, type Piece } from './stations.ts';
-import { LINE_STOCK, STOCK, type Stock } from './fleet.ts';
+import { stationShells, type Piece, type Shell } from './stations.ts';
+import { LINE_STOCK, STOCK, doorWidth, section, type Stock } from './fleet.ts';
 import type { Ground } from './station/open.ts';
 import type { Room } from './station/room.ts';
 import type { Walker } from '../view/walk.ts';
+import { TrainSpace, type CarPose, type TrainView } from './train-space.ts';
 
 export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: [number, number, string][] }
 export interface Station { name: string; codes: string[]; lines: string[]; x: number; y: number; exits: [string, number, number, number, number?][]; roofed?: string[]; viaduct?: { z: number; outline: [number, number][]; columns: [number, number][] } }
@@ -21,9 +22,15 @@ struct CarInst { at: vec4f, shape: vec4f, extra: vec4f }
   let count = u32(car.shape.y);
   if (vi >= count) { return none(); }
   let b = (u32(car.shape.x) + vi) * 3u;
-  let p = shapes[b]; let n = shapes[b + 1u]; let c = shapes[b + 2u];
+  let p0 = shapes[b]; let n = shapes[b + 1u]; let c = shapes[b + 2u];
+  let tag = u32(p0.w + 0.5);
+  var px = p0.x;
+  if (tag == 1u) { px += car.shape.z; }
+  else if (tag == 2u) { px -= car.shape.z; }
+  else if (tag == 3u) { px += car.shape.w; }
+  else if (tag == 4u) { px -= car.shape.w; }
   let cy = cos(car.at.w); let sy = sin(car.at.w);
-  let w = vec3f(car.at.x + cy * p.x - sy * p.y, car.at.y + sy * p.x + cy * p.y, car.at.z + p.z);
+  let w = vec3f(car.at.x + cy * px - sy * p0.y, car.at.y + sy * px + cy * p0.y, car.at.z + p0.z);
   let rel = w - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz;
   let nw = vec3f(cy * n.x - sy * n.y, sy * n.x + cy * n.y, n.z);
   let lit = sunlight(rel, nw) / max(scene.sun.z, 0.02);
@@ -145,7 +152,7 @@ function sample(r: Route, s: number, out: { x: number; y: number; z: number; yaw
   out.yaw = Math.atan2(tb[1] - ta[1], tb[0] - ta[0]); out.above = t < .5 ? a[3] === 1 : b[3] === 1;
 }
 
-interface Train { route: Route; stock: Stock; layout: { offset: number; kind: Kind; sh?: Shape }[]; s: number; v: number; next: number; dwell: number; finished: boolean; cruise: number; accel: number; brake: number; dwellFor: number }
+interface Train { route: Route; stock: Stock; layout: { offset: number; kind: Kind; sh?: Shape }[]; s: number; v: number; next: number; dwell: number; finished: boolean; cruise: number; accel: number; brake: number; dwellFor: number; doorLeft: number; doorRight: number; sides: [boolean, boolean] }
 
 /** MRT and LRT trains, tunnel mouths and station entrance markers. Trains run at the solved track height, and are illustrative, not
  * live. Those below the ground are drawn only for someone down in a station: see station/room.ts. */
@@ -168,9 +175,15 @@ export class Rail implements Layer {
   inside: Room | null = null; private at = -1; private none = new Set<number>(); private loading = false; private gone = false; private hush = false;
   private ranges: { station: number; verts: [number, number]; signs: [number, number] }[] = [];
   private foot?: Ground & { walker: Walker };
+  private shells: Shell[] = [];
+  readonly trainSpace: TrainSpace;
+  private riding: { train: Train; u: number; w: number; lastYaw: number } | null = null;
 
   constructor(r: Renderer, data: RailData, wake: () => void, foot?: Ground & { walker: Walker }) {
     this.r = r; this.data = data; this.table = buildShapes(); this.foot = foot; this.wake = wake;
+    this.shells = stationShells(data);
+    this.trainSpace = new TrainSpace(null, () => this.nearbyTrains());
+    if (foot) foot.walker.space = this.trainSpace;
     const { device } = r, U = GPUBufferUsage;
     this.shapesBuf = device.createBuffer({ label: 'rail shapes', size: Math.max(16, this.table.shapes.byteLength), usage: U.STORAGE | U.COPY_DST });
     device.queue.writeBuffer(this.shapesBuf, 0, this.table.shapes as Float32Array<ArrayBuffer>);
@@ -188,7 +201,8 @@ export class Rail implements Layer {
         const s = route.loop ? (i + .37) / n * route.len : (i + .2) / n * run;
         let next = stops.findIndex((q) => q[0] > s + 2); if (next < 0) next = route.loop ? 0 : stops.length;
         this.trains.push({ route, stock, layout, s, v: stock.lrt ? 6 : 10, next, dwell: 0, finished: false,
-          cruise: stock.lrt ? 9.5 : route.line === 'SE' ? 7 : 17, accel: 1.1, brake: 1.05, dwellFor: stock.lrt ? 8 : 13 });
+          cruise: stock.lrt ? 9.5 : route.line === 'SE' ? 7 : 17, accel: 1.1, brake: 1.05, dwellFor: stock.lrt ? 8 : 13,
+          doorLeft: 0, doorRight: 0, sides: [true, true] });
       }
     }
     const maxCars = this.trains.reduce((a, t) => a + t.layout.length, 0);
@@ -366,25 +380,113 @@ export class Rail implements Layer {
       const L = c.route.len, at = c.route.stops[c.stop]![0], mine = this.trains.filter((t) => t.route === c.route), ahead = (t: Train) => (at - t.s + L) % L;
       if (mine.some((t) => (t.next === c.stop && ahead(t) < 400) || Math.abs(t.s - at) < 90)) { c.wait = 25; continue; }
       if ((c.wait -= dt) > 0) continue;
-      const t = mine.sort((a, b) => ahead(b) - ahead(a))[0]; if (t) Object.assign(t, { s: (at - 200 + L) % L, next: c.stop, v: t.cruise, dwell: 0, finished: false });
+      const t = mine.filter((q) => q !== this.riding?.train).sort((a, b) => ahead(b) - ahead(a))[0]; if (t) Object.assign(t, { s: (at - 200 + L) % L, next: c.stop, v: t.cruise, dwell: 0, finished: false, doorLeft: 0, doorRight: 0 });
     }
   }
 
-  /** Move every train along its route, slowing and stopping at stations. */
+  /** Which side(s) of a dwelling train have a platform: [left (+y), right (-y)]. */
+  private platformSides(t: Train, pos: { x: number; y: number; z: number; yaw: number }): [boolean, boolean] {
+    const fromRoom = this.inside?.doorSides(pos.x, pos.y, pos.z, pos.yaw);
+    if (fromRoom) return fromRoom;
+    const lx = -Math.sin(pos.yaw), ly = Math.cos(pos.yaw);
+    let left = false, right = false, hit = false;
+    for (const sh of this.shells) {
+      if (sh.line !== t.route.line || Math.hypot(sh.x - pos.x, sh.y - pos.y) > 90 || Math.abs(sh.z - pos.z) > 4) continue;
+      for (const p of sh.platforms) {
+        if (Math.hypot(p.x - pos.x, p.y - pos.y) > 16 || Math.abs(p.z - pos.z) > 3) continue;
+        hit = true;
+        if ((p.x - pos.x) * lx + (p.y - pos.y) * ly >= 0) left = true; else right = true;
+      }
+    }
+    return hit ? [left, right] : [true, true];
+  }
+
+  /** Walkable train views near the walker (plus the currently ridden train, if any). */
+  private nearbyTrains(): (TrainView & { ref: Train })[] {
+    const out: (TrainView & { ref: Train })[] = [];
+    const [ex, ey] = this.eye as [number, number];
+    const at = { x: 0, y: 0, z: 0, yaw: 0, above: true };
+    for (const t of this.trains) {
+      const ridden = this.riding?.train === t;
+      sample(t.route, t.s, at);
+      if (!ridden && Math.hypot(at.x - ex, at.y - ey) > 170) continue;
+      const cars: CarPose[] = t.layout.map((c) => {
+        const p = { x: 0, y: 0, z: 0, yaw: 0, above: true };
+        sample(t.route, t.s + c.offset, p);
+        return { x: p.x, y: p.y, z: p.z, yaw: p.yaw, kind: c.kind, offset: c.offset };
+      });
+      out.push({ ref: t, stock: t.stock, cars, doorLeft: t.doorLeft, doorRight: t.doorRight });
+    }
+    return out;
+  }
+
+  /** True when the walker is currently riding an underground train. */
+  private ridingUnder(): boolean {
+    if (!this.riding) return false;
+    const at = { x: 0, y: 0, z: 0, yaw: 0, above: true };
+    sample(this.riding.train.route, this.riding.train.s + this.riding.u, at);
+    return !at.above;
+  }
+
+  /** Move every train along its route, slowing and stopping at stations, animating doors and carrying anyone inside. */
   advance(dt: number, cam: Camera): boolean {
     if (this.inside && this.r.inside) this.serve(dt);
-    for (const t of this.trains) this.step(t, dt);
+    const at = { x: 0, y: 0, z: 0, yaw: 0, above: true };
+    // Before moving trains, check if the walker is standing inside one
+    if (cam.walk && !cam.mount && this.foot && !Number.isNaN(this.foot.walker.feet)) {
+      const g = cam.goal, hit = this.trainSpace.probe(g.x, g.y, this.foot.walker.feet, false);
+      if (hit) {
+        const tr = (hit.train as TrainView & { ref: Train }).ref;
+        sample(tr.route, tr.s + hit.u, at);
+        this.riding = { train: tr, u: hit.u, w: hit.ly, lastYaw: at.yaw };
+      } else if (this.riding) {
+        const onBridge = this.trainSpace.probe(g.x, g.y, this.foot.walker.feet, true);
+        if (!onBridge) this.riding = null;
+      }
+    } else {
+      this.riding = null;
+    }
+
+    let doorsMoved = false;
+    for (const t of this.trains) {
+      this.step(t, dt);
+      const open = t.dwell > 0 ? Math.max(0, Math.min(1, (t.dwellFor - t.dwell - .6) / 1.8, (t.dwell - .8) / 1.8)) : 0;
+      if (open > 0 && t.doorLeft === 0 && t.doorRight === 0) {
+        sample(t.route, t.s, at);
+        t.sides = this.platformSides(t, at);
+      }
+      const nl = t.sides[0] ? open : 0, nr = t.sides[1] ? open : 0;
+      if (Math.abs(nl - t.doorLeft) > 1e-4 || Math.abs(nr - t.doorRight) > 1e-4) doorsMoved = true;
+      t.doorLeft = nl; t.doorRight = nr;
+    }
+
+    // Carry the walker smoothly with the train they are riding
+    if (this.riding && this.foot && cam.walk && !cam.mount) {
+      const { train, u, w, lastYaw } = this.riding;
+      if (train.v > 0) {
+        sample(train.route, train.s + u, at);
+        const nx = at.x - Math.sin(at.yaw) * w, ny = at.y + Math.cos(at.yaw) * w, nz = at.z + section(train.stock).floor;
+        const dx = nx - cam.goal.x, dy = ny - cam.goal.y;
+        const dyaw = Math.atan2(Math.sin(at.yaw - lastYaw), Math.cos(at.yaw - lastYaw));
+        cam.goal.x += dx; cam.goal.y += dy; cam.cur.x += dx; cam.cur.y += dy;
+        cam.goal.yaw -= dyaw; cam.cur.yaw -= dyaw;
+        this.foot.walker.feet = nz;
+        this.riding.lastYaw = at.yaw;
+        this.due = true;
+      }
+    }
+
     // only a train in view keeps the picture moving, and a new one is due once the train that shows it most has gone half a pixel
-    const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }, [ex, ey, ez] = cam.eye as unknown as [number, number, number], px = cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)); let seen = false, fast = 0;
+    const [ex, ey, ez] = cam.eye as unknown as [number, number, number], px = cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)); let seen = !!this.riding, fast = 0;
     for (const t of this.trains) {
       if (!this.r.inside && !this.routeAbove(t.route)) continue;
       sample(t.route, t.s, at); if (!at.above && !this.r.inside && !this.out(t)) continue; const x = at.x - ex, y = at.y - ey, z = at.z - ez; if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -90)) continue;
       seen = true; fast = Math.max(fast, t.v * px / Math.max(1, Math.hypot(x, y, z) - 90));
     }
-    this.crept += fast * dt; if (this.crept > .5) this.due = true;
-    // escalators and lifts move while someone is down in the station; from the street they wait for the next picture
-    if (this.inside) this.inside.berth(this.trains.flatMap((t) => { if (t.dwell <= 0) return []; sample(t.route, t.s, at); return [[at.x, at.y, at.z, Math.max(0, Math.min(1, (t.dwellFor - t.dwell - .6) / 1.8, (t.dwell - .8) / 1.8))] as const]; }));
-    if (this.inside?.live(dt, cam) && this.r.inside) { this.due = true; return true; }
+    this.crept += fast * dt; if (this.crept > .5 || (doorsMoved && seen)) this.due = true;
+    // escalators, lifts and platform doors move while someone is at the station
+    if (this.inside) this.inside.berth(this.trains.flatMap((t) => { if (t.dwell <= 0) return []; sample(t.route, t.s, at); return [[at.x, at.y, at.z, Math.max(t.doorLeft, t.doorRight)] as const]; }));
+    if (this.inside?.live(dt, cam) && (this.r.inside || cam.walk)) { this.due = true; return true; }
     return seen;
   }
   private routeAbove(route: Route) { let v = this.above.get(route); if (v === undefined) this.above.set(route, v = route.pts.some((p) => p[3] === 1)); return v; }
@@ -420,14 +522,15 @@ export class Rail implements Layer {
     if (cam) { this.eye = cam.eye; this.look(cam); }
     let nn = 0, nx = 0, np = this.stationPins; const pos = { x: 0, y: 0, z: 0, yaw: 0, above: true };
     for (const t of this.trains) {
-      const route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5];
+      const route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5], slide = doorWidth(t.stock) / 2 - .02;
+      const dl = t.doorLeft * slide, dr = t.doorRight * slide;
       for (const c of t.layout) {
         const sh = c.sh; if (!sh) continue;
         sample(route, t.s + c.offset, pos);
         const above = pos.above, data = above ? this.normalData : this.belowData;
         const k = (above ? nn++ : nx++) * 12; if (k + 12 > data.length) { if (above) nn--; else nx--; continue; }
         data[k] = pos.x; data[k + 1] = pos.y; data[k + 2] = pos.z; data[k + 3] = pos.yaw;
-        data[k + 4] = sh.first; data[k + 5] = sh.count; data[k + 6] = 0; data[k + 7] = 0;
+        data[k + 4] = sh.first; data[k + 5] = sh.count; data[k + 6] = dl; data[k + 7] = dr;
         data[k + 8] = above ? 1 : .9; data[k + 9] = data[k + 10] = data[k + 11] = 0;
         if (!above) continue; const p = np++ * 8; if (p + 8 <= this.pinData.length) {
           this.pinData[p] = pos.x; this.pinData[p + 1] = pos.y; this.pinData[p + 2] = pos.z + 2.2; this.pinData[p + 3] = t.stock.lrt ? 2.5 : 2.2;
@@ -446,18 +549,18 @@ export class Rail implements Layer {
     const origin = this.inside?.plan.m.origin, held = origin ? Math.hypot(ex - origin[0], ey - origin[1]) : 0;
     this.hush = !!this.inside && cam.walk && held < 260;
     const near = (most: number) => { let si = -1, best = most * most; for (let i = 0; i < this.data.stations.length; i++) { const s = this.data.stations[i]!; if (!s.lines.length || this.none.has(i)) continue; const dx = ex - s.x, dy = ey - s.y, d2 = dx * dx + dy * dy; if (d2 < best) { best = d2; si = i; } } return si; };
-    const next = this.inside && !cam.walk && cam.cur.dist < 900 && held > 120 ? near(held * .6) : -1;   // clearly nearer, so that two do not take turns
-    if (this.inside && !this.r.inside && (held > (cam.walk ? 420 : 900) || next >= 0 && next !== this.at) && !this.inside.plan.owns(cam.goal.x, cam.goal.y, foot.walker.feet)) this.leave();
+    const next = this.inside && (!cam.walk && cam.cur.dist < 900 || !!this.riding) && held > 120 ? near(held * .6) : -1;   // clearly nearer, so that two do not take turns
+    if (this.inside && (!this.r.inside || !!this.riding && next >= 0 && next !== this.at) && (held > (cam.walk ? 420 : 900) || next >= 0 && next !== this.at) && !this.inside.plan.owns(cam.goal.x, cam.goal.y, foot.walker.feet)) this.leave();
     if (this.inside || this.loading || !(cam.walk || cam.cur.dist < 900)) return;
     const si = near(cam.walk ? 320 : 600);
     if (si < 0) return; this.loading = true;
     void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; } }, this.wake)).then((room) => {
       this.loading = false; if (!room) { this.none.add(si); return; } if (this.gone) { room.destroy(); return; }
-      this.inside = room; this.at = si; this.calls = undefined; foot.walker.space = room.plan; this.r.indoors = (c) => (room.holds(c) ? room : null); this.wake();
+      this.inside = room; this.at = si; this.calls = undefined; this.trainSpace.base = room.plan; this.r.indoors = (c) => (room.holds(c) || this.ridingUnder() ? room : null); this.wake();
     }).catch((e) => { console.error(e); this.none.add(si); this.loading = false; setTimeout(() => this.none.delete(si), 30_000); });
   }
   private leave() {
-    const old = this.inside; if (!old) return; this.inside = null; this.at = -1; this.hush = false; this.r.indoors = null; this.r.inside = false; this.r.away = 0; if (this.foot) this.foot.walker.space = null; this.wake();
+    const old = this.inside; if (!old) return; this.inside = null; this.at = -1; this.hush = false; this.r.indoors = null; this.r.inside = false; this.r.away = 0; this.trainSpace.base = null; this.wake();
     if (this.gone) old.destroy(); else setTimeout(() => old.destroy(), 1200);   // let the last frames using its buffers finish first
   }
 

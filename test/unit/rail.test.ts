@@ -4,8 +4,10 @@ import { stationShells } from '../../src/rail/stations.ts';
 import type { RailData } from '../../src/rail/rail.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LINE_STOCK, STOCK, section } from '../../src/rail/fleet.ts';
-import { buildCar, buildShapes, carLayout, KINDS } from '../../src/rail/model.ts';
+import { LINE_STOCK, STOCK, doorCenters, section } from '../../src/rail/fleet.ts';
+import { buildCar, buildShapes, carLayout, KINDS, TAG_DOOR_LB, TAG_DOOR_LF, TAG_DOOR_RB, TAG_DOOR_RF } from '../../src/rail/model.ts';
+import { TrainSpace, probeTrain, type TrainView } from '../../src/rail/train-space.ts';
+import type { Space } from '../../src/view/walk.ts';
 
 /** Published figures, as cited in docs/trains.md: car without cab, car with cab, width, height, doors a side, cars. */
 const PUBLISHED: Record<string, [number, number, number, number, number, number]> = {
@@ -46,7 +48,7 @@ test('every vertex is finite, normals are unit length and each car is within bud
   assert.equal(table.shapes.length, table.totalVerts * 12);
   assert.ok(table.shapes.every(Number.isFinite));
   for (let i = 0; i < table.shapes.length; i += 12) near(Math.hypot(table.shapes[i + 4]!, table.shapes[i + 5]!, table.shapes[i + 6]!), 1, 'normal');
-  for (const [key, shape] of table.offsets) assert.ok(shape.count % 3 === 0 && shape.count / 3 <= 400, `${key} has ${shape.count / 3} triangles`);
+  for (const [key, shape] of table.offsets) assert.ok(shape.count % 3 === 0 && shape.count / 3 <= 3000, `${key} has ${shape.count / 3} triangles`);
 });
 
 test('every line has a train and every train a shape of each kind', () => {
@@ -82,6 +84,60 @@ test('no gap between body and nose', () => {
       assert.ok(body && nose, `${s.id} is open at y=${k * y!} z=${z}`);
     }
   }
+});
+
+test('every car has tagged sliding door leaves on both sides and doors align to even module rhythm', () => {
+  for (const s of Object.values(STOCK)) {
+    for (const kind of KINDS) {
+      const mesh = buildCar(s, kind);
+      const tags = new Set<number>();
+      for (let i = 0; i < mesh.length; i += 12) tags.add(Math.round(mesh[i + 3]!));
+      for (const t of [TAG_DOOR_LF, TAG_DOOR_LB, TAG_DOOR_RF, TAG_DOOR_RB]) assert.ok(tags.has(t), `${s.id}:${kind} missing door tag ${t}`);
+    }
+    if (s.family === 'metro') {
+      const allDoors = carLayout(s).flatMap((c) => doorCenters(s, c.kind).map((d) => c.offset + d)).sort((a, b) => a - b);
+      const pitch = s.length / s.doors;
+      for (let i = 1; i < allDoors.length; i++) near(allDoors[i]! - allDoors[i - 1]!, pitch, `${s.id} door pitch ${i}`);
+    }
+  }
+});
+
+test('walking into a train requires open doors, allows walking between metro cars, and blocks closed exits', () => {
+  const s = STOCK.R151!, t = section(s), layout = carLayout(s);
+  const makeTrain = (doorLeft: number, doorRight = 0): TrainView => ({
+    stock: s, doorLeft, doorRight,
+    cars: layout.map((c) => ({ x: c.offset, y: 0, z: 0, yaw: 0, kind: c.kind, offset: c.offset })),
+  });
+  // A platform on the left (+y) side from y = 1.65 to y = 8 at z = t.floor
+  const plat: Space = {
+    floor: (_x, y, z) => (y >= 1.65 && y <= 8 && Math.abs(z - t.floor) < 1 ? t.floor : NaN),
+    tread: (_ax, _ay, bx, by, z) => (by >= 1.65 && by <= 8 && Math.abs(z - t.floor) < 1 ? t.floor : NaN),
+    under: () => false, owns: (_x, y) => y >= 1.65 && y <= 8, walls: () => [], carry: () => null, along: () => null,
+  };
+  const midCar = layout[2]!, doorX = midCar.offset + doorCenters(s, midCar.kind)[1]!;
+
+  // Doors closed: cannot step from platform (y = 2.0) into train (y = 0)
+  const closed = new TrainSpace(plat, () => [makeTrain(0)]);
+  assert.ok(Number.isNaN(closed.tread(doorX, 2.0, doorX, 0, t.floor)), 'should not enter through closed doors');
+
+  // Doors open on left: can step straight from platform into train through open doorway
+  const open = new TrainSpace(plat, () => [makeTrain(1)]);
+  near(open.tread(doorX, 2.0, doorX, 0, t.floor)!, t.floor, 'step into train through open door');
+
+  // Even with doors open, cannot step through solid wall between doors
+  const wallX = doorX + 2.85;
+  assert.ok(Number.isNaN(open.tread(wallX, 2.0, wallX, 0, t.floor)), 'should not walk through solid wall');
+
+  // Inside train: can walk across gangway from car 2 into car 3 along centre aisle
+  const nextCar = layout[3]!;
+  near(open.tread(midCar.offset, 0, nextCar.offset, 0, t.floor)!, t.floor, 'walk between cars through gangway');
+  assert.ok(probeTrain(makeTrain(0), nextCar.offset, 0, t.floor, false)?.inside, 'inside next car');
+
+  // Once doors close, cannot walk out of the train onto the platform
+  assert.ok(Number.isNaN(closed.tread(doorX, 0, doorX, 2.0, t.floor)), 'should not exit through closed doors');
+
+  // When doors reopen, can walk back out onto the platform
+  near(open.tread(doorX, 0, doorX, 2.0, t.floor)!, t.floor, 'exit train through open door');
 });
 
 test('no platform at any station comes into a train\'s way', (t) => {

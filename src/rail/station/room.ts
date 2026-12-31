@@ -118,10 +118,18 @@ struct CarInst { at: vec4f, shape: vec4f, extra: vec4f }
 struct F { @builtin(position) pos: vec4f, @location(0) col: vec3f }
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> F {
   let car = cars[ii]; if (vi >= u32(car.shape.y)) { return F(vec4f(0.0, 0.0, -1.0, 1.0), vec3f(0.0)); }
-  let b = (u32(car.shape.x) + vi) * 3u; let p = shapes[b]; let n = shapes[b + 1u]; let c = shapes[b + 2u]; let cy = cos(car.at.w); let sy = sin(car.at.w);
-  let w = vec3f(car.at.x + cy * p.x - sy * p.y, car.at.y + sy * p.x + cy * p.y, car.at.z + p.z);
-  let light = 0.66 + 0.3 * max(n.z, 0.0) + 0.1 * abs(sy * n.x + cy * n.y); let srgb = pow(clamp(c.rgb, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
-  return F(view.vp * vec4f(w - eye(), 1.0), mix(srgb * light, srgb, c.a));
+  let b = (u32(car.shape.x) + vi) * 3u; let p0 = shapes[b]; let n = shapes[b + 1u]; let c = shapes[b + 2u];
+  let tag = u32(p0.w + 0.5);
+  var px = p0.x;
+  if (tag == 1u) { px += car.shape.z; }
+  else if (tag == 2u) { px -= car.shape.z; }
+  else if (tag == 3u) { px += car.shape.w; }
+  else if (tag == 4u) { px -= car.shape.w; }
+  let cy = cos(car.at.w); let sy = sin(car.at.w);
+  let w = vec3f(car.at.x + cy * px - sy * p0.y, car.at.y + sy * px + cy * p0.y, car.at.z + p0.z);
+  let light = 0.62 + 0.28 * max(n.z, 0.0) + 0.14 * max(-n.z, 0.0) + 0.1 * abs(sy * n.x + cy * n.y);
+  let srgb = pow(clamp(c.rgb, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
+  return F(view.vp * vec4f(w - eye(), 1.0), mix(srgb * light, srgb * (1.0 + 0.2 * c.a), min(c.a, 1.0)));
 }
 @fragment fn fsRoom(v: F) -> @location(0) vec4f { return vec4f(v.col, 1.0); }
 `;
@@ -229,6 +237,20 @@ export class Room implements Layer {
       this.built.doors(p.id, q.side, Math.max(0, ...here.map((e) => Math.hypot(e.s - s, e.t - t) < 5 && Math.abs(e.y - p.y) < 3 ? e.open : 0)));
     }
   }
+  /** Which side(s) of a train at (x, y, z, yaw) have a platform: [left (+y), right (-y)] in the train's frame. */
+  doorSides(x: number, y: number, z: number, yaw: number): [boolean, boolean] | null {
+    const { m } = this.plan, [es, et] = m.in(x, y), ey = z - m.ground, lx = -Math.sin(yaw), ly = Math.cos(yaw);
+    let left = false, right = false, hit = false;
+    for (const p of this.plan.plan.platforms) for (const q of p.tracks) {
+      const c = Math.cos(p.yaw), n = Math.sin(p.yaw), v = q.edge[12]![1] + q.side * 1.6, s = p.s + c * q.stop - n * v, t = p.t + n * q.stop + c * v;
+      if (Math.hypot(es - s, et - t) < 6 && Math.abs(ey - p.y) < 3) {
+        hit = true;
+        const [px, py] = m.out(p.s, p.t);
+        if ((px - x) * lx + (py - y) * ly >= 0) left = true; else right = true;
+      }
+    }
+    return hit ? [left, right] : null;
+  }
   /** Move escalators, lifts, gates and doors on. True if any part near the eye has moved, so that a new picture is due. */
   live(dt: number, cam: Camera): boolean {
     if (!this.pipes) return false; const { m } = this.plan, [s, t] = m.in(cam.eye[0]!, cam.eye[1]!), y = cam.eye[2]! - m.ground; this.turn(dt, new Vector3(s, y, t)); let any = false; const was = new Float32Array(12);
@@ -242,10 +264,13 @@ export class Room implements Layer {
   get ready(): boolean { return !!this.pipes; }
   /** Is the view from below the street, where only the station can be seen? */
   holds(cam: Camera): boolean { return !!this.pipes && cam.walk && this.plan.under(cam.eye[0]!, cam.eye[1]!, cam.eye[2]! - 1.7); }
-  /** Gather the trains that are at the station. */
+  /** Gather the trains that are at the station or near the viewer. */
   prepare(cam: Camera) {
-    this.at = cam.eye; const { data, count } = this.fleet.cars(), [ox, oy] = this.plan.m.origin; let n = 0;
-    for (let i = 0; i < count && n < CARMAX; i++) if (Math.hypot(data[i * 12]! - ox, data[i * 12 + 1]! - oy) < 260) this.carData.set(data.subarray(i * 12, i * 12 + 12), n++ * 12);
+    this.at = cam.eye; const { data, count } = this.fleet.cars(), [ox, oy] = this.plan.m.origin, [ex, ey] = cam.eye as [number, number, number]; let n = 0;
+    for (let i = 0; i < count && n < CARMAX; i++) {
+      const cx = data[i * 12]!, cy = data[i * 12 + 1]!;
+      if (Math.hypot(cx - ox, cy - oy) < 260 || Math.hypot(cx - ex, cy - ey) < 200) this.carData.set(data.subarray(i * 12, i * 12 + 12), n++ * 12);
+    }
     this.cars = n; if (n) this.r.device.queue.writeBuffer(this.carBuf, 0, this.carData, 0, n * 12);
   }
   private run(p: GPURenderPassEncoder, way: Way, street: boolean) {

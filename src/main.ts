@@ -137,7 +137,16 @@ async function start() {
   const needle = document.querySelector<SVGElement>('#north svg')!, tilt = $('tilt'), where = $('where'), bar = $('bar'), walkBtn = $('walk'), hint = $('hint');
   const walker = new Walker(cam, () => loader.tiles, (x, y) => terrain.at(x, y), surfaces); cam.floor = (x, y) => walker.floor(x, y);
   /** The spot on a road, a bridge or the ground that a pixel shows. */
-  const spot = (x: number, y: number) => { const room = walker.space; if (cam.walk && room?.under(cam.goal.x, cam.goal.y, walker.feet)) { const q = rail?.inside?.plan.hit(cam.eye, cam.ray(x, y)); return q ? { x: q[0], y: q[1], z: q[2], deck: false } : null; } const p = surfaces.hit(cam.eye, cam.ray(x, y), cam.walk ? 400 : cam.cur.dist * 12); return p && { x: p[0], y: p[1], z: p[2], deck: p[2] > terrain.at(p[0], p[1]) + .7 }; };
+  const spot = (x: number, y: number) => {
+    const ray = cam.ray(x, y);
+    if (cam.walk && rail) {
+      const tr = rail.trainSpace.hit(cam.eye, ray);
+      if (tr) return { x: tr[0], y: tr[1], z: tr[2], deck: false };
+    }
+    const room = walker.space;
+    if (cam.walk && room?.under(cam.goal.x, cam.goal.y, walker.feet)) { const q = rail?.inside?.plan.hit(cam.eye, ray); return q ? { x: q[0], y: q[1], z: q[2], deck: false } : null; }
+    const p = surfaces.hit(cam.eye, ray, cam.walk ? 400 : cam.cur.dist * 12); return p && { x: p[0], y: p[1], z: p[2], deck: p[2] > terrain.at(p[0], p[1]) + .7 };
+  };
   let hintTimer = 0;
   const say = (text: string, ms = 5000) => { clearTimeout(hintTimer); hint.textContent = text; hint.hidden = !text; if (ms) hintTimer = window.setTimeout(() => { hint.hidden = true; }, ms); };
   const touch = matchMedia('(pointer: coarse)').matches;

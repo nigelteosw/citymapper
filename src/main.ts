@@ -5,6 +5,8 @@ import { type Entry, Labels } from './ui/labels.ts';
 import { cityUrl, Loader } from './engine/loader.ts';
 import { sunDirection } from './engine/math.ts';
 import { NONE, Renderer } from './engine/renderer.ts';
+import { Rain } from './engine/rain.ts';
+import { WEATHER_KINDS, type WeatherKind } from './engine/weather.ts';
 import { Surfaces } from './land/surfaces.ts';
 import { Terrain } from './land/terrain.ts';
 import { bindSearch, esc } from './ui/search.ts';
@@ -99,9 +101,11 @@ async function start() {
     if (r.inflight > 1) { requestAnimationFrame(frame); return; }   // the GPU is behind: queueing more would only add lag
     const gap = now - last, dt = Math.max(0, Math.min(.1, gap / 1000)); last = now;
     drive?.advance(dt); const more = loader.land(), walking = walker.tick(dt);
+    const weatherMoving = r.weather.tick(dt), raining = r.weather.mood.rain > 0.004;
+    if (raining !== rainOn) { rainOn = raining; movers(); dirty = true; }
     const railing = !!rail && (inUse(now) || rail.isRiding) && rail.advance(dt, cam);
-    const moving = cam.update(dt) || walking || !!rail?.carried, must = moving || dirty;
-    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), live = driving || sailing || railing;   // something that moves is in sight, so frames go on while the view rests
+    const moving = cam.update(dt) || walking || !!rail?.carried, must = moving || dirty || (weatherMoving && !raining);
+    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), live = driving || sailing || railing || raining;   // something that moves is in sight, so frames go on while the view rests
     if (must || live && !r.smooth) {
       dirty = false; frames++; let again = more;
       if (cam.walk && !cam.mount) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
@@ -110,7 +114,7 @@ async function start() {
       r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0, indoors()); document.body.classList.toggle('under', r.inside); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       const flat = cam.goal.pitch > 1.4, label = flat ? '3D' : '2D', title = flat ? 'Tilt the view' : 'Look straight down'; if (tiltText !== label) { tiltText = label; tilt.textContent = label; tilt.title = title; } place();
       if (moving && now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
-    } else if ((driving || ships?.due || railing && rail!.due) && live && now - shown > (driving ? calmly : Math.max(calmly, 30))) { shown = now; r.animate(cam); }
+    } else if ((driving || ships?.due || railing && rail!.due || raining) && live && now - shown > (driving || raining ? calmly : Math.max(calmly, 30))) { shown = now; r.animate(cam); }
     if (!must && fading) fading = labels.draw(cam, r.sun[2] < 0, indoors());
     if (must) idle = Math.min(idle, 10); else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
     else if (++idle === 8) { resting = true; if (!r.smooth) { r.scale = 1; r.smooth = true; dirty = true; } }
@@ -340,6 +344,11 @@ async function start() {
   /** URA gives some zones the same colour: list those together. */
   const groups = (z: [string, string][]) => { const by = new Map<string, string[]>(); for (const [n, c] of z) by.set(c, [...by.get(c) ?? [], n]); return [...by].map(([c, n]) => [n.map((s, i) => i ? s[0]!.toLowerCase() + s.slice(1) : s).join(', '), c, n] as const); };
   modeEl.onchange = () => { open(''); r.mode = +modeEl.value; invalidate(); showLegend(); };
+  const rain = new Rain(r, r.weather, invalidate), weatherEl = $<HTMLSelectElement>('weather');
+  let rainOn = false;
+  const qWeather = new URLSearchParams(location.search).get('weather') as WeatherKind | null;
+  if (qWeather && WEATHER_KINDS.includes(qWeather)) { r.weather.set(qWeather, true); weatherEl.value = qWeather; }
+  weatherEl.onchange = () => { open(''); r.weather.set(weatherEl.value as WeatherKind); invalidate(); };
   const planBtn = $<HTMLButtonElement>('plan');
   planBtn.onclick = async () => {
     planBtn.disabled = true; open('');
@@ -370,7 +379,7 @@ async function start() {
     try { const { Reflections } = await import('./engine/reflections.ts'); r.scenery.unshift(new Reflections(r, invalidate)); invalidate(); } catch (e) { console.error(e); setTimeout(() => { mirrorAsked = false; }, 30_000); }
   };
   /** What moves, in the order it is painted. The traffic lights' lamps come first, so that vehicles in front of them cover them. */
-  const movers = () => { if (signals) signals.apart = !!cars; r.setMoving(...[cars && signals?.lamps, ships, cars, rail].filter((l) => !!l)); };
+  const movers = () => { if (signals) signals.apart = !!cars; r.setMoving(...[cars && signals?.lamps, ships, cars, rail, rainOn && rain].filter((l) => !!l)); };
   const stopCars = () => { cars?.destroy(); cars = undefined; movers(); carsBtn.setAttribute('aria-pressed', 'false'); invalidate(); };
   carsBtn.onclick = () => { open(''); guest = false; if (cars) stopCars(); else void startCars(); };
   async function startCars() {

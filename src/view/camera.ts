@@ -25,7 +25,7 @@ export class Camera {
   /** While set, the view comes from here, and `cur` and `goal` only follow. Set together with `walk`. */
   mount: Mount | null = null;
   /** Angle seen from top to bottom. */
-  fov = FOV;
+  fov = FOV; near = .5;
   /** A finger is on the map. */
   held = false;
   private rate = EASE;
@@ -62,7 +62,8 @@ export class Camera {
     const e: Vec3 = [c.x - this.fwd[0] * c.dist, c.y - this.fwd[1] * c.dist, this.z - this.fwd[2] * c.dist];
     if (this.walk) { e[0] = c.x; e[1] = c.y; e[2] = this.z + 1.7; } else e[2] = Math.max(e[2], this.ground(e[0], e[1]) + 3);
     this.eye = e;
-    this.vp = mul(perspective(FOV, this.w / this.h, this.walk ? .15 : clamp(c.dist * .02, .5, 60)), viewRotation(this.right, this.up, this.fwd));
+    this.near = this.walk ? .15 : clamp(c.dist * .02, .5, 60);
+    this.vp = mul(perspective(FOV, this.w / this.h, this.near), viewRotation(this.right, this.up, this.fwd));
     this.planes = planes(this.vp);
     return moving;
   }
@@ -70,7 +71,7 @@ export class Camera {
     this.trip = null; Object.assign(this.goal, { x: m.eye[0], y: m.eye[1], dist: 120, yaw: m.yaw, pitch: m.pitch }); Object.assign(this.cur, this.goal);
     const cp = Math.cos(m.pitch), sp = Math.sin(m.pitch), s = Math.sin(m.yaw), c = Math.cos(m.yaw), a = Math.cos(m.roll), b = Math.sin(m.roll), right: Vec3 = [c, -s, 0];
     this.fwd = [s * cp, c * cp, -sp]; const up = cross(right, this.fwd); this.right = [0, 1, 2].map((i) => right[i]! * a - up[i]! * b) as Vec3; this.up = [0, 1, 2].map((i) => up[i]! * a + right[i]! * b) as Vec3;
-    this.eye = m.eye; this.z = this.ground(m.eye[0], m.eye[1]); this.fov = m.fov; this.vp = mul(perspective(m.fov, this.w / this.h, m.near), viewRotation(this.right, this.up, this.fwd)); this.planes = planes(this.vp); return m.moving;
+    this.eye = m.eye; this.z = this.ground(m.eye[0], m.eye[1]); this.fov = m.fov; this.near = m.near; this.vp = mul(perspective(m.fov, this.w / this.h, m.near), viewRotation(this.right, this.up, this.fwd)); this.planes = planes(this.vp); return m.moving;
   }
   /** Unit ray through a pixel. */
   ray(px: number, py: number, p: Vec3[] = [this.right, this.up, this.fwd]): Vec3 {

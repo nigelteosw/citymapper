@@ -4,6 +4,9 @@ import { CLUSTER_SIZE, CLUSTER_WORDS, type Manifest, PRIM_WORDS, type TileData }
 import { clamp, cross, dot, lerp, type Mat4, mul, norm, ortho, perspective, planes, type Vec3, viewRotation } from './math.ts';
 import { COARSE, HALVES, type PlanGrids, type PlanInfo } from '../land/masterplan.ts';
 import { CULL, LIT, PICK, SHADOW } from './shaders.ts';
+import { Weather } from './weather.ts';
+import { Clouds } from './clouds.ts';
+import { AmbientOcclusion } from './ao.ts';
 
 const SHADOW_SIZE = 2048, CASCADES = 3;
 /** Views culled on the GPU: the camera, three shadow cascades, and the pick ray. */
@@ -30,6 +33,7 @@ export interface Layer { prepare(cam: Camera, night: number): void; draw(p: GPUR
 export class Renderer {
   readonly device: GPUDevice;
   readonly canvas: HTMLCanvasElement;
+  readonly weather = new Weather();
   sun: Vec3 = [0, 0, 1]; mode = 0; selected = NONE; selectedEnd = 0; /** buildings put away: first | count << 24 */ away = 0; scale = 1;
   /** Smooth edges with four samples a pixel. Costs up to half the frame, so it is dropped while the map moves. */
   smooth = true;
@@ -51,6 +55,7 @@ export class Renderer {
   /** Draw moving things in the same pass as the city, even at rest. For when the view itself never rests, as when driving. */
   whole = false;
   private shadows: GPUTextureView; private shadowSampler: GPUSampler; private night = 0;
+  private clouds: Clouds; private ao: AmbientOcclusion;
 
   private ctx: GPUCanvasContext;
   readonly fmt: GPUTextureFormat;
@@ -103,7 +108,7 @@ export class Renderer {
     this.quads = buf('quads', VERTS[0]! * 2, U.INDEX | U.COPY_DST);
     device.queue.writeBuffer(this.quads, 0, Uint16Array.from({ length: VERTS[0]! }, (_, i) => Math.floor(i / 6) * 4 + [0, 1, 2, 0, 2, 3][i % 6]!));
     this.viewBuf = buf('views', VIEWS * VIEW_STRIDE, U.UNIFORM | U.COPY_DST);
-    this.sceneBuf = buf('scene', 384 + SKIN_BYTES, U.UNIFORM | U.COPY_DST); this.device.queue.writeBuffer(this.sceneBuf, 384, skinTable());
+    this.sceneBuf = buf('scene', 448 + SKIN_BYTES, U.UNIFORM | U.COPY_DST); this.device.queue.writeBuffer(this.sceneBuf, 448, skinTable());
     this.statRead = buf('statRead', DRAWS * ARGS * 4, U.MAP_READ | U.COPY_DST);
     this.pickRead = buf('pickRead', 256, U.MAP_READ | U.COPY_DST);
 
@@ -162,6 +167,8 @@ export class Renderer {
       compute: { module: mod(CULL), entryPoint: 'main' } });
     this.cullBind = device.createBindGroup({ layout: this.cullPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.viewBuf, size: 224 } }, { binding: 1, resource: { buffer: this.clusters } }, { binding: 2, resource: { buffer: this.visible } }, { binding: 3, resource: { buffer: this.args } }] });
     if (timing) this.ts = { set: device.createQuerySet({ type: 'timestamp', count: 2 }), resolve: buf('tsR', 16, U.QUERY_RESOLVE | U.COPY_SRC), read: buf('tsM', 16, U.MAP_READ | U.COPY_DST), busy: false };
+    this.clouds = new Clouds(device, this.fmt, this.viewBuf, this.sceneBuf, this.shadows, this.shadowSampler);
+    this.ao = new AmbientOcclusion(device, this.fmt);
   }
 
   // --- layers
@@ -248,7 +255,7 @@ export class Renderer {
       this.blit ??= this.makeBlit(); this.heldBind = this.device.createBindGroup({ layout: this.blit.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.held.createView() }] });
     }
     const o = { size: [w, h], sampleCount: SAMPLES };
-    if (!fits(this.msaa)) { this.msaa?.destroy(); this.depth?.destroy(); this.msaa = this.device.createTexture({ ...o, format: this.fmt, usage }); this.depth = this.device.createTexture({ ...o, format: DEPTH, usage: usage | GPUTextureUsage.COPY_SRC }); }
+    if (!fits(this.msaa)) { this.msaa?.destroy(); this.depth?.destroy(); this.msaa = this.device.createTexture({ ...o, format: this.fmt, usage }); this.depth = this.device.createTexture({ ...o, format: DEPTH, usage: usage | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING }); }
   }
 
   private makeBlit() {
@@ -258,7 +265,7 @@ export class Renderer {
     return this.device.createRenderPipeline({ layout: 'auto', vertex: { module }, fragment: { module, targets: [{ format: this.fmt }] }, multisample: { count: SAMPLES }, depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'always' } });
   }
 
-  private sceneData = new Float32Array(96); private viewData = new Float32Array(56);
+  private sceneData = new Float32Array(112); private viewData = new Float32Array(56);
   private writeView(i: number, vp: Mat4, eye: Vec3, pl: number[][], px: number, isOrtho: boolean, detail = 1) {
     const f = this.viewData, u = new Uint32Array(f.buffer), fx = Math.floor(eye[0]), fy = Math.floor(eye[1]);
     f.set(vp, 0); f.set([fx, fy, detail, (1 + detail) / 2, eye[0] - fx, eye[1] - fy, eye[2], 0], 16); pl.forEach((p, k) => f.set(p, 24 + k * 4));
@@ -297,15 +304,23 @@ export class Renderer {
       this.writeView(1 + i, vp, eye, planes(vp), 1 / tex, true);
     }
     const mix3 = (a: Vec3, b: Vec3, t: number): Vec3 => [0, 1, 2].map((i) => lerp(a[i]!, b[i]!, t)) as Vec3;
-    const sunC = mix3([1.25, .5, .2], [1.62, 1.47, 1.24], clamp(up / .35, 0, 1)).map((v) => v * clamp((up + .03) / .1, 0, 1)) as Vec3;
+    const m = this.weather.mood;
+    const sunC = mix3([1.25, .5, .2], [1.62, 1.47, 1.24], clamp(up / .35, 0, 1)).map((v) => v * clamp((up + .03) / .1, 0, 1) * m.sun) as Vec3;
+    const slate = (c: Vec3, k: number): Vec3 => { const l = c[0] * .3 + c[1] * .55 + c[2] * .15; return mix3(c, [l * .88, l * .93, l * 1.02], k); };
+    const skyTop = slate(mix3([.016, .026, .062], [.2, .4, .75], day), m.dull * .78).map((v) => v * lerp(1, m.veilLight * .82, m.dull)) as Vec3;
+    const skyLow = slate(mix3(mix3([.052, .054, .088], [.72, .82, .92], day), [.95, .5, .28], dusk * .75 * (1 - m.dull * .7)), m.dull * .82).map((v) => v * lerp(1, m.veilLight * .85, m.dull)) as Vec3;
+    const grd = slate(mix3([.02, .022, .03], [.4, .37, .32], day), m.dull * .6).map((v) => v * lerp(1, m.veilLight * .8, m.dull)) as Vec3;
     f.set([...key, 0, ...(up > -.03 ? sunC : [.06, .072, .11]), 0], 52);
-    f.set([...mix3([.016, .026, .062], [.2, .4, .75], day), 0], 60);
-    f.set([...mix3(mix3([.052, .054, .088], [.72, .82, .92], day), [.95, .5, .28], dusk * .75), 0], 64);
-    f.set([...mix3([.02, .022, .03], [.4, .37, .32], day), 0], 68);
+    f.set([...skyTop, 0], 60);
+    f.set([...skyLow, 0], 64);
+    f.set([...grd, 0], 68);
     const t = Math.tan(cam.fov / 2), a = t * cam.w / cam.h;
     f.set([...cam.right.map((v) => v * a), 0, ...cam.up.map((v) => v * t), 0, ...cam.fwd, 0], 72);
     f.set([this.m.x0, this.m.y0, this.m.cell, 0, this.canvas.width, h], 84);
     this.night = night; u[90] = this.mode; u[91] = this.selected; f[92] = night; f[93] = eye[2]; u[94] = this.selectedEnd; u[95] = this.away;
+    // Aerial haze: colour away from sun, toward sun, upper sky tint, and weather state.
+    const hazeWarm = mix3(skyLow, [1.05, .86, .64], day * (1 - m.dull) * .45 + dusk * (1 - m.dull * .7) * .65);
+    f.set([...skyLow, m.haze, ...hazeWarm, 1 / m.hazeTall, ...skyTop, 0.35 * (1 - m.dull * .6), m.rain, this.weather.wet, m.cover, this.weather.time], 96);
     this.device.queue.writeBuffer(this.sceneBuf, 0, f);
   }
 
@@ -325,24 +340,30 @@ export class Renderer {
     this.resize(cam); this.setup(cam);
     const room = this.indoors?.(cam); this.inside = !!room; if (room) return this.within(cam, room);
     const enc = this.device.createCommandEncoder(), ts = this.ts, time = !!ts && !ts.busy;
+    this.clouds.update(enc, this.weather, this.sun);
+    this.pending = this.pending || this.clouds.baking;
     this.cull(enc, [0, ...this.staleShadows.map((i) => i + 1)], time);
     for (const i of this.staleShadows) {
       const view = this.shadowViews[i]!, p = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } });
       this.drawAll(p, this.shadow, this.depthBind, 1 + i); p.end();
     }
-    const rough = this.rough, keep = !rough && this.moving.length > 0 && !this.whole, out = keep ? this.held!.createView() : this.ctx.getCurrentTexture().createView(), clear = { loadOp: 'clear' as const, clearValue: [0, 0, 0, 1] };
+    const rough = this.rough, keep = !rough && this.moving.length > 0 && !this.whole, doAo = !rough && cam.eye[2] < 220;
+    const out = keep ? this.held!.createView() : this.ctx.getCurrentTexture().createView(), clear = { loadOp: 'clear' as const, clearValue: [0, 0, 0, 1] };
     const p = enc.beginRenderPass({
       colorAttachments: [rough ? { ...clear, view: out, storeOp: 'store' } : { ...clear, view: this.msaa!.createView(), resolveTarget: out, storeOp: 'discard' }],
-      depthStencilAttachment: { view: (rough ? this.depth1 : this.depth)!.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: keep ? 'store' : 'discard' },
+      depthStencilAttachment: { view: (rough ? this.depth1 : this.depth)!.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: (keep || doAo) ? 'store' : 'discard' },
       ...(time && !keep ? { timestampWrites: { querySet: ts!.set, endOfPassWriteIndex: 1 } } : {}),
     });
     // the day set has no zones drawn over it, so it stands in only while the plan is off
     const day = this.night === 0 && this.lit === this.plain.lit ? this.day?.[rough ? 'quick' : 'smooth'] : undefined;
     const lit = day ?? (rough ? this.quick!.lit : this.lit), back = rough ? this.quick!.back : this.back;
+    const way = rough ? 'quick' : 'smooth';
     this.drawAll(p, lit, this.litBind, 0);
     p.setPipeline(back[0]!); p.draw(12); p.setPipeline(back[1]!); p.draw(3);
-    const way = rough ? 'quick' : 'smooth'; for (const l of this.scenery) { l.prepare(cam, this.night); l.draw(p, way); }
+    this.clouds.draw(p, way);
+    for (const l of this.scenery) { l.prepare(cam, this.night); l.draw(p, way); }
     if (!keep) for (const l of this.moving) { l.prepare(cam, this.night); l.draw(p, way); } p.end();
+    if (doAo) this.ao.apply(enc, this.depth!, out, cam.fov, cam.w / cam.h, cam.near);
     this.fresh = keep; if (keep) this.over(enc, cam, time);
     this.send(enc, time, true);
   }

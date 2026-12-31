@@ -13,6 +13,7 @@ struct Scene {
   shadow: array<mat4x4f, 3>, radii: vec4f,
   sun: vec4f, sunCol: vec4f, skyTop: vec4f, skyLow: vec4f, ground: vec4f,
   inv0: vec4f, inv1: vec4f, inv2: vec4f, grid: vec4f, viewport: vec2f, mode: u32, selected: u32, night: f32, eyeZ: f32, selectedEnd: u32, away: u32,
+  haze0: vec4f, haze1: vec4f, haze2: vec4f, weather: vec4f,
   ${SKIN_FIELDS}
 }
 struct Cluster { first: u32, info: u32, lod: f32, bbase: u32, lo: vec3f, ox: f32, hi: vec3f, oy: f32 }
@@ -290,6 +291,12 @@ export const LIGHT = /* wgsl */`
 fn rgb(c: u32) -> vec3f { let v = vec3f(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0; return v * v; }
 fn hex(c: u32) -> vec3f { return rgb(c); }
 
+fn vogel(i: u32, n: f32, phi: f32) -> vec2f {
+  let r = sqrt((f32(i) + 0.5) / n);
+  let a = f32(i) * 2.3999632 + phi;
+  return vec2f(cos(a), sin(a)) * r;
+}
+
 fn sunlight(rel: vec3f, n: vec3f) -> f32 {
   let facing = dot(n, scene.sun.xyz);
   if (facing <= 0.0) { return 0.0; }
@@ -298,29 +305,74 @@ fn sunlight(rel: vec3f, n: vec3f) -> f32 {
     let q = rel + n * r * 0.0022 * (1.2 - facing);
     let s = (scene.shadow[i] * vec4f(q, 1.0)).xyz;
     if (max(abs(s.x), abs(s.y)) < 0.985 && s.z > 0.0 && s.z < 1.0) {
-      let uv = s.xy * vec2f(0.5, -0.5) + 0.5; let t = 0.75 / 2048.0;
+      let uv = s.xy * vec2f(0.5, -0.5) + 0.5;
+      let tex = 1.0 / 2048.0;
       let z = s.z + 0.00035;
-      var l = textureSampleCompareLevel(shadowMap, shadowSamp, uv + vec2f(-t, -t * 0.4), i, z) + textureSampleCompareLevel(shadowMap, shadowSamp, uv + vec2f(t * 0.4, -t), i, z)
-        + textureSampleCompareLevel(shadowMap, shadowSamp, uv + vec2f(t, t * 0.4), i, z) + textureSampleCompareLevel(shadowMap, shadowSamp, uv + vec2f(-t * 0.4, t), i, z);
-      l *= 0.25;
+      var l = 0.0;
+      if (i == 0) {
+        // Estimate blocker height above the receiver to soften tall-object penumbras while keeping kerbs crisp.
+        let metre = 1.0 / (2.0 * (r + 700.0));
+        var far1 = 0.0; var far2 = 0.0;
+        for (var b = 0u; b < 3u; b++) {
+          let o = vogel(b, 3.0, 0.6) * tex * 5.0;
+          far1 += 1.0 - textureSampleCompareLevel(shadowMap, shadowSamp, uv + o, 0, z + 2.5 * metre);
+          far2 += 1.0 - textureSampleCompareLevel(shadowMap, shadowSamp, uv + o, 0, z + 8.0 * metre);
+        }
+        let rad = tex * (0.75 + far1 * 0.45 + far2 * 0.85);
+        for (var k = 0u; k < 7u; k++) {
+          l += textureSampleCompareLevel(shadowMap, shadowSamp, uv + vogel(k, 7.0, 0.35) * rad, 0, z);
+        }
+        l *= (1.0 / 7.0);
+      } else {
+        let t = 0.75 * tex;
+        l = (textureSampleCompareLevel(shadowMap, shadowSamp, uv + vec2f(-t, -t * 0.4), i, z) + textureSampleCompareLevel(shadowMap, shadowSamp, uv + vec2f(t * 0.4, -t), i, z)
+          + textureSampleCompareLevel(shadowMap, shadowSamp, uv + vec2f(t, t * 0.4), i, z) + textureSampleCompareLevel(shadowMap, shadowSamp, uv + vec2f(-t * 0.4, t), i, z)) * 0.25;
+      }
       if (i == 2) { l = mix(l, 1.0, smoothstep(0.8, 0.98, max(abs(s.x), abs(s.y)))); }
       return l * facing;
     }
   }
   return facing;
 }
+fn hazeColor(d: vec3f) -> vec3f {
+  let s = dot(d, scene.sun.xyz) * 0.5 + 0.5;
+  let s2 = s * s; let s6 = s2 * s2 * s2;
+  return mix(mix(scene.haze0.rgb, scene.haze1.rgb, s6 * (0.55 + 0.45 * s6)), scene.haze2.rgb, scene.haze2.w * smoothstep(0.0, 0.26, max(d.z, 0.0)));
+}
 fn sky(d: vec3f) -> vec3f {
   let t = pow(clamp(d.z, 0.0, 1.0), 0.45);
-  let glow = pow(max(dot(d, scene.sun.xyz), 0.0), 12.0) * 0.25 + pow(max(dot(d, scene.sun.xyz), 0.0), 900.0) * 3.0;
-  return mix(scene.skyLow.rgb, scene.skyTop.rgb, t) + scene.sunCol.rgb * glow * 0.3;
+  let sunVis = 1.0 - scene.weather.z * 0.85;
+  let glow = (pow(max(dot(d, scene.sun.xyz), 0.0), 12.0) * 0.25 + pow(max(dot(d, scene.sun.xyz), 0.0), 900.0) * 3.0) * sunVis;
+  let base = mix(scene.skyLow.rgb, scene.skyTop.rgb, t) + scene.sunCol.rgb * glow * 0.3;
+  // Blend horizon smoothly into the aerial haze colour so distant terrain disappears seamlessly.
+  return mix(hazeColor(vec3f(d.xy, max(d.z, 0.0))), base, smoothstep(0.0, 0.14 + 0.12 * scene.weather.z, max(d.z, 0.0)));
+}
+/** Uchimura-style filmic tone curve with gentle olive shift on saturated greens so tropical foliage stays natural. */
+fn tone(col: vec3f) -> vec3f {
+  let lum = dot(col, vec3f(0.3, 0.55, 0.15));
+  var x = mix(vec3f(lum), col, 0.94);
+  let green = clamp((x.g - max(x.r, x.b)) / max(x.g, 1e-3), 0.0, 1.0);
+  x = mix(x, vec3f(lum) * vec3f(0.98, 1.04, 0.82), green * 0.28);
+  x = max(x, vec3f(0.0));
+  let l = dot(x, vec3f(0.3, 0.55, 0.15));
+  x = mix(x, vec3f(l), 0.04 + 0.16 * exp(-l * 13.0));
+  let toe = 0.22 * pow(max(x / 0.22, vec3f(0.0)), vec3f(1.28));
+  let sh = 1.0 - 0.468 * exp(-2.1368 * max(x - 0.532, vec3f(0.0)));
+  let w0 = 1.0 - smoothstep(vec3f(0.0), vec3f(0.22), x);
+  let w2 = step(vec3f(0.532), x);
+  let c = clamp(toe * w0 + x * (1.0 - w0 - w2) + sh * w2, vec3f(0.0), vec3f(1.0));
+  return mix(c * 12.92, 1.055 * pow(max(c, vec3f(1e-5)), vec3f(1.0 / 2.4)) - 0.055, step(vec3f(0.0031308), c));
 }
 fn finish(c: vec3f, rel: vec3f) -> vec4f {
   let d = length(rel);
-  let dir = rel / d;
-  let fog = 1.0 - exp(-pow(d / max(46000.0, scene.eyeZ * 5.5), 1.3));
-  var x = mix(c, sky(vec3f(dir.xy, max(dir.z, 0.0))), fog);
-  x = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-  return vec4f(pow(clamp(x, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2)), 1.0);
+  let dir = rel / max(d, 1e-3);
+  let k = scene.haze1.w;
+  let kz = k * rel.z;
+  let f = select((1.0 - exp(-kz)) / kz, 1.0, abs(kz) < 1e-3);
+  let od = scene.haze0.w * max(d - 25.0, 0.0) * f * exp(-k * max(scene.eyeZ, 0.0));
+  let T = exp(-od * vec3f(0.88, 1.0, 1.16));
+  let x = c * T + hazeColor(dir) * (1.0 - T);
+  return vec4f(tone(x), 1.0);
 }
 /** Light from the sky and off the ground. After dark a lit city is never black: its own lights come back off the haze above it. */
 fn ambient(n: vec3f) -> vec3f { return mix(scene.ground.rgb, scene.skyTop.rgb * 0.55 + scene.skyLow.rgb * 0.45, n.z * 0.5 + 0.5) * 0.62 + vec3f(0.049, 0.051, 0.068) * (0.8 + 0.2 * n.z) * scene.night; }
@@ -617,8 +669,28 @@ fn treelight(part: u32, p: vec2f, up: f32, z: f32) -> vec3f {
     if (v.mat == 46u) { c = hex(0x2c2c2eu); } if (v.mat == 50u) { c = hex(0x85878au); }
     return finish(c * select(vec3f(0.62, 0.60, 0.55), vec3f(2.6), v.mat == 49u), v.rel);
   }
-  let lit = c * (ambient(n) + scene.sunCol.rgb * sunlight(v.rel, n));
-  return finish(lit + glow, v.rel);
+  var lit = c * (ambient(n) + scene.sunCol.rgb * sunlight(v.rel, n)) + glow;
+  if (scene.weather.y > 0.005 && v.mat >= 32u && v.mat <= 36u) { lit = wetRoad(lit, v.rel, v.uv, n); }
+  return finish(lit, v.rel);
+}
+
+/** Wet asphalt darkening, procedural puddles and Fresnel sky/lamp reflections when rain has wet the roads. */
+fn wetRoad(lit: vec3f, rel: vec3f, p: vec2f, n: vec3f) -> vec3f {
+  let wet = scene.weather.y;
+  let d = length(rel);
+  let fade = 1.0 - smoothstep(180.0, 900.0, d);
+  if (fade <= 0.0) { return lit * (1.0 - 0.25 * wet); }
+  let pud = smoothstep(0.32, 0.72, noise(p * 0.09) * 0.65 + noise(p * 0.31 + 13.7) * 0.35);
+  let gloss = wet * mix(0.28, 0.92, pud) * fade;
+  let dir = rel / max(d, 1e-3);
+  let rip = scene.weather.x * 0.025;
+  let w = vec2f(noise(p * 2.7 + scene.weather.w * vec2f(1.4, 0.9)) - 0.5, noise(p * 2.7 + 19.3 - scene.weather.w * vec2f(0.8, 1.3)) - 0.5) * (0.015 + rip);
+  let wn = normalize(n + vec3f(w.x, w.y, 0.0));
+  let refl = reflect(dir, wn);
+  let fres = clamp(0.03 + 0.97 * pow(1.0 - max(dot(-dir, wn), 0.0), 5.0), 0.0, 1.0);
+  var env = sky(vec3f(refl.xy, max(refl.z, 0.0)));
+  if (NIGHT && scene.night > 0.0) { env += hex(0xffb46au) * (0.16 + 0.22 * pud) * scene.night; }
+  return mix(lit * (1.0 - 0.34 * wet), env, clamp(gloss * fres * 1.15, 0.0, 0.78));
 }
 
 fn noise(p: vec2f) -> f32 {
@@ -718,7 +790,9 @@ fn water(rel: vec3f, p: vec2f, tint: vec3f) -> vec3f {
     let land = finish(s.col * (ambient(n) + scene.sunCol.rgb * max(dot(n, scene.sun.xyz), 0.0)), v.rel);
     return mix(finish(water(v.rel, v.uv, SEA), v.rel), land, smoothstep(0.0, 1.0, edge));
   }
-  return finish(s.col * (ambient(n) + scene.sunCol.rgb * sunlight(v.rel, n)) + s.glow, v.rel);
+  var lit = s.col * (ambient(n) + scene.sunCol.rgb * sunlight(v.rel, n)) + s.glow;
+  if (scene.weather.y > 0.005 && ((v.mat >= 16u && v.mat <= 19u) || v.mat >= 25u)) { lit = wetRoad(lit, v.rel, v.uv, n); }
+  return finish(lit, v.rel);
 }
 fn noise3(p: vec3f) -> f32 { let k = floor(p.z); let f = fract(p.z); return mix(noise(p.xy + k * 17.3), noise(p.xy + (k + 1.0) * 17.3), f * f * (3.0 - 2.0 * f)); }
 fn leaves(v: V, fine: bool) -> vec4f {
@@ -760,7 +834,6 @@ struct Sea { @builtin(position) pos: vec4f, @location(0) p: vec3f, @location(1) 
   var o: Bg; o.pos = vec4f(c, 0.0, 1.0); o.p = scene.inv0.xyz * c.x + scene.inv1.xyz * c.y + scene.inv2.xyz; return o;
 }
 @fragment fn fsSky(v: Bg) -> @location(0) vec4f {
-  let d = normalize(v.p); var x = sky(vec3f(d.xy, max(d.z, 0.0)));
-  x = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-  return vec4f(pow(clamp(x, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2)), 1.0);
+  let d = normalize(v.p);
+  return vec4f(tone(sky(vec3f(d.xy, max(d.z, 0.0)))), 1.0);
 }`;

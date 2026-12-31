@@ -115,6 +115,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 const APPLY_WGSL = /* wgsl */`
 @group(0) @binding(0) var tAo: texture_2d<f32>;
 @group(0) @binding(1) var linSamp: sampler;
+@group(0) @binding(2) var<uniform> much: vec4f;
 struct O { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
 @vertex fn vs(@builtin(vertex_index) i: u32) -> O {
   let c = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
@@ -124,7 +125,7 @@ struct O { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
   let raw = textureSampleLevel(tAo, linSamp, v.uv, 0.0).r;
   // Jimenez-style multi-bounce lift so pale HDB and concrete corners stay airy rather than muddy.
   let multi = raw + (1.0 - raw) * raw * 0.42;
-  let k = mix(1.0, clamp(multi, 0.52, 1.0), 0.72);
+  let k = mix(1.0, clamp(multi, 0.52, 1.0), 0.72 * much.x);
   return vec4f(k, k, k, 1.0);
 }
 `;
@@ -136,6 +137,7 @@ export class AmbientOcclusion {
   private applyPipe: GPURenderPipeline;
   private aoBuf: GPUBuffer;
   private blurHBuf: GPUBuffer;
+  private muchBuf: GPUBuffer;
   private blurVBuf: GPUBuffer;
   private linSamp: GPUSampler;
 
@@ -153,6 +155,7 @@ export class AmbientOcclusion {
     this.aoBuf = device.createBuffer({ size: 32, usage: U.UNIFORM | U.COPY_DST });
     this.blurHBuf = device.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
     this.blurVBuf = device.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
+    this.muchBuf = device.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
     this.linSamp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 
     this.aoPipe = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code: AO_WGSL }), entryPoint: 'main' } });
@@ -214,15 +217,16 @@ export class AmbientOcclusion {
       entries: [
         { binding: 0, resource: this.texA.createView() },
         { binding: 1, resource: this.linSamp },
+        { binding: 2, resource: { buffer: this.muchBuf } },
       ],
     });
     this.device.queue.writeBuffer(this.blurHBuf, 0, new Float32Array([1, 0, hw, hh]));
     this.device.queue.writeBuffer(this.blurVBuf, 0, new Float32Array([0, 1, hw, hh]));
   }
 
-  /** Run half-res GTAO + bilateral blur and multiply onto `target`. */
-  apply(enc: GPUCommandEncoder, depth: GPUTexture, target: GPUTextureView, fov: number, aspect: number, near: number) {
-    this.ensure(depth);
+  /** Run half-res GTAO + bilateral blur and multiply onto `target`, `much` of it (0 to 1). */
+  apply(enc: GPUCommandEncoder, depth: GPUTexture, target: GPUTextureView, fov: number, aspect: number, near: number, much = 1) {
+    this.ensure(depth); this.device.queue.writeBuffer(this.muchBuf, 0, Float32Array.of(much, 0, 0, 0));
     const tanY = Math.tan(fov / 2), tanX = tanY * aspect;
     this.device.queue.writeBuffer(this.aoBuf, 0, new Float32Array([tanX, tanY, near, 175, this.hw, this.hh, depth.width, depth.height]));
 

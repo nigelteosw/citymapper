@@ -6,6 +6,7 @@
  */
 import { columns } from '../engine/columns.ts';
 import { lights } from './ahead.ts';
+import type { Stop } from './life.ts';
 import { held as red } from './times.ts';
 import { CAR, DECKER, BUS, KINDS, LORRY, SUV, TAXI, TRUCK, VAN, VEHICLES } from './vehicle-spec.ts';
 export { CAR, DECKER, BUS, KINDS, LORRY, SUV, TAXI, TRUCK, VAN };
@@ -93,6 +94,14 @@ export interface You { x: number; y: number; z: number; dx: number; dy: number; 
   /** It has just been put here: make room. */
   fresh?: boolean }
 
+/** A bus standing at a stop with its doors open: which stop, a number that is new for every call, and where on the pavement its front and rear doors open. */
+export interface Call { stop: number; id: number; inX: number; inY: number; outX: number; outY: number; /** Seconds until it leaves. */ left: number }
+/** A bus stops with its front axle this far (m) beyond the middle of the stop, which puts its doors on either side of those who wait. */
+const BEYOND = 1.4;
+/** Its doors, from the front axle forwards (m): people get on at the front and off in the middle. */
+const DOORS = [1.55, -3.5] as const, HALF = 1.25;
+const isBus = (kind: number) => kind === BUS || kind === DECKER;
+
 export class Traffic {
   /** Vehicles on the road, and how far off (m) they stop being drawn. */
   count = 0; range = 0; time = 0;
@@ -108,12 +117,22 @@ export class Traffic {
   private load?: Int32Array;
   private active: Uint8Array; private cellOn: Uint8Array; private entries: number[] = [];
   private busy: Float32Array; private by: Int32Array; private signs: ReturnType<typeof lights>;
+  /** Where buses stop on each directed road, in order: which stop, and how far along the front axle comes to rest. */
+  private halts = new Map<number, { stop: number; s: number }[]>();
+  /** The place in that list a bus makes for next, how long (s) it still stands there, and the number of its call. */
+  private halt: Uint8Array; private dwell: Float32Array; private call: Int32Array; private called = 0;
 
-  constructor(net: Net, most: number, seed = 1) {
+  constructor(net: Net, most: number, seed = 1, stops: readonly Stop[] = []) {
     this.net = net; this.most = most; this.seed = seed; const f = () => new Float32Array(most), i = () => new Int32Array(most), b = () => new Uint8Array(most);
     this.link = i(); this.lane = b(); this.s = f(); this.v = f(); this.kind = b(); this.colour = b(); this.keen = f(); this.next = i(); this.nlane = b(); this.side = f(); this.nside = f(); this.ahead = i(); this.still = f();
     this.bend = new Float32Array(most * 25); this.knots = b(); this.piece = new Float32Array(most * 4); this.turn = f(); this.slow = f(); this.onward = b(); this.drift = f(); this.now = new Float32Array(most * 6); this.was = new Float32Array(most * 6); this.state = b(); for (let k = most; k--;) this.free.push(k);
     this.active = new Uint8Array(net.roads); this.cellOn = new Uint8Array(net.cells.length); this.busy = new Float32Array(2 * net.roads); this.by = new Int32Array(2 * net.roads).fill(-1); this.signs = lights(net);
+    this.halt = b(); this.dwell = f(); this.call = i(); const { nose } = KINDS[BUS]!;
+    stops.forEach((q, stop) => {      // a stop too close to a junction for a bus to stand clear of it is left out
+      const e = q.road >> 1; if (e >= net.roads || net.still[e] || q.road & 1 && net.oneway[e]) return; const line = net.length[e]! - net.stop[q.road]! - nose - 1, s = Math.min(q.s + BEYOND, line); if (s < net.start[q.road]! + 6 || s < q.s - 5) return;
+      const l = this.halts.get(q.road); if (l) l.push({ stop, s }); else this.halts.set(q.road, [{ stop, s }]);
+    });
+    for (const l of this.halts.values()) l.sort((p, q) => p.s - q.s);
   }
   private random() { let t = this.seed = this.seed + 0x6D2B79F5 | 0; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; }
 
@@ -172,7 +191,8 @@ export class Traffic {
     this.next[i] = pick; if (pick < 0) { this.turn[i] = 1; this.slow[i] = 99; return; }
     const into = this.ways(pick), on = Math.abs(angle) < .5, own = on ? this.beside(pick, ex, ey) : 0, lat = this.lat;
     let lane = on ? own : Math.abs(angle) < .4 ? Math.min(into - 1, from === into ? l : Math.floor((l + this.random()) / from * into)) : angle > 0 ? say ? Math.min(l, into - 1) : 0 : say ? Math.max(0, into - from + l) : into - 1;      // two lanes that turn together stay beside each other
-    if (into > 1 && Math.abs(angle) < .4 && !(fast && b - a > 1) && n.length[pick >> 1]! > 40) {                         // heavy vehicles keep left; the rest move over to whichever lane beside theirs is clearest
+    if (into > 1 && Math.abs(angle) < .4 && isBus(this.kind[i]!) && !fast && n.cls[pick >> 1] !== 2) lane = Math.max(0, lane - 1);      // where the stops are
+    else if (into > 1 && Math.abs(angle) < .4 && !(fast && b - a > 1) && n.length[pick >> 1]! > 40) {                         // heavy vehicles keep left; the rest move over to whichever lane beside theirs is clearest
       const held = KINDS[this.kind[i]!]!.top <= 70; let best = -1; const was = lane;
       for (let k = Math.max(0, was - 1); k <= Math.min(into - 1, was + 1); k++) {
         if (held && k > (into > 2 ? 1 : 0) && k >= was) continue; const q = this.tail.get(this.key(pick, k)), room = (q === undefined ? 400 : this.s[q]! + this.v[q]! * 12) + (k === was ? 15 : 0) + (!held && k ? 60 : 0) - (held ? k * 100 : 0); if (room > best) { best = room; lane = k; }
@@ -209,12 +229,14 @@ export class Traffic {
   // --- coming and going
   private pickKind(cls: number) { let r = this.random(); const m = MIX[cls]!; for (let k = 0; k < m.length; k++) if ((r -= m[k]!) < 0) return k; return CAR; }
   private add(d: number, lane: number, s: number): boolean {
-    const i = this.free.pop(); if (i === undefined) return false; const e = d >> 1, cls = this.net.cls[e]!; let k = this.pickKind(cls); if (lane > (this.ways(d) > 2 ? 1 : 0)) while (KINDS[k]!.top <= 70) k = this.pickKind(cls); const K = KINDS[k]!;
-    this.link[i] = d; this.lane[i] = lane; this.s[i] = s; this.kind[i] = k; this.colour[i] = Math.floor(this.random() * K.colours); this.keen[i] = .82 + .2 * this.random(); this.side[i] = this.across(d, lane); this.still[i] = 0;
+    const i = this.free.pop(); if (i === undefined) return false; const e = d >> 1, cls = this.net.cls[e]!; let k = this.pickKind(cls); if (lane) while (KINDS[k]!.top <= 70 && (lane > (this.ways(d) > 2 ? 1 : 0) || cls !== 2 && isBus(k))) k = this.pickKind(cls); const K = KINDS[k]!;
+    this.link[i] = d; this.lane[i] = lane; this.s[i] = s; this.kind[i] = k; this.colour[i] = Math.floor(this.random() * K.colours); this.keen[i] = .82 + .2 * this.random(); this.side[i] = this.across(d, lane); this.still[i] = 0; this.dwell[i] = 0; this.bound(i);
     this.drift[i] = 0; this.v[i] = this.wish(i) * .9; this.join(i); this.plan(i); this.place(i);
     const p = this.p, o = i * 6; this.at(d, s, this.side[i]!); this.now[o] = p[0]!; this.now[o + 1] = p[1]!; this.now[o + 2] = p[2]!; this.now[o + 3] = p[0]! - p[3]! * K.base; this.now[o + 4] = p[1]! - p[4]! * K.base;
     this.at(d, s - K.base, this.side[i]!); this.now[o + 5] = p[2]!; this.state[i] = 2; this.count++; return true;
   }
+  /** Which stop on its road bus i makes for next: the first it can still slow down for. */
+  private bound(i: number) { const l = isBus(this.kind[i]!) && this.halts.get(this.link[i]!); this.halt[i] = 0; if (l) while (this.halt[i]! < l.length && l[this.halt[i]!]!.s < this.s[i]! + this.v[i]! ** 2 / 6) this.halt[i]!++; }
   private remove(i: number) {
     this.drop(i); this.state[i] = 0; this.link[i] = -1; this.free.push(i); this.count--;
   }
@@ -319,6 +341,14 @@ export class Traffic {
         const k = this.key(nx, this.nlane[i]!), q = this.first.get(k), far = q === undefined || q === i || !this.state[q] || this.next[q] !== nx || this.nlane[q] !== this.nlane[i] ? -1 : n.length[this.link[q]! >> 1]! - n.stop[this.link[q]!]! + this.turn[q]! - this.s[q]!;
         if (far < 0 || far >= rest) this.first.set(k, i); else if ((this.link[q!] !== d || this.lane[q!] !== this.lane[i]) && rest - far - KINDS[this.kind[q!]!]!.long < gap) { gap = rest - far - KINDS[this.kind[q!]!]!.long; dv = v - this.v[q!]!; }
       }
+      // a bus in the lane beside the pavement draws up at each stop, stands with its doors open, and goes on
+      const list = !crossing && isBus(this.kind[i]!) && !this.lane[i] ? this.halts.get(d) : undefined, bay = list?.[this.halt[i]!];
+      if (this.dwell[i]! > 0) { this.still[i] = 0; if ((this.dwell[i]! -= dt) <= 0) { this.dwell[i] = 0; this.halt[i]!++; } else { gap = .1; dv = v; } }
+      else if (bay) {
+        const far = bay.s - s; if (far < -2) this.halt[i]!++;
+        else if (far < 1.2 && v < .6) { this.dwell[i] = 9 + 7 * this.random(); this.call[i] = ++this.called; gap = .1; }
+        else if (far + 1.8 < gap && far < brake + 60) { gap = Math.max(.2, far + 1.8); dv = v; }
+      }
       if (gap < 1e3) gap = Math.max(gap, .1);
       // one left standing at the front of its lane thinks again every 8 s: the way it chose may have filled up since
       if (nx >= 0 && !crossing && this.still[i]! % 8 >= 8 - dt && !(a >= 0 && this.follows(i, a))) { this.plan(i); this.align(i); }
@@ -332,7 +362,7 @@ export class Traffic {
         if (!this.active[nx >> 1]) this.state[i] = 3;
         else {
           const over = s - line - this.turn[i]!; this.drop(i);
-          this.link[i] = nx; this.lane[i] = this.nlane[i]!; s = n.start[nx]! + over; this.side[i] = this.nside[i]!; this.s[i] = s; this.join(i); this.plan(i);
+          this.link[i] = nx; this.lane[i] = this.nlane[i]!; s = n.start[nx]! + over; this.side[i] = this.nside[i]!; this.s[i] = s; this.join(i); this.plan(i); this.bound(i);
         }
         if (this.state[i] === 3) this.s[i] = line + this.turn[i]!;
       } else this.s[i] = s;
@@ -346,6 +376,16 @@ export class Traffic {
       // no more are let in once nearly full: they came in faster than they could leave
       for (let l = 0, w = this.ways(d); l < w && this.count < this.most * .94; l++) { const q = this.tail.get(this.key(d, l)); if (this.random() < rate && (q === undefined || this.s[q]! > 22 + n.start[d]!)) this.add(d, l, n.start[d]!); }
     }
+  }
+
+  /** The buses standing at stops now. */
+  calls(): Call[] {
+    const r: Call[] = []; if (!this.called) return r;
+    for (let i = 0; i < this.most; i++) if (this.state[i] && this.dwell[i]! > 0) {
+      const bay = this.halts.get(this.link[i]!)?.[this.halt[i]!]; if (!bay) continue; const o = i * 6, w = this.now, K = KINDS[this.kind[i]!]!, dx = (w[o]! - w[o + 3]!) / K.base, dy = (w[o + 1]! - w[o + 4]!) / K.base, left = HALF + .35, [a, b] = DOORS;
+      r.push({ stop: bay.stop, id: this.call[i]!, inX: w[o]! + dx * a - dy * left, inY: w[o + 1]! + dy * a + dx * left, outX: w[o]! + dx * b - dy * left, outY: w[o + 1]! + dy * b + dx * left, left: this.dwell[i]! });
+    }
+    return r;
   }
 
   /** Every vehicle on the road and where its front axle is. */
@@ -372,5 +412,5 @@ export class Traffic {
     return [ids.length, near];
   }
   /** For tests: road, lane, place along it, speed (km/h), kind and position of every vehicle. */
-  list() { const r = []; for (let i = 0; i < this.most; i++) if (this.state[i]) r.push({ id: i, road: this.link[i]! >> 1, dir: this.link[i]! & 1, lane: this.lane[i]!, s: this.s[i]!, kmh: this.v[i]! * 3.6, kind: this.kind[i]!, x: this.now[i * 6]!, y: this.now[i * 6 + 1]!, z: this.now[i * 6 + 2]!, rx: this.now[i * 6 + 3]!, ry: this.now[i * 6 + 4]!, still: this.still[i]! }); return r; }
+  list() { const r = []; for (let i = 0; i < this.most; i++) if (this.state[i]) r.push({ id: i, road: this.link[i]! >> 1, dir: this.link[i]! & 1, lane: this.lane[i]!, s: this.s[i]!, kmh: this.v[i]! * 3.6, kind: this.kind[i]!, x: this.now[i * 6]!, y: this.now[i * 6 + 1]!, z: this.now[i * 6 + 2]!, rx: this.now[i * 6 + 3]!, ry: this.now[i * 6 + 4]!, still: this.still[i]!, dwell: this.dwell[i]! }); return r; }
 }

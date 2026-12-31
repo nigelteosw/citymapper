@@ -28,7 +28,8 @@ export interface Stats { gpuMs: number; clusters: number; tris: number; scale: n
 /** How a layer is drawn: with the moving city, with the city at rest (smoothed), or over a kept picture of the city at rest, whose depth it must leave as it was. */
 export type Way = 'quick' | 'smooth' | 'over';
 /** Something drawn after the city, with its own pipelines. */
-export interface Layer { prepare(cam: Camera, night: number): void; draw(p: GPURenderPassEncoder, way: Way): void; /** Over the kept picture it writes depth, and puts the city's back with `mend`. */ readonly deep?: boolean }
+export interface Layer { prepare(cam: Camera, night: number): void; draw(p: GPURenderPassEncoder, way: Way): void; /** Over the kept picture it writes depth, and puts the city's back with `mend`. */ readonly deep?: boolean;
+  /** Called once every layer is drawn over the kept picture: where one that others may pass behind puts the city's depth back. */ after?(p: GPURenderPassEncoder): void }
 
 export class Renderer {
   readonly device: GPUDevice;
@@ -296,9 +297,9 @@ export class Renderer {
     this.staleShadows = this.maps.length ? stale.slice(0, 1) : stale;
     this.pending = stale.length > this.staleShadows.length;
     for (const i of this.staleShadows) this.maps[i] = want[i]!;
-    // the matrices follow the eye every frame even when the maps themselves are kept
+    // The matrices follow the eye every frame even when the maps themselves are kept. Each is that of the map as it was drawn, not as it is wanted: one still waiting its turn would throw its shadows askew.
     for (let i = 0; i < want.length; i++) {
-      const { r, c, L } = want[i]!, side = norm(cross(Math.abs(L[2]) > .98 ? [0, 1, 0] : [0, 0, 1], L)), top = cross(L, side), rot = viewRotation(side, top, [-L[0], -L[1], -L[2]]), tex = 2 * r / SHADOW_SIZE;
+      const { r, c, L } = this.maps[i]!, side = norm(cross(Math.abs(L[2]) > .98 ? [0, 1, 0] : [0, 0, 1], L)), top = cross(L, side), rot = viewRotation(side, top, [-L[0], -L[1], -L[2]]), tex = 2 * r / SHADOW_SIZE;
       const snap = (v: Vec3) => Math.floor(dot(c, v) / tex) * tex - dot(eye, v), depth = r + 700;
       const t = Float64Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -snap(side), -snap(top), -(dot(c, L) - dot(eye, L)), 1);
       const vp = mul(mul(ortho(r, depth), t), rot);
@@ -343,13 +344,13 @@ export class Renderer {
     const room = this.indoors?.(cam); this.inside = !!room; if (room) return this.within(cam, room);
     const enc = this.device.createCommandEncoder(), ts = this.ts, time = !!ts && !ts.busy;
     this.clouds.update(enc, this.weather, this.sun);
-    this.pending = this.pending || this.clouds.baking;
+    this.pending = this.pending || this.clouds.busy;
     this.cull(enc, [0, ...this.staleShadows.map((i) => i + 1)], time);
     for (const i of this.staleShadows) {
       const view = this.shadowViews[i]!, p = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } });
       this.drawAll(p, this.shadow, this.depthBind, 1 + i); p.end();
     }
-    const rough = this.rough, keep = !rough && this.moving.length > 0 && !this.whole, doAo = !rough && cam.eye[2] < 220;
+    const rough = this.rough, keep = !rough && this.moving.length > 0 && !this.whole, ao = rough ? 0 : clamp((230 - cam.eye[2]) / 70, 0, 1), doAo = ao > 0;
     const out = keep ? this.held!.createView() : this.ctx.getCurrentTexture().createView(), clear = { loadOp: 'clear' as const, clearValue: [0, 0, 0, 1] };
     const p = enc.beginRenderPass({
       colorAttachments: [rough ? { ...clear, view: out, storeOp: 'store' } : { ...clear, view: this.msaa!.createView(), resolveTarget: out, storeOp: 'discard' }],
@@ -365,7 +366,7 @@ export class Renderer {
     this.clouds.draw(p, way);
     for (const l of this.scenery) { l.prepare(cam, this.night); l.draw(p, way); }
     if (!keep) for (const l of this.moving) { l.prepare(cam, this.night); l.draw(p, way); } p.end();
-    if (doAo) this.ao.apply(enc, this.depth!, out, cam.fov, cam.w / cam.h, cam.near);
+    if (doAo) this.ao.apply(enc, this.depth!, out, cam.fov, cam.w / cam.h, cam.near, ao);
     if (this.mirrors) {
       this.mirrors.update(enc);
       this.mirrors.draw(enc, out, this.canvas.width, this.canvas.height);
@@ -414,7 +415,7 @@ export class Renderer {
     const p = enc.beginRenderPass({
       colorAttachments: [{ view: this.msaa!.createView(), resolveTarget: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'discard' }], depthStencilAttachment: { view: this.depth!.createView(), depthLoadOp: 'load', depthStoreOp: 'store' },
       ...(time ? { timestampWrites: { querySet: this.ts!.set, ...(alone ? { beginningOfPassWriteIndex: 0 } : {}), endOfPassWriteIndex: 1 } } : {}) });
-    p.setPipeline(this.blit!); p.setBindGroup(0, this.heldBind!); p.draw(3); for (const l of this.moving) l.draw(p, 'over'); p.end();
+    p.setPipeline(this.blit!); p.setBindGroup(0, this.heldBind!); p.draw(3); for (const l of this.moving) l.draw(p, 'over'); for (const l of this.moving) l.after?.(p); p.end();
   }
   /** Hand a frame to the GPU, and read back how long it took and what it drew. */
   private send(enc: GPUCommandEncoder, time: boolean, whole: boolean) {

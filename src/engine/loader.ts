@@ -44,7 +44,7 @@ export class Loader {
   private async start() {
     const store = await openStore(), old = (await store?.keys().catch(() => []) ?? []).map((q) => q.url);
     const files = new Map(this.m.tiles.flatMap((t) => t.gz.flatMap((g, level) => g ? [[partUrl(t, level), key({ tile: t, level })] as const] : [])));
-    const keep = new Set([...this.m.tiles.map(metaUrl), ...['search.bin', 'terrain.bin'].map((f) => cityUrl(f, this.m.v)), ...Object.entries(this.m.streets ?? {}).flatMap(([f, v]) => typeof v === 'string' ? [cityUrl(f + '.bin', v)] : []), ...this.m.ships ? [cityUrl('ships.bin', this.m.ships)] : [], ...this.m.rail ? [cityUrl('rail.bin', this.m.rail)] : []]);
+    const keep = new Set([...this.m.tiles.map(metaUrl), ...['search.bin', 'terrain.bin'].map((f) => cityUrl(f, this.m.v)), ...Object.entries(this.m.streets ?? {}).flatMap(([f, v]) => typeof v === 'string' ? [cityUrl(f + '.bin', v)] : []), ...this.m.ships ? [cityUrl('ships.bin', this.m.ships)] : [], ...this.m.life ? [cityUrl('life.bin', this.m.life)] : [], ...this.m.rail ? [cityUrl('rail.bin', this.m.rail)] : []]);
     for (const u of old) { const k = files.get(u); if (k) this.cached.add(k); else if (!keep.has(u) && !u.includes('/masterplan')) void store!.delete(u); }
     this.last = ''; this.look();   // count again, now that it is known what this browser holds
     const n = Math.min(6, Math.max(2, (navigator.hardwareConcurrency || 4) - 2));

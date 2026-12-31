@@ -7,6 +7,8 @@
  */
 import type { Life, Stop } from './life.ts';
 import { held } from './times.ts';
+import type { Call } from './traffic.ts';
+export type { Call };
 
 /** Seconds between steps. */
 export const PACE = .2;
@@ -18,8 +20,6 @@ const CELL = 200, FREE = 0, WALKING = 1, BETWEEN = 2, HELD = 3, WAITING = 4, BOA
 /** What someone is doing, for the drawing: walking, standing, sitting. */
 export const WALK = 0, STAND = 1, SIT = 2;
 
-/** A bus standing at a stop with its doors open: which stop, a number that is new for every call, and where its two doors are. */
-export interface Call { stop: number; id: number; inX: number; inY: number; outX: number; outY: number; /** Seconds until it leaves. */ left: number }
 export interface Watcher { x: number; y: number; z: number; dx: number; dy: number; wide: number }
 
 /** How many are about at an hour of the day, 0 to 1. */
@@ -28,7 +28,7 @@ export function bustle(hour: number): number {
   const [a, p] = at[k - 1]!, [b, q] = at[k]!; return p + (q - p) * (hour - a) / (b - a);
 }
 /** People per metre of pavement. */
-export const crowding = (busy: number) => .17 * (busy / 255) ** .7;
+export const crowding = (busy: number) => .24 * (busy / 255) ** .7;
 
 export class Crowd {
   count = 0; time = 0; /** 0 to 1: rain puts umbrellas up and keeps some at home. */ rain = 0; hour = 12;
@@ -115,7 +115,7 @@ export class Crowd {
     for (let i = 0; i < this.most; i++) if (this.state[i]) { const o = i * 5; this.was[o] = this.x[i]!; this.was[o + 1] = this.y[i]!; this.was[o + 2] = this.z[i]!; this.was[o + 3] = this.turn[i]!; this.was[o + 4] = this.stride[i]!; }
     for (const c of calls) {
       if (this.seen.has(c.id) || !this.nearStops.has(c.stop)) continue; this.seen.set(c.id, this.time); let k = 0;
-      for (const i of this.nearStops.get(c.stop)!) if (i >= 0 && this.state[i] === WAITING && (k === 0 || this.random() < .75)) { this.nearStops.get(c.stop)![this.slot[i]!] = -1; this.slot[i] = -1; this.state[i] = BOARDING; this.gx[i] = c.inX; this.gy[i] = c.inY; this.wait[i] = k++ * .8; }
+      for (const i of this.nearStops.get(c.stop)!) if (i >= 0 && this.state[i] === WAITING && (k === 0 || this.random() < .75) && k * .8 + Math.hypot(this.x[i]! - c.inX, this.y[i]! - c.inY) / (this.speed[i]! * 1.25) < c.left - 1) { this.nearStops.get(c.stop)![this.slot[i]!] = -1; this.slot[i] = -1; this.state[i] = BOARDING; this.gx[i] = c.inX; this.gy[i] = c.inY; this.wait[i] = k++ * .8; }
       const on = this.beside(c.stop); for (let n = 1 + Math.floor(this.random() * 3.4), q = 0; q < n && on; q++) { const i = this.add(ALIGHTED, c.outX, c.outY); if (i < 0) break; this.stop[i] = c.stop; this.wait[i] = .6 + q * 1.3; this.run[i] = on[0]; this.s[i] = Math.max(0, Math.min(w.long[on[0]]!, on[1] + (this.random() - .5) * 8)); this.at(on[0], this.s[i]!, this.side[i]!); this.gx[i] = this.p[0]!; this.gy[i] = this.p[1]!; }
     }
     for (const [id, t] of this.seen) if (this.time - t > 90) this.seen.delete(id);
@@ -153,14 +153,14 @@ export class Crowd {
     const to = w.to[pick]!, e = w.end[pick]! ? w.long[to]! : 0; this.at(to, e, this.side[i]! * (w.end[pick] ? -1 : 1)); this.gx[i] = this.p[0]!; this.gy[i] = this.p[1]!; this.link[i] = pick; this.state[i] = w.kind[pick]! > 1 ? HELD : BETWEEN;
   }
 
-  /** Write what the GPU needs, those within `close` metres last. Returns how many in all, and how many are close. */
-  write(out: Float32Array, eye: Watcher, close: number): [number, number] {
-    const bits = new Uint32Array(out.buffer, out.byteOffset, out.length); let n = 0, near = 0; const put = (i: number) => {
+  /** Write what the GPU needs, farthest first in three bands: beyond `mid` metres, beyond `close`, and nearer. Returns how many in all, and how many are in the last two and the last. */
+  write(out: Float32Array, eye: Watcher, close: number, mid = close): [number, number, number] {
+    const bits = new Uint32Array(out.buffer, out.byteOffset, out.length); let n = 0; const put = (i: number) => {
       const o = n++ * PERSON, k = i * 5, fresh = this.age[i]! <= 1; if (fresh) out.set([this.x[i]!, this.y[i]!, this.z[i]!, this.turn[i]!, this.stride[i]!], o); else for (let c = 0; c < 5; c++) out[o + c] = this.was[k + c]!;
       out[o + 5] = this.x[i]!; out[o + 6] = this.y[i]!; out[o + 7] = this.z[i]!; out[o + 8] = this.turn[i]!; out[o + 9] = this.stride[i]!; bits[o + 10] = this.look[i]!; bits[o + 11] = this.pose[i]! | (fresh ? 1 : this.age[i] === 255 ? 2 : 0) << 2 | (this.rain > .15 ? 16 : 0);
     };
-    const close2 = close * close, far = (i: number) => (this.x[i]! - eye.x) ** 2 + (this.y[i]! - eye.y) ** 2 + eye.z ** 2 > close2;
-    for (let i = 0; i < this.most; i++) if (this.state[i] && far(i)) put(i); for (let i = 0; i < this.most; i++) if (this.state[i] && !far(i)) { put(i); near++; } return [n, near];
+    const off = (i: number) => (this.x[i]! - eye.x) ** 2 + (this.y[i]! - eye.y) ** 2 + eye.z ** 2, band = (from: number, to: number) => { for (let i = 0; i < this.most; i++) if (this.state[i]) { const d = off(i); if (d >= from * from && d < to * to) put(i); } return n; };
+    const a = band(Math.max(mid, close), 1e6), b = band(close, Math.max(mid, close)), c = band(0, close); return [c, c - a, c - b];
   }
   /** For tests: everyone, where they are and what they are doing. */
   list() { const r = []; for (let i = 0; i < this.most; i++) if (this.state[i]) r.push({ id: i, state: this.state[i]!, x: this.x[i]!, y: this.y[i]!, z: this.z[i]!, stop: this.stop[i]!, link: this.link[i]!, pose: this.pose[i]! }); return r; }

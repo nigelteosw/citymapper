@@ -88,7 +88,7 @@ const carSeat = (x: number, y: number, z: number, x1: number, w: number, foot: P
 
 export const VEHICLES: readonly VehicleSpec[] = [
   V({
-    name: 'Car', paint: 0xb3261e, palette: [0xe9e9e6, 0xd4d6d8, 0x8d9296, 0x2b2d30, 0x1f2124, 0x2f4f7f, 0xa32a26, 0xbfae92], share: [.5, .4, .33],
+    name: 'Car', paint: 0xb3261e, palette: [0xe9e9e6, 0xd4d6d8, 0x8d9296, 0x2b2d30, 0x1f2124, 0x2f4f7f, 0xa32a26, 0xbfae92], share: [.5, .34, .33],
     long: 4.5, base: 2.65, nose: .9, half: .9, tall: 1.45, top: 200, pull: 2.2, heavy: false, large: false, style: 'car',
     wheel: WHEEL(.33, .2), handling: { pull: 4.8, brake: 11, top: 58, turn: 12.5 },
     body: (x0, x1, w) => {
@@ -170,7 +170,7 @@ export const VEHICLES: readonly VehicleSpec[] = [
     seat: (x0, x1, w) => seat(x1 - 1, -w * .55, 2.35, [x1 - .08, w * .94, 1.73], [x1 - .3, w * .9, 2.85]),
   }),
   V({
-    name: 'Bus', paint: 0x5aa02c, palette: [0x5aa02c, 0x5aa02c, 0xc23a34], share: [.02, .06, .03],
+    name: 'Bus', paint: 0x5aa02c, palette: [0x5aa02c, 0x5aa02c, 0xc23a34], share: [.02, .08, .03],
     long: 12, base: 5.9, nose: 2.7, half: 1.25, tall: 3.1, top: 60, pull: 1.1, heavy: true, large: true, style: 'bus',
     wheel: WHEEL(.48, .28, 10), handling: { pull: 2.3, brake: 7, top: 25, turn: 6 },
     body: (x0, x1, w) => ({
@@ -182,7 +182,7 @@ export const VEHICLES: readonly VehicleSpec[] = [
     seat: (x0, x1, w) => seat(x1 - 1, -w * .55, 2, [x1 - .08, w * .94, 1.38], [x1 - .16, w * .9, 2.62]),
   }),
   V({
-    name: 'Double-decker', paint: 0x5aa02c, palette: [0x5aa02c, 0x5aa02c, 0x5aa02c], share: [.01, .03, .01],
+    name: 'Double-decker', paint: 0x5aa02c, palette: [0x5aa02c, 0x5aa02c, 0x5aa02c], share: [.01, .05, .01],
     long: 12, base: 5.9, nose: 2.7, half: 1.25, tall: 4.4, top: 60, pull: 1, heavy: true, large: true, style: 'bus',
     wheel: WHEEL(.48, .28, 10), handling: { pull: 2, brake: 7, top: 22, turn: 5.5 },
     body: (x0, x1, w) => ({

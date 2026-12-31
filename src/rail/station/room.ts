@@ -153,7 +153,7 @@ struct TF { @builtin(position) pos: vec4f, @location(0) col: vec3f }
 `;
 
 /** What the station takes from the rail layer: the car shapes, underground cars this frame, and bored tunnel geometry. */
-export interface Fleet { shapesBuf: GPUBuffer; maxVerts: number; cars(): { data: Float32Array; count: number }; tunnels?(ex: number, ey: number): { buf: GPUBuffer; verts: number } | null; inTunnel?(): boolean }
+export interface Fleet { shapesBuf: GPUBuffer; cars(): { data: Float32Array; count: number }; tunnels?(ex: number, ey: number): { buf: GPUBuffer; verts: number } | null; inTunnel?(): boolean }
 type Sort = 'solid' | 'sign' | 'glass';
 interface Draw { sort: Sort; first: number; count: number; base: number; inst: number; n: number; bind: GPUBindGroup; x: number; y: number; z: number; r: number; street: boolean; down: boolean }
 /** Bytes in a corner: place, facing, pattern coordinates, colour, material, joint spacing. */
@@ -174,7 +174,7 @@ export class Room implements Layer {
   /** Sign canvases that may redraw themselves (arrival billboards, departure screens), tracked by their Three.js texture version. */
   private liveTexs: { tex: { version: number; image: HTMLCanvasElement }; gpu: GPUTexture; levels: number; version: number }[] = [];
   private doorState = new Map<string, number>();
-  private r: Renderer; private fleet: Fleet; private built: Built; private draws: Draw[] = []; private bufs: GPUBuffer[] = []; private texs: GPUTexture[] = [];
+  private runs: [corners: number, cars: number, from: number, shape: number][] = []; private r: Renderer; private fleet: Fleet; private built: Built; private draws: Draw[] = []; private bufs: GPUBuffer[] = []; private texs: GPUTexture[] = [];
   private corners!: GPUBuffer; private index!: GPUBuffer; private insts!: GPUBuffer; private st!: GPUBuffer; private carBuf!: GPUBuffer;
   private bind!: GPUBindGroup; private carBind!: GPUBindGroup; private carData = new Float32Array(CARMAX * 12); private cars = 0; private at: readonly number[] = [0, 0, 0];
   private tunnel: { buf: GPUBuffer; verts: number } | null = null;
@@ -307,11 +307,14 @@ export class Room implements Layer {
   holds(cam: Camera): boolean { return !!this.pipes && cam.walk && this.plan.under(cam.eye[0]!, cam.eye[1]!, cam.eye[2]! - 1.7); }
   /** Gather the trains and bored tunnels that are at the station or near the viewer. */
   prepare(cam: Camera) {
-    this.at = cam.eye; const { data, count } = this.fleet.cars(), [ox, oy] = this.plan.m.origin, [ex, ey] = cam.eye as [number, number, number]; let n = 0;
-    for (let i = 0; i < count && n < CARMAX; i++) {
-      const cx = data[i * 12]!, cy = data[i * 12 + 1]!;
-      if (Math.hypot(cx - ox, cy - oy) < 260 || Math.hypot(cx - ex, cy - ey) < 200) this.carData.set(data.subarray(i * 12, i * 12 + 12), n++ * 12);
+    this.at = cam.eye; const { data, count } = this.fleet.cars(), [ox, oy] = this.plan.m.origin, [ex, ey] = cam.eye as [number, number, number]; let n = 0; const ez = cam.eye[2]!, seen: number[] = [];
+    for (let i = 0; i < count && seen.length < CARMAX; i++) {
+      const cx = data[i * 12]!, cy = data[i * 12 + 1]!, x = cx - ex, y = cy - ey, z = data[i * 12 + 2]! + 2 - ez;
+      if ((Math.hypot(cx - ox, cy - oy) < 260 || Math.hypot(x, y) < 200) && !cam.planes.some((q) => q[0]! * x + q[1]! * y + q[2]! * z + q[3]! < -14)) seen.push(i);
     }
+    // cars of one shape go together, each kind drawn with just its own corners
+    seen.sort((a, b) => data[a * 12 + 4]! - data[b * 12 + 4]!); this.runs = [];
+    for (const i of seen) { const v = data[i * 12 + 5]!, first = data[i * 12 + 4]!, q = this.runs.at(-1); if (q && q[3] === first) q[1]++; else this.runs.push([v, 1, n, first]); this.carData.set(data.subarray(i * 12, i * 12 + 12), n++ * 12); }
     this.cars = n; if (n) this.r.device.queue.writeBuffer(this.carBuf, 0, this.carData, 0, n * 12);
     this.tunnel = this.fleet.tunnels?.(ex, ey) ?? null;
     this.dark = !!this.fleet.inTunnel?.();
@@ -326,11 +329,11 @@ export class Room implements Layer {
     let carsDue = !street && this.cars > 0;
     for (const d of this.draws) {
       if (street && !d.street) continue; const far = Math.hypot(d.x - ex, d.y - ey, d.z - ez); if (far > d.r && d.r / far < .006) continue;
-      if (carsDue && d.sort === 'glass') { carsDue = false; p.setBindGroup(0, this.carBind); p.setPipeline(q.cars); p.draw(this.fleet.maxVerts, this.cars); p.setBindGroup(0, this.bind); pipe = undefined; }
+      if (carsDue && d.sort === 'glass') { carsDue = false; p.setBindGroup(0, this.carBind); p.setPipeline(q.cars); for (const [v, k, at] of this.runs) p.draw(v, k, 0, at); p.setBindGroup(0, this.bind); pipe = undefined; }
       const use = street && d.down && d.sort !== 'glass' ? d.sort === 'sign' ? q.downSign : q.down : q[d.sort]; if (use !== pipe) p.setPipeline(pipe = use); if (d.bind !== bind) p.setBindGroup(1, bind = d.bind);
       p.drawIndexed(d.count, d.n, d.first, d.base, d.inst);
     }
-    if (carsDue) { p.setBindGroup(0, this.carBind); p.setPipeline(q.cars); p.draw(this.fleet.maxVerts, this.cars); }
+    if (carsDue) { p.setBindGroup(0, this.carBind); p.setPipeline(q.cars); for (const [v, k, at] of this.runs) p.draw(v, k, 0, at); }
   }
   /** Everything, for the view from inside. */
   draw(p: GPURenderPassEncoder, way: Way) { this.run(p, way, false); }

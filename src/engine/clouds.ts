@@ -6,6 +6,8 @@ import { DEPTH, SAMPLES, type Way } from './renderer.ts';
 const PANO_W = 512, PANO_H = 128, ROWS_PER_FRAME = 16;
 const HEAP_SZ = 256, LUMP_SZ = 64;
 const TILE = 26000.0;
+/** Seconds a new panorama takes to fade in over the last. */
+const FADE = 1.2;
 
 const NOISE_WGSL = /* wgsl */`
 fn h2(p: vec2f, s: f32) -> vec3f {
@@ -263,8 +265,8 @@ export class Clouds {
   private bakedVersion = -1;
   private bakedSun: Vec3 = [0, 0, -9];
   private hasAny = false;
-  private mixPano = 0;
-  private windOff = 0;
+  /** Which panorama shows: 0 the first, 1 the second, and between while one gives way to the other. */
+  private mixPano = 0; private then = 0;
 
   constructor(
     device: GPUDevice,
@@ -348,22 +350,22 @@ export class Clouds {
     this.drawPipes = { smooth: mkDraw(SAMPLES), quick: mkDraw(1) };
   }
 
-  /** True while a panorama is still being ray-marched row by row. */
-  get baking(): boolean { return this.bakeRow < PANO_H; }
+  /** True while a panorama is still being ray-marched row by row, or fading in. */
+  get busy(): boolean { return this.bakeRow < PANO_H || this.mixPano !== this.active; }
 
   /** Advance amortised baking in a compute pass before the main render pass. */
   update(enc: GPUCommandEncoder, weather: Weather, sun: Vec3) {
-    const m = weather.mood;
+    const m = weather.mood, aim = weather.aim, now = performance.now(), dt = Math.min(.1, (now - this.then) / 1000); this.then = now;      // baked as the weather will be, so that a panorama is never half one sky and half another
+    const step = dt / FADE; this.mixPano = this.active ? Math.min(1, this.mixPano + step) : Math.max(0, this.mixPano - step);
     const sunDot = sun[0] * this.bakedSun[0] + sun[1] * this.bakedSun[1] + sun[2] * this.bakedSun[2];
     const needBake = !this.hasAny || weather.cloudVersion !== this.bakedVersion || sunDot < 0.996;
 
-    if (needBake && this.bakeRow >= PANO_H) {
+    if (needBake && !this.busy) {
       this.bakingIdx = this.hasAny ? 1 - this.active : 0;
       this.bakeRow = 0;
       this.bakedVersion = weather.cloudVersion;
       this.bakedSun = [sun[0], sun[1], sun[2]];
-      this.windOff += 450;
-      this.device.queue.writeBuffer(this.heapsBuf, 0, new Float32Array([m.cover, m.sheet, 0, 0]));
+      this.device.queue.writeBuffer(this.heapsBuf, 0, new Float32Array([aim.cover, aim.sheet, 0, 0]));
     }
 
     if (!this.lumpsBaked || this.bakeRow < PANO_H) {
@@ -381,9 +383,9 @@ export class Clouds {
       }
       if (this.bakeRow < PANO_H) {
         this.device.queue.writeBuffer(this.marchBuf, 0, new Float32Array([
-          sun[0], sun[1], Math.max(sun[2], 0.08), this.bakeRow,
-          m.base, m.thick, m.density, 0.35,
-          this.windOff, this.windOff * 0.4, m.veil, m.shelf,
+          this.bakedSun[0], this.bakedSun[1], Math.max(this.bakedSun[2], 0.08), this.bakeRow,
+          aim.base, aim.thick, aim.density, 0.35,
+          450, 180, aim.veil, aim.shelf,
         ]));
         cp.setPipeline(this.marchPipe);
         cp.setBindGroup(0, this.marchBinds[this.bakingIdx]!);
@@ -391,8 +393,8 @@ export class Clouds {
         this.bakeRow += ROWS_PER_FRAME;
         if (this.bakeRow >= PANO_H) {
           this.active = this.bakingIdx;
+          if (!this.hasAny) this.mixPano = this.active;
           this.hasAny = true;
-          this.mixPano = this.active;
         }
       }
       cp.end();

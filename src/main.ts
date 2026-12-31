@@ -17,6 +17,7 @@ import { toSvy21 } from './land/svy21.ts';
 import type { Drive } from './drive/drive.ts';
 import type { Moored, Sailing } from './sea/fleet.ts';
 import type { Signals } from './street/signals.ts';
+import type { People } from './street/people.ts';
 import type { Vehicles } from './street/vehicles.ts';
 import type { Rail, RailData } from './rail/rail.ts';
 import type { Soundscape } from './audio/audio.ts';
@@ -77,7 +78,7 @@ async function start() {
   const time = (h: number) => `${String(Math.floor(h) % 24).padStart(2, '0')}:${String(Math.floor(h % 1 * 60 + .01)).padStart(2, '0')}`;
   const setSun = () => { r.sun = sunDirection(day, hour); $('clock').textContent = time(hour); document.documentElement.classList.toggle('night', r.sun[2] < -.02); invalidate(); };
   const [sunrise, sunset] = [[5, 1], [21, -1]].map(([h, step]) => { let t = h!; while (sunDirection(day, t)[2] < -.0145) t += step! / 120; return t; }) as [number, number];
-  const resize = () => { cam.w = innerWidth; cam.h = innerHeight; cover(); void showStrip(); invalidate(); };
+  const resize = () => { cam.w = innerWidth; cam.h = innerHeight; document.documentElement.style.setProperty('--tools', `${Math.ceil($('tools').getBoundingClientRect().width)}px`); cover(); void showStrip(); invalidate(); };
   /** Tell the labels which parts of the screen are under panels. True if that has changed. */
   const cover = () => {
     const was = String(labels.covered);
@@ -87,7 +88,7 @@ async function start() {
 
   /** When the map was last used. Trains stand still once it has been left alone for a while, so that an open map costs nothing. */
   let touched = performance.now();
-  for (const k of ['pointermove', 'pointerdown', 'wheel', 'keydown'] as const) addEventListener(k, () => { touched = performance.now(); if (rail) wake(); }, { passive: true, capture: true });
+  for (const k of ['pointermove', 'pointerdown', 'wheel', 'keydown'] as const) addEventListener(k, () => { touched = performance.now(); if (rail || people) wake(); }, { passive: true, capture: true });
 
   const inUse = (now: number) => now - touched < (cam.walk ? 180_000 : 30_000);
   /** With no train in view no frames are asked for, but the trains out of view go on, twice a second and undrawn, until one arrives. */
@@ -112,7 +113,7 @@ async function start() {
     if (raining !== rainOn) { rainOn = raining; movers(); dirty = true; }
     rain.sheltered = !!drive?.isInside || !!rail?.isRiding || r.inside;
     const railing = !!rail && (inUse(now) || rail.isRiding || soundOn) && rail.advance(dt, cam);
-    const moving = cam.update(dt) || walking || !!rail?.carried, must = moving || dirty || (weatherMoving && !raining);
+    const moving = cam.update(dt) || walking || !!rail?.carried, wetter = Math.abs(r.weather.wet - wetSeen) > .04, must = moving || dirty || r.weather.turning || wetter;      // roads dry over a quarter of a minute: a few pictures of that will do
     const nearTrain = soundOn && rail ? rail.nearestAudio(cam.eye, cam.right) : null;
     if (sound && soundOn) {
       const wx = cam.cur.x, wy = cam.cur.y;
@@ -126,22 +127,23 @@ async function start() {
         wet: r.weather.wet,
       });
     }
-    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), live = driving || sailing || railing || raining || (soundOn && (!!nearTrain || !!drive || r.weather.mood.rain > 0.004));   // something that moves is in sight, so frames go on while the view rests
+    const lively = now - touched < (cam.walk ? 180_000 : 120_000), strolling = !!people && lively && !r.inside && people.advance(now, eye(), { hour, rain: r.weather.mood.rain, calls: cars?.calls ?? [], clock: beat() });
+    const driving = !!cars && (lively || chosen || !!drive) && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), live = driving || strolling || sailing || railing || weatherMoving || (soundOn && (!!nearTrain || !!drive || r.weather.mood.rain > 0.004));   // something that moves is in sight, so frames go on while the view rests
     if (must || live && !r.smooth) {
       dirty = false; frames++; let again = more;
       if (cam.walk && !cam.mount) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
-      if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); void settled(); void rails(); }
+      if (now - looked > 200) { looked = now; loader.look(); void lamps(); void farms(); void settled(); void rails(); void folk(); }
       if (moving) { idle = 0; touched = now; if (resting) { resting = false; pace.begin(); } else pace.frame(gap, r.took); r.scale = pace.scale; r.smooth = pace.sharp; }
-      r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0, indoors()); document.body.classList.toggle('under', r.inside); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
+      wetSeen = r.weather.wet; r.render(cam); dirty = r.pending || again; fading = labels.draw(cam, r.sun[2] < 0, indoors()); document.body.classList.toggle('under', r.inside); mini.draw(cam, r.sun[2] < -.02); needle.style.transform = `rotate(${-cam.cur.yaw}rad) scaleY(${.55 + .45 * Math.sin(Math.max(.2, cam.cur.pitch))})`;
       const flat = cam.goal.pitch > 1.4, label = flat ? '3D' : '2D', title = flat ? 'Tilt the view' : 'Look straight down'; if (tiltText !== label) { tiltText = label; tilt.textContent = label; tilt.title = title; } place();
       if (moving && now - fpsAt > 400) { fps = frames * 1000 / (now - fpsAt); fpsAt = now; frames = 0; showStats(); }
-    } else if ((driving || ships?.due || railing && rail!.due || raining) && live && now - shown > (driving || raining ? calmly : Math.max(calmly, 30))) { shown = now; r.animate(cam); }
+    } else if ((driving || strolling || ships?.due || railing && rail!.due || raining) && live && now - shown > (driving || raining ? calmly : Math.max(calmly, 30))) { shown = now; r.animate(cam); }
     if (!must && fading) fading = labels.draw(cam, r.sun[2] < 0, indoors());
     if (must) idle = Math.min(idle, 10); else if (cam.held) idle = 0;   // a resting finger is about to move again: changing resolution now would stutter
     else if (++idle === 8) { resting = true; if (!r.smooth) { r.scale = 1; r.smooth = true; dirty = true; } }
     const on = moving || dirty || fading || idle < 10; if (on || live) requestAnimationFrame(frame); else { running = false; expect(); }
     if (!on && idle < 99) { idle = 99;   // just come to rest
-      fps = 0; loader.look(); void lamps(); void farms(); void settled(); void rails(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
+      fps = 0; loader.look(); void lamps(); void farms(); void settled(); void rails(); void folk(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
   }
   /** Moving traffic, while it is switched on. At rest it is drawn at most 60 times a second, or 30 on a phone, to spare the battery. */
   let cars: Vehicles | undefined, ships: Sailing | undefined, moored: Moored | undefined, shown = 0; const calmly = matchMedia('(pointer: coarse)').matches ? 30 : 12;
@@ -158,7 +160,7 @@ async function start() {
   const link = () => { const g = cam.goal; return '#' + [Math.round(g.x), Math.round(g.y), Math.round(g.dist), g.yaw.toFixed(3), g.pitch.toFixed(3), hour].join(','); };
   const save = () => { if (!cam.walk) history.replaceState(null, '', link()); };
   /** When the loader last looked at the view; and whether every wall round a walker had arrived by the last frame. */
-  let looked = 0, clear = false;
+  let looked = 0, clear = false, wetSeen = 0;
   const view = () => { const c = cam.ahead(); return { eye: c.eye, planes: c.planes, x: c.cur.x, y: c.cur.y, dist: c.cur.dist, px: c.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(c.fov / 2)) }; };
   const surfaces = new Surfaces((x, y) => terrain.at(x, y)), loader = new Loader(m, r, surfaces, view, () => { idle = 0; invalidate(); showStats(); });
   const needle = document.querySelector<SVGElement>('#north svg')!, tilt = $('tilt'), where = $('where'), bar = $('bar'), walkBtn = $('walk'), hint = $('hint');
@@ -407,7 +409,7 @@ async function start() {
       r.scenery.push(new Lamps(r, raw, invalidate)); if (signs) r.scenery.push(new signs.Signs(r, streets.signs!, invalidate));
       if (m.nightlights) get('nightlights.bin', m.nightlights).then((b) => { r.scenery.push(new Lamps(r, b, invalidate)); invalidate(); }).catch(console.error);
       if (m.parked) Promise.all([import('./street/parked.ts'), get('parked.bin', m.parked)]).then(([{ Parked }, b]) => { r.scenery.push(new Parked(r, b, invalidate)); invalidate(); }).catch(console.error);
-      if (lights) { signals = new lights.Signals(r, heads!, () => cars?.count ? cars.clock : performance.now() / 1000, invalidate); r.scenery.push(signals); movers(); }
+      if (lights) { signals = new lights.Signals(r, heads!, beat, invalidate); r.scenery.push(signals); movers(); }
     } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
   };
   /** Once the first view is complete: the pipelines that save a little by day, and after dark the bay's reflections, painted first so that lamps and boats go over them. */
@@ -416,16 +418,32 @@ async function start() {
     if (!loader.settled) return; r.byDay(); if (mirrorAsked || r.sun[2] > .1) return; mirrorAsked = true;
     try { const { Reflections } = await import('./engine/reflections.ts'); r.scenery.unshift(new Reflections(r, invalidate)); invalidate(); } catch (e) { console.error(e); setTimeout(() => { mirrorAsked = false; }, 30_000); }
   };
-  /** What moves, in the order it is painted. The traffic lights' lamps come first, so that vehicles in front of them cover them. */
-  const movers = () => { if (signals) signals.apart = !!cars; r.setMoving(...[cars && signals?.lamps, ships, cars, rail, rainOn && rain].filter((l) => !!l)); };
+  /** The time (s) that traffic lights go by: the traffic's own, while there is any. */
+  const beat = () => cars?.count ? cars.clock : performance.now() / 1000;
+  // People come by themselves the first time the view is near the streets, unless they have been switched off.
+  const peopleBtn = $<HTMLButtonElement>('people'); peopleBtn.hidden = !m.life; let people: People | undefined, peopled = !!m.life && qs.get('people') !== '0', folkAsked = false; peopleBtn.setAttribute('aria-pressed', String(peopled));
+  const folk = async () => {
+    if (folkAsked || people || !peopled || !loader.settled || cam.eye[2] - terrain.at(cam.eye[0], cam.eye[1]) > 700) return; folkAsked = true;
+    try {
+      const [{ People: Layer }, { decodeLife }, raw] = await Promise.all([import('./street/people.ts'), import('./street/life.ts'), fetchGz(cityUrl('life.bin', m.life!), (b) => b)]);
+      if (peopled) { people = new Layer(r, decodeLife(raw), (x, y) => surfaces.at(x, y, terrain.at(x, y) + 1, 1.2).z, touch ? 400 : 900, wake); movers(); invalidate(); if (!cars && !chosen && !touch && (navigator.hardwareConcurrency || 4) > 4) void startCars(); }
+    } catch (e) { console.error(e); setTimeout(() => { folkAsked = false; }, 30_000); return; } folkAsked = false;
+  };
+  peopleBtn.onclick = () => {
+    open(''); peopled = !peopled; peopleBtn.setAttribute('aria-pressed', String(peopled)); if (!peopled) { people?.destroy(); people = undefined; movers(); } else { void folk(); if (cam.cur.dist > 900) say('Zoom in to see people on the streets'); } invalidate();
+  };
+  /** What moves, in the order it is painted. The traffic lights' lamps come first, so that vehicles in front of them cover them; people before vehicles, which may pass behind them. */
+  const movers = () => { if (signals) signals.apart = !!cars; r.setMoving(...[cars && signals?.lamps, ships, people, cars, rail, rainOn && rain].filter((l) => !!l)); };
   const stopCars = () => { cars?.destroy(); cars = undefined; movers(); carsBtn.setAttribute('aria-pressed', 'false'); invalidate(); };
-  carsBtn.onclick = () => { open(''); guest = false; if (cars) stopCars(); else void startCars(); };
+  /** Whether the traffic was switched on or off by hand. Until then it comes with the people, on a machine that has the strength for it. */
+  let chosen = qs.has('cars');
+  carsBtn.onclick = () => { open(''); guest = false; chosen = true; if (cars) stopCars(); else void startCars(); };
   async function startCars() {
     carsBtn.disabled = true;
     const fail = (e: unknown) => { console.error(e); stopCars(); say('The traffic could not be loaded. Check your connection and try again.'); };
     try {
       const { Vehicles } = await import('./street/vehicles.ts'), weak = touch || (navigator.hardwareConcurrency || 4) <= 4;
-      cars = new Vehicles(r, cityUrl('traffic.bin', streets!.traffic), weak ? 2200 : 5000, wake, fail); movers(); carsBtn.setAttribute('aria-pressed', 'true'); if (drive) cars.closer(); invalidate();
+      cars = new Vehicles(r, cityUrl('traffic.bin', streets!.traffic), m.life && cityUrl('life.bin', m.life), weak ? 2200 : 5000, wake, fail); movers(); carsBtn.setAttribute('aria-pressed', 'true'); if (drive) cars.closer(); invalidate();
       if (cam.goal.dist > 6000) say('Zoom in to see vehicles on the roads');
     } catch (e) { fail(e); }
     carsBtn.disabled = false;
@@ -502,7 +520,7 @@ async function start() {
   void Promise.all(["600 13px 'Hanken Grotesk'", "650 13px 'Hanken Grotesk'", "700 13px 'Hanken Grotesk'", "700 18px 'Alegreya Sans'"].map((f) => document.fonts.load(f))).then(() => { labels.remeasure(); invalidate(); });
   const tour = new Map(TOUR.map(([n, d, p]): [Entry, Pose] => [[n, d, p.x, p.y, 'tour', 0, 0], p]));
   bindSearch($<HTMLInputElement>('q'), $('results'), entries, [...tour.keys()], (e) => { const p = tour.get(e); if (p) visit(p); else visitEntry(e); });
-  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, surfaces, spot, land, ground: (x: number, y: number) => terrain.at(x, y), plan, get cars() { return cars; }, get ships() { return ships; }, get moored() { return moored; }, get drive() { return drive; }, get rail() { return rail; } } });
+  Object.assign(window, { __city: { cam, r, loader, invalidate, choose, walker, surfaces, spot, land, ground: (x: number, y: number) => terrain.at(x, y), plan, get cars() { return cars; }, get people() { return people; }, get ships() { return ships; }, get moored() { return moored; }, get drive() { return drive; }, get rail() { return rail; } } });
 }
 
 start().catch((e: Error) => {

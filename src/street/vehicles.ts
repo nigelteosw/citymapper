@@ -2,7 +2,7 @@ import { BODY, HALF, TALL, table as closeups } from './bodywork.ts';
 import { HANDLING, type Other } from '../drive/car.ts';
 import type { Layer, Renderer, Way } from '../engine/renderer.ts';
 import { SIMPLE } from '../engine/simple.ts';
-import { KINDS, TICK, WORDS, type Eye, type You } from './traffic.ts';
+import { type Call, KINDS, TICK, WORDS, type Eye, type You } from './traffic.ts';
 import { STYLE, type VehicleSpec } from './vehicle-spec.ts';
 import type { Ask, Step } from './traffic.worker.ts';
 
@@ -212,6 +212,8 @@ export class Vehicles implements Layer {
   ms = 0;
   /** The traffic's own time (s) as of its last step, by which its lights change. */
   private time = 0;
+  /** Buses standing at stops as of its last step. */
+  calls: readonly Call[] = [];
   get clock() { return this.time + (this.at - 1) * TICK; }
   readonly triangles: [number, number];
   private r: Renderer; private worker: Worker; private most: number; private bind: GPUBindGroup; private cars: GPUBuffer; private move: GPUBuffer; private shapes: GPUBuffer; private pipes?: Record<Way, GPURenderPipeline[]>; private verts: [number, number];
@@ -223,7 +225,7 @@ export class Vehicles implements Layer {
   private seen = new Float32Array(0);
   private asked = false; private spare?: ArrayBuffer; private last = 0; private wake: () => void;
 
-  constructor(r: Renderer, url: string, most: number, wake: () => void, fail: (why: string) => void) {
+  constructor(r: Renderer, url: string, life: string | undefined, most: number, wake: () => void, fail: (why: string) => void) {
     this.r = r; this.most = most; this.wake = wake; const { device } = r, U = GPUBufferUsage, [near, n] = table(true), [far, f] = table(false); this.verts = [n, f]; this.triangles = [n / 3, f / 3];
     this.cars = device.createBuffer({ label: 'cars', size: most * WORDS * 4, usage: U.STORAGE | U.COPY_DST }); this.move = device.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
     this.shapes = device.createBuffer({ size: near.byteLength + far.byteLength, usage: U.STORAGE | U.COPY_DST }); device.queue.writeBuffer(this.shapes, 0, near); device.queue.writeBuffer(this.shapes, near.byteLength, far);
@@ -232,13 +234,13 @@ export class Vehicles implements Layer {
     this.worker = new Worker(new URL('./traffic.worker.ts', import.meta.url), { type: 'module' });
     this.worker.onmessage = (e: MessageEvent<Step>) => { this.asked = false; if (e.data.error) { fail(e.data.error); return; } this.coming = e.data; if (e.data.count) this.wake(); };
     this.worker.onerror = (e) => fail(e.message);
-    this.worker.postMessage({ url, most } satisfies Ask);
+    this.worker.postMessage({ url, life, most } satisfies Ask);
   }
   /** Move on to time `now` (ms). True while there is anything to see. */
   advance(now: number, eye: Eye, you?: You): boolean {
     this.at += Math.min(.1, Math.max(0, now - this.last) / 1000) / TICK; this.last = now;
     if ((this.at >= 1 || !this.count) && this.coming) {   // an empty road is not worth waiting on
-      const s = this.coming, had = this.count > 0; this.coming = undefined; this.at = nextAt(this.at, had); this.count = s.count; this.near = s.near; this.range = s.range; this.ms = s.ms; this.time = s.time;
+      const s = this.coming, had = this.count > 0; this.coming = undefined; this.at = nextAt(this.at, had); this.count = s.count; this.near = s.near; this.range = s.range; this.ms = s.ms; this.time = s.time; this.calls = s.calls;
       if (s.count) this.r.device.queue.writeBuffer(this.cars, 0, s.buffer, 0, s.count * WORDS * 4);
       const all = new Float32Array(s.buffer, 0, s.count * WORDS); this.seen = you ? all.slice((s.count - s.near) * WORDS) : new Float32Array(0);
       this.spare = s.buffer;

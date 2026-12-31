@@ -31,6 +31,10 @@ export class Weather {
   cloudVersion = 0;
   private from: Mood = { ...MOODS.clear };
   private target: Mood = MOODS.clear;
+  /** The weather as it will be once it has finished changing. */
+  get aim(): Mood { return this.target; }
+  /** True while one kind of weather gives way to another, when the whole picture changes with every frame. */
+  get turning(): boolean { return this.blend < 1; }
   private blend = 1;
 
   set(kind: WeatherKind, instant = false) {
@@ -61,7 +65,6 @@ export class Weather {
       this.blend = Math.min(1, this.blend + step / 2.2);
       const t = this.blend * this.blend * (3 - 2 * this.blend);
       for (const k of KEYS) this.mood[k] = lerp(this.from[k], this.target[k], t);
-      if (this.blend >= 1) this.cloudVersion++;
     }
     const wantWet = this.mood.rain > 0.01 ? clamp(0.45 + this.mood.rain * 0.55, 0, 1) : 0;
     const rate = wantWet > this.wet ? 0.55 : 0.16;

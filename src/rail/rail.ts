@@ -11,7 +11,7 @@ import type { StationPlan } from '../../vendor/sg-mrt/index.js';
 import type { Walker } from '../view/walk.ts';
 import { TrainSpace, carLocalToWorld, clampInsideCar, DOOR_OPEN, worldToCarLocal, type CarPose, type TrainView } from './train-space.ts';
 import type { TrainFeed } from '../audio/dsp.ts';
-import { bogieHalf, buildTrackGeometry, sampleCarPose, sampleTrack, type CarTrackPose, type TrackSample } from './track.ts';
+import { bogieHalf, buildTrackRuns, RUN, sampleCarPose, sampleTrack, TRACK_BARS, type CarTrackPose, type TrackCell, type TrackSample } from './track.ts';
 import { buildPortals, buildTunnelWindow } from './tunnels.ts';
 
 export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: [number, number, string][] }
@@ -50,6 +50,23 @@ struct CarInst { at: vec4f, shape: vec4f, extra: vec4f }
 }
 `;
 
+/** Corners of one kind of track that are drawn for each stretch: three faces of each of its bars. */
+const TRACK_VERTS = 54, vec4s = (v: number[]) => `vec4f(${v.map((q) => q.toFixed(5)).join()})`;
+/** Tracks: every stretch is one instance, whose bars are laid out here from its two ends. */
+const TRACK_SHADER = SIMPLE + /* wgsl */`
+const BAR = array<vec4f, 9>(${[0, 1, 2].flatMap((k) => [0, 1, 2].map((i) => { const q = TRACK_BARS[k]![i]; return vec4s(q ? [q.lat, q.half, q.z0, q.z1] : [0, 0, 0, 0]); })).join()});
+const TINT = array<vec4f, 18>(${[0, 1, 2].flatMap((k) => [0, 1, 2].flatMap((i) => { const q = TRACK_BARS[k]![i]; return [vec4s(q ? q.top : [0, 0, 0, 0]), vec4s(q ? q.side : [0, 0, 0, 0])]; })).join()});
+@vertex fn vsTrack(@builtin(vertex_index) vi: u32, @location(0) a: vec4f, @location(1) b: vec4f) -> O {
+  let bar = vi / 18u; let face = vi % 18u / 6u; let q = BAR[bar]; let c = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u)[vi % 6u]; let far = c == 1u || c == 2u; let up = c >= 2u;
+  // the face on top runs from its right edge to its left; those at the sides from bottom to top
+  let side = select(select(1.0, -1.0, face == 2u), select(-1.0, 1.0, up), face == 0u); let z = select(select(q.z, q.w, up), q.w, face == 0u); let end = select(a, b, far); let left = vec2f(-sin(end.w), cos(end.w));
+  let w = end.xyz + vec3f(left * (q.x + side * q.y), z); let mid = normalize(vec2f(-sin(a.w) - sin(b.w), cos(a.w) + cos(b.w))); let nw = select(vec3f(mid * side, 0.0), vec3f(0.0, 0.0, 1.0), face == 0u);
+  let rel = w - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz; let tint = TINT[bar * 2u + min(face, 1u)].rgb;
+  let lit = sunlight(rel, nw) / max(scene.sun.z, 0.02); var o: O; o.pos = view.vp * vec4f(rel, 1.0); o.uv = vec2f(0.0); o.soft = 0.0;
+  o.col = finish(tint * (ambient(nw) + scene.sunCol.rgb * max(dot(nw, scene.sun.xyz), 0.0) * lit), rel); return o;
+}
+`;
+
 const PIN_SHADER = SIMPLE + /* wgsl */`
 struct Pin { at: vec4f, col: vec4f }   // xyz world, w radius in pixels; rgb sRGB colour, a opacity
 @group(0) @binding(4) var<storage, read> pins: array<Pin>;
@@ -58,11 +75,11 @@ const CORNER = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-
   let p = pins[ii];
   let rel = p.at.xyz - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz;
   let d = length(rel);
-  let fade = smoothstep(70.0, 170.0, d);
+  let fade = smoothstep(70.0, 170.0, d) * smoothstep(0.05, 0.14, -rel.z / d);      // they are for finding one's way from above: seen from near the ground they would lie in a row along the horizon, over whatever stands in front
   if (fade <= 0.01) { return none(); }
   let k = CORNER[vi]; let r = p.at.w * d / view.px;
   let at = rel + (normalize(scene.inv0.xyz) * k.x + normalize(scene.inv1.xyz) * k.y) * r;
-  var o: O; o.pos = view.vp * vec4f(at, 1.0); o.pos.z *= 1.0002; o.uv = k; o.soft = 0.0; o.col = vec4f(p.col.rgb, p.col.a * fade * p.at.w); return o;
+  var o: O; o.pos = view.vp * vec4f(at, 1.0); o.pos.z *= 1.0002; o.uv = k; o.soft = 0.0; o.col = vec4f(p.col.rgb, p.col.a * fade); return o;
 }
 @fragment fn fsPin(v: O) -> @location(0) vec4f {
   let r = length(v.uv); let a = clamp((1.0 - r) * 8.0, 0.0, 1.0);
@@ -149,6 +166,10 @@ class SignPile {
   done(): Float32Array { return new Float32Array(this.a); }
 }
 
+/** How near (m) a train is drawn with its insides, which show through its windows. */
+const PLAIN = 220;
+/** Pixels that a metre covers at one metre from the eye. */
+const lensOf = (cam: Camera) => cam.h / (2 * Math.tan(cam.fov / 2)) * Math.min(devicePixelRatio, 2);
 /** Where a route point lies, looking forwards, at a distance in metres (wrapping on a loop, extending at the ends otherwise). */
 function sample(r: Route, s: number, out: TrackSample) {
   sampleTrack(r, s, out);
@@ -164,12 +185,13 @@ export class Rail implements Layer {
   private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private staticBuf: GPUBuffer; private trackBuf!: GPUBuffer; private portalBuf!: GPUBuffer; private tunnelBuf?: GPUBuffer; private pinBuf: GPUBuffer; private signBuf!: GPUBuffer;
   private normalBind!: GPUBindGroup; private staticBind!: GPUBindGroup; private pinBind!: GPUBindGroup; private signBaseBind!: GPUBindGroup; private signOwnBind!: GPUBindGroup;
   private normalData: Float32Array; private belowData: Float32Array; private pinData: Float32Array; private stationPins = 0; private pinCount = 0; private signVerts = 0;
-  private normalCount = 0; private belowCount = 0; private normalStat = 0; private trackVerts = 0; private portalVerts = 0; private tunnelVerts = 0; private tunnelAt: [number, number] = [NaN, NaN];
+  private normalCount = 0; private belowCount = 0; private normalStat = 0; private tracks: TrackCell[] = []; private laid = ''; private planes: readonly number[][] = []; private portalVerts = 0; private tunnelVerts = 0; private tunnelAt: [number, number] = [NaN, NaN];
   private lineRgb: Record<string, [number, number, number]> = {};
-  readonly still: Layer = { prepare: () => {}, draw: (p, way) => this.drawStill(p, way) };
+  readonly still: Layer = { prepare: (cam) => { this.planes = cam.planes; this.eye = cam.eye; this.lens = lensOf(cam); }, draw: (p, way) => this.drawStill(p, way) };
+  private lens = 1000; /** Cars in view by shape, and the draws they make: corners each, how many, and the first. */ private bins = new Map<Shape, number[]>(); private runs: [number, number, number][] = [];
   private eye: readonly number[] = [0, 0, 0]; /** pixels the most visible train has moved since the last picture */ private crept = 0;
   private mendCars?: GPURenderPipeline; private wake: () => void;
-  private carPipes?: { normal: Record<Way, GPURenderPipeline[]>; statNormal: Record<Way, GPURenderPipeline>; pins: Record<Way, GPURenderPipeline> };
+  private carPipes?: { normal: Record<Way, GPURenderPipeline[]>; statNormal: Record<Way, GPURenderPipeline>; track: Record<Way, GPURenderPipeline>; pins: Record<Way, GPURenderPipeline> };
   private signPipes?: Record<Way, GPURenderPipeline>;
   /** Height the tunnel layer and station markers are built for. */
   private defaultLine = '#708270';
@@ -261,9 +283,11 @@ export class Rail implements Layer {
       this.mendCars = await r.mendPipe(carModule, carLayoutG, 'vsCar', false);
       const normalCarPipes = await r.layerPipes(carModule, carLayoutG, ['vsCar'], false);
       const sn = { quick: await make(statModule, statLayout, 'vsStatic', 'fs', 1, 'greater-equal', true, [attr]), smooth: await make(statModule, statLayout, 'vsStatic', 'fs', SAMPLES, 'greater-equal', true, [attr]), over: await make(statModule, statLayout, 'vsStatic', 'fs', SAMPLES, 'greater-equal', false, [attr]) };
+      const trackModule = device.createShaderModule({ code: TRACK_SHADER }), ends: GPUVertexBufferLayout = { arrayStride: RUN * 4, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }] };
+      const [tq, ts] = await Promise.all([1, SAMPLES].map((n) => make(trackModule, statLayout, 'vsTrack', 'fs', n, 'greater-equal', true, [ends]))), tp = { quick: tq!, smooth: ts!, over: ts! };
       const pp = { quick: await make(pinModule, pinLayout, 'vsPin', 'fsPin', 1, 'always', false, []), smooth: await make(pinModule, pinLayout, 'vsPin', 'fsPin', SAMPLES, 'always', false, []), over: await make(pinModule, pinLayout, 'vsPin', 'fsPin', SAMPLES, 'always', false, []) };
       const sp = { quick: await makeSign(1, true), smooth: await makeSign(SAMPLES, true), over: await makeSign(SAMPLES, false) };
-      this.carPipes = { normal: normalCarPipes, statNormal: sn, pins: pp }; this.signPipes = sp; wake();
+      this.carPipes = { normal: normalCarPipes, statNormal: sn, track: tp, pins: pp }; this.signPipes = sp; wake();
     })().catch(console.error);
   }
 
@@ -392,11 +416,13 @@ export class Rail implements Layer {
 
   /** Build (or rebuild after a station settles its tracks) the 3D rail track and tunnel portal buffers from the exact route splines. */
   private rebuildTracks() {
-    const geom = buildTrackGeometry(this.data);
-    this.trackVerts = geom.length / 10;
+    // Settling an underground station moves no track that is seen from the street, so most of the time there is nothing to do.
+    let sum = 0, some = 0; for (const q of this.data.routes) for (let i = 0; i < q.pts.length; i++) { const p = q.pts[i]!; if (p[3] === 1 || q.pts[i + 1]?.[3] === 1 || q.pts[i - 1]?.[3] === 1) { sum = (sum * 31 + Math.round(p[0] * 100) * 7 + Math.round(p[1] * 100) * 13 + Math.round(p[2] * 100) * 17) % 4294967291; some++; } }
+    this.tunnelAt = [NaN, NaN]; const laid = `${some} ${sum}`; if (laid === this.laid) return; this.laid = laid;
+    const { runs, cells } = buildTrackRuns(this.data); this.tracks = cells;
     const oldTrack = this.trackBuf;
-    this.trackBuf = this.r.device.createBuffer({ label: 'rail tracks', size: Math.max(40, geom.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-    if (geom.byteLength) this.r.device.queue.writeBuffer(this.trackBuf, 0, geom as Float32Array<ArrayBuffer>);
+    this.trackBuf = this.r.device.createBuffer({ label: 'rail tracks', size: Math.max(RUN * 4, runs.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    if (runs.byteLength) this.r.device.queue.writeBuffer(this.trackBuf, 0, runs);
     if (oldTrack) setTimeout(() => oldTrack.destroy(), 1200);
 
     const pgeom = buildPortals(this.data);
@@ -405,9 +431,6 @@ export class Rail implements Layer {
     this.portalBuf = this.r.device.createBuffer({ label: 'rail portals', size: Math.max(40, pgeom.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     if (pgeom.byteLength) this.r.device.queue.writeBuffer(this.portalBuf, 0, pgeom as Float32Array<ArrayBuffer>);
     if (oldPortal) setTimeout(() => oldPortal.destroy(), 1200);
-
-    // Force underground tunnel window to refresh if routes shifted
-    this.tunnelAt = [NaN, NaN];
   }
 
   /** Streamed bored-tunnel interior geometry within 450 m of `(ex, ey)`, rebuilt only when the viewer moves > 180 m. */
@@ -621,8 +644,8 @@ export class Rail implements Layer {
   private out(t: Train) { const at: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true }; return t.layout.some((c) => { sample(t.route, t.s + c.offset, at); return at.above; }); }
   prepare(cam?: Camera) {
     this.due = false; this.crept = 0; if (!this.carPipes) return;
-    if (cam) { this.eye = cam.eye; this.look(cam); }
-    let nn = 0, nx = 0, np = this.stationPins;
+    if (cam) { this.eye = cam.eye; this.planes = cam.planes; this.lens = lensOf(cam); this.look(cam); }
+    let nx = 0, np = this.stationPins; const [ex, ey, ez] = this.eye as [number, number, number], bins = this.bins, planes = this.planes, far2 = (this.lens * 2.5) ** 2, near2 = PLAIN * PLAIN; for (const l of bins.values()) l.length = 0;
     const pos: CarTrackPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true, fx: 0, fy: 0, fz: 0, rx: 0, ry: 0, rz: 0 };
     for (const t of this.trains) {
       if (t.hide) continue;
@@ -631,23 +654,24 @@ export class Rail implements Layer {
       for (const c of t.layout) {
         const sh = c.sh; if (!sh) continue;
         sampleCarPose(route, t.s + c.offset, b, pos);
-        const above = pos.above, data = above ? this.normalData : this.belowData;
-        const k = (above ? nn++ : nx++) * 12; if (k + 12 > data.length) { if (above) nn--; else nx--; continue; }
-        data[k] = pos.x; data[k + 1] = pos.y; data[k + 2] = pos.z; data[k + 3] = pos.yaw;
-        data[k + 4] = sh.first; data[k + 5] = sh.count; data[k + 6] = dl; data[k + 7] = dr;
-        data[k + 8] = above ? 1 : .9; data[k + 9] = pos.pitch; data[k + 10] = data[k + 11] = 0;
-        if (!above) continue; const p = np++ * 8; if (p + 8 <= this.pinData.length) {
+        if (!pos.above) {
+          const k = nx * 12, data = this.belowData; if (k + 12 > data.length) continue; nx++;
+          data[k] = pos.x; data[k + 1] = pos.y; data[k + 2] = pos.z; data[k + 3] = pos.yaw; data[k + 4] = sh.first; data[k + 5] = sh.count; data[k + 6] = dl; data[k + 7] = dr; data[k + 8] = .9; data[k + 9] = pos.pitch; data[k + 10] = data[k + 11] = 0; continue;
+        }
+        // only cars in view and wider than a pixel are handed over, and those far off without their insides
+        const x = pos.x - ex, y = pos.y - ey, z = pos.z + 2 - ez, d2 = x * x + y * y + z * z;
+        if (d2 < far2 && !planes.some((q) => q[0]! * x + q[1]! * y + q[2]! * z + q[3]! < -14)) { const use = d2 < near2 ? sh : sh.far ?? sh; let l = bins.get(use); if (!l) bins.set(use, l = []); l.push(pos.x, pos.y, pos.z, pos.yaw, use.first, use.count, dl, dr, 1, pos.pitch, 0, 0); }
+        const p = np++ * 8; if (p + 8 <= this.pinData.length) {
           this.pinData[p] = pos.x; this.pinData[p + 1] = pos.y; this.pinData[p + 2] = pos.z + 2.2; this.pinData[p + 3] = t.stock.lrt ? 2.5 : 2.2;
           this.pinData[p + 4] = col[0]; this.pinData[p + 5] = col[1]; this.pinData[p + 6] = col[2]; this.pinData[p + 7] = .95;
         }
       }
     }
+    let nn = 0; this.runs.length = 0; for (const [sh, l] of bins) if (l.length) { this.normalData.set(l, nn * 12); this.runs.push([sh.count, l.length / 12, nn]); nn += l.length / 12; }
     this.normalCount = nn; this.belowCount = nx; this.pinCount = np; this.drawn = nn; const q = this.r.device.queue;
     if (nn) q.writeBuffer(this.normalBuf, 0, this.normalData, 0, nn * 12);
     if (np) q.writeBuffer(this.pinBuf, 0, this.pinData, 0, np * 8);
   }
-
-  /** Fetch the station nearest to someone on foot, or to the middle of a view from close by. One at a time: the last is let go once the view has moved well away, or to another. */
   private look(cam: Camera) {
     const [ex, ey] = cam.walk ? cam.eye as unknown as [number, number] : [cam.cur.x, cam.cur.y], foot = this.foot; if (!foot) return;
     const origin = this.inside?.plan.m.origin, held = origin ? Math.hypot(ex - origin[0], ey - origin[1]) : 0;
@@ -660,11 +684,11 @@ export class Rail implements Layer {
     if (this.loading || !(cam.walk || cam.cur.dist < 900)) return;
     const si = this.inside ? (under && next >= 0 && next !== this.at ? next : -1) : near(cam.walk ? 320 : 600);
     if (si < 0) return; this.loading = true;
-    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; }, tunnels: (x, y) => this.tunnels(x, y), inTunnel: () => this.ridingUnder() }, this.wake, (plan, bindings) => this.syncSettled(plan, si, bindings))).then((room) => {
+    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; }, tunnels: (x, y) => this.tunnels(x, y), inTunnel: () => this.ridingUnder() }, this.wake, (plan, bindings) => this.syncSettled(plan, si, bindings))).then((room) => {
       this.loading = false; if (!room) { this.none.add(si); return; } if (this.gone) { room.destroy(); return; }
       const old = this.inside;
       this.inside = room; this.at = si; this.trainSpace.base = room.plan; this.r.indoors = (c) => (room.holds(c) || this.ridingUnder() ? room : null);
-      this.rebuildTracks();
+      setTimeout(() => { if (!this.gone) { this.rebuildTracks(); this.wake(); } }, 60);      // in a frame of its own: together the two would hold up the picture
       if (old) setTimeout(() => old.destroy(), 1200);
       this.wake();
     }).catch((e) => { console.error(e); this.none.add(si); this.loading = false; setTimeout(() => this.none.delete(si), 30_000); });
@@ -678,8 +702,8 @@ export class Rail implements Layer {
     const pipes = this.carPipes; if (!pipes) return;
     // above-ground trains, hidden by what stands in front of them. Over the kept picture they write depth to hide their own far side, then put the city's depth back.
     if (this.normalCount) {
-      p.setBindGroup(0, this.normalBind); p.setPipeline(pipes.normal[way === 'over' ? 'smooth' : way]![0]!); p.draw(this.table.maxVerts, this.normalCount, 0, 0);
-      if (way === 'over') { this.r.mend(p, this.mendCars!); p.draw(this.table.maxVerts, this.normalCount, 0, 0); }
+      p.setBindGroup(0, this.normalBind); p.setPipeline(pipes.normal[way === 'over' ? 'smooth' : way]![0]!); for (const [v, n, at] of this.runs) p.draw(v, n, 0, at);
+      if (way === 'over') { this.r.mend(p, this.mendCars!); for (const [v, n, at] of this.runs) p.draw(v, n, 0, at); }
     }
     if (this.hush) return;   // on foot at a station the dots would lie over the stairs
     if (this.pinCount) { p.setBindGroup(0, this.pinBind); p.setPipeline(pipes.pins[way]!); p.draw(6, this.pinCount, 0, 0); }
@@ -695,9 +719,15 @@ export class Rail implements Layer {
     const skip = this.inside?.ready ? this.ranges.filter((q) => q.station === this.at) : [];
     const shown = (all: number, gaps: [number, number][]) => { let from = 0; for (const [a, b] of [...gaps, [all, all] as const]) { if (a > from) p.draw(a - from, 1, from, 0); from = b; } };
     if (this.normalStat) shown(this.normalStat, skip.map((q) => q.verts));
-    if (this.trackVerts) { p.setVertexBuffer(0, this.trackBuf); p.draw(this.trackVerts, 1, 0, 0); }
     if (this.portalVerts) { p.setVertexBuffer(0, this.portalBuf); p.draw(this.portalVerts, 1, 0, 0); }
     if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); shown(this.signVerts, skip.map((q) => q.signs)); }
+    // rails thinner than a sixth of a pixel are left out
+    const far = [.15, .4, .8].map((wide) => Math.min(9000, wide * this.lens * 6)), [ex, ey, ez] = this.eye as [number, number, number]; let set = false;
+    for (const c of this.tracks) {
+      const x = c.x - ex, y = c.y - ey, z = c.z - ez; if (Math.hypot(x, y, z) - c.r > far[c.kind]! || this.planes.some((q) => q[0]! * x + q[1]! * y + q[2]! * z + q[3]! < -c.r)) continue;
+      if (!set) { set = true; p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.trackBuf); p.setPipeline(this.carPipes.track[way]!); }
+      p.draw(TRACK_BARS[c.kind]!.length * 18, c.n, c.kind * TRACK_VERTS, c.at);
+    }
     this.inside?.drawStreet(p, way, this.eye);
   }
 

@@ -5,7 +5,7 @@
 import { STOCK, doorCenters, doorWidth, section, type Stock } from './fleet.ts';
 
 export type Kind = 'mid' | 'front' | 'back' | 'both';
-export interface Shape { first: number; count: number }
+export interface Shape { first: number; count: number; far?: Shape }
 export interface ShapeTable { shapes: Float32Array; offsets: Map<string, Shape>; maxVerts: number; totalVerts: number }
 export const KINDS: Kind[] = ['mid', 'front', 'back', 'both'];
 
@@ -183,6 +183,12 @@ function sides(m: Mesh, s: Stock, kind: Kind, x0: number, x1: number) {
   doorLeaves(m, s, doors, hw);
 }
 
+/** Exterior side walls for a train far off: one flat face a side, with its windows and doors as dark glass and paint. */
+function plainSides(m: Mesh, s: Stock, kind: Kind, x0: number, x1: number) {
+  const t = section(s), l = s.look, { cuts } = wallCuts(s, kind, x0, x1), z = levels(s);
+  for (const k of [-1, 1]) emitWall(m, cuts, z, k * t.half, [(x0 + x1) / 2, 0, (t.bottom + t.shoulder) / 2], (what, h) => h > t.sill && h < t.head && (what !== 'wall' || l.windows === 'ribbon') ? l.glass : what === 'door' && h > t.floor && h < t.head ? stripeAt(s, h) ?? l.door : stripeAt(s, h) ?? l.body);
+}
+
 /** Pair of sliding door leaves per doorway on both sides, tagged in `p.w` for GPU door animation. */
 function doorLeaves(m: Mesh, s: Stock, doors: number[], hw: number) {
   const t = section(s), l = s.look;
@@ -348,7 +354,7 @@ function interior(m: Mesh, s: Stock, kind: Kind, x0: number, x1: number) {
 }
 
 /** Roof, floor underside, equipment boxes and bogies (or the monorail's skirts) for the saloon from x0 to x1. */
-function shell(m: Mesh, s: Stock, x0: number, x1: number) {
+function shell(m: Mesh, s: Stock, x0: number, x1: number, far = false) {
   const t = section(s), w = t.half, r = w - t.inset, from: V = [(x0 + x1) / 2, 0, (t.bottom + t.roof) / 2], roof = s.look.roof;
   for (const k of [-1, 1]) m.quad([x0, k * w, t.shoulder], [x1, k * w, t.shoulder], [x1, k * r, t.roof], [x0, k * r, t.roof], roof, from);
   m.quad([x0, -r, t.roof], [x1, -r, t.roof], [x1, r, t.roof], [x0, r, t.roof], roof, from);
@@ -362,6 +368,7 @@ function shell(m: Mesh, s: Stock, x0: number, x1: number) {
     for (const k of [-1, 1]) {
       const bx = mid + k * at;
       m.box(bx - half, bx + half, w * .76, .28, t.bottom, '#232628');
+      if (far) continue;
       // Two steel wheelsets per bogie, resting directly on the standard-gauge railheads at y = ±0.7175, z = 0.15
       for (const ax of [-1.05, 1.05]) for (const wy of [-.7175, .7175]) {
         m.block(bx + ax - .36, bx + ax + .36, wy - .06, wy + .06, .15, .56, '#3a3e42', false);
@@ -372,6 +379,7 @@ function shell(m: Mesh, s: Stock, x0: number, x1: number) {
     for (const k of [-1, 1]) {
       const bx = mid + k * at;
       m.box(bx - half, bx + half, w * .72, .20, t.bottom, '#232628');
+      if (far) continue;
       // Rubber tyres resting on the APM running pads at y = ±0.82, z = 0.04
       for (const ax of [-.6, .6]) for (const wy of [-.82, .82]) {
         m.block(bx + ax - .32, bx + ax + .32, wy - .12, wy + .12, .04, .46, '#1c1e20', false);
@@ -415,8 +423,14 @@ function gangway(m: Mesh, s: Stock, x: number, tip: number, k: number) {
   for (const sy of [-1, 1]) m.quad([ga, sy * gw, t.floor], [gb, sy * gw, t.floor], [gb, sy * gw, gh], [ga, sy * gw, gh], '#404449', [bc[0], sy * (gw + 2), bc[2]]);
 }
 
+/** The same end from a distance: its bulkhead, and the bellows as a plain box. */
+function joint(m: Mesh, s: Stock, x: number, tip: number) {
+  const t = section(s), w = t.half, r = w - t.inset, ring: V[] = [[x, -w, t.bottom], [x, w, t.bottom], [x, w, t.shoulder], [x, r, t.roof], [x, -r, t.roof], [x, -w, t.shoulder]];
+  for (let i = 1; i + 1 < ring.length; i++) m.tri(ring[0]!, ring[i]!, ring[i + 1]!, s.look.door, [x - Math.sign(x), 0, 2]); m.box(Math.min(x, tip), Math.max(x, tip), .88, t.floor, t.head + .12, '#2e3236');
+}
+
 /** A driving end pointing +x, lofted from the body's own cross-section at x = base to a tip at x = base + length. */
-function nose(m: Mesh, s: Stock, base: number, lamp: 'head' | 'tail') {
+function nose(m: Mesh, s: Stock, base: number, lamp: 'head' | 'tail', far = false) {
   const t = section(s), f = s.look.face, I = s.look.interior, L = f.length, z = levels(s, [t.floor + f.maskFrom]);
   // Three stations: the body, a shoulder most of the way out, and the face. Height leans each one back in a straight line.
   const stations = [{ u: 0, w: 1, lean: 0, drop: 0 }, { u: .66, w: 1 - (1 - f.taper) * .35, lean: .4, drop: .3 }, { u: 1, w: f.taper, lean: 1, drop: 1 }];
@@ -440,7 +454,7 @@ function nose(m: Mesh, s: Stock, base: number, lamp: 'head' | 'tail') {
       const a = stations[i]!, b = stations[i + 1]!;
       for (const q of flank) {
         // On driverless trains, leave the front side window open so passengers can look out
-        if (!I.cab && q.hex === s.look.glass) continue;
+        if (!far && !I.cab && q.hex === s.look.glass) continue;
         m.quad(side(a, q.z0, k), side(b, q.z0, k), side(b, q.z1, k), side(a, q.z1, k), q.hex, from);
       }
       m.quad(side(a, t.shoulder, k), side(b, t.shoulder, k), top(b, k), top(a, k), f.surround, from);
@@ -458,7 +472,7 @@ function nose(m: Mesh, s: Stock, base: number, lamp: 'head' | 'tail') {
     for (let i = 0; i + 1 < z.length; i++) {
       const z0 = z[i]!, z1 = z[i + 1]!, h = (z0 + z1) / 2;
       const hex = h < t.floor ? (dark(h) ? f.black : f.chin) : dark(h) ? f.black : stripeAt(s, h) ?? f.surround;
-      const win = !I.cab && hex === f.black && h > t.sill && h < t.head;
+      const win = !far && !I.cab && hex === f.black && h > t.sill && h < t.head;
       const prev = out[out.length - 1];
       if (prev && prev.hex === hex && prev.win === win) prev.z1 = z1; else out.push({ z0, z1, hex, win });
     }
@@ -484,6 +498,7 @@ function nose(m: Mesh, s: Stock, base: number, lamp: 'head' | 'tail') {
     m.quad([x(tip, z0) + .03, a, z0], [x(tip, z0) + .03, b, z0], [x(tip, z1) + .03, b, z1], [x(tip, z1) + .03, a, z1], hex, from, lamp === 'head' ? 1 : .7);
   }
 
+  if (far) return;
   // Interior end finish: cab bulkhead on driver-operated trains, open front viewing saloon on driverless trains
   const Wi = t.half - t.wall;
   if (I.cab) {
@@ -510,30 +525,30 @@ function nose(m: Mesh, s: Stock, base: number, lamp: 'head' | 'tail') {
   }
 }
 
-/** One car of a type, with a cab at the end or ends that `kind` names. */
-export function buildCar(s: Stock, kind: Kind): Float32Array {
+/** One car of a type, with a cab at the end or ends that `kind` names; or, `far`, only what shows of it from a distance. */
+export function buildCar(s: Stock, kind: Kind, far = false): Float32Array {
   const m = new Mesh(), len = kind === 'mid' ? s.length : s.endLength, half = len / 2;
   const ahead = kind === 'front' || kind === 'both', behind = kind === 'back' || kind === 'both', nl = s.look.face.length;
   const x0 = behind ? -half + nl : -half + GAP / 2, x1 = ahead ? half - nl : half - GAP / 2;
-  sides(m, s, kind, x0, x1);
-  interior(m, s, kind, x0, x1);
-  shell(m, s, x0, x1);
-  if (ahead) nose(m, s, x1, 'head'); else gangway(m, s, x1, half, 1);
+  if (far) plainSides(m, s, kind, x0, x1); else { sides(m, s, kind, x0, x1); interior(m, s, kind, x0, x1); }
+  shell(m, s, x0, x1, far);
+  if (ahead) nose(m, s, x1, 'head', far); else if (far) joint(m, s, x1, half); else gangway(m, s, x1, half, 1);
   if (behind) {
     // Built facing forwards like the other, then turned end for end.
-    const start = m.a.length; nose(m, s, -x0, 'tail');
+    const start = m.a.length; nose(m, s, -x0, 'tail', far);
     for (let i = start; i < m.a.length; i += 12) { m.a[i] = -m.a[i]!; m.a[i + 4] = -m.a[i + 4]!; }
-  } else gangway(m, s, x0, -half, -1);
+  } else if (far) joint(m, s, x0, -half); else gangway(m, s, x0, -half, -1);
   return new Float32Array(m.a);
 }
 
-/** Every type in every kind, one after another, keyed `${id}:${kind}`; `first` and `count` are in vertices. */
+/** Every type in every kind, one after another, keyed `${id}:${kind}`; `first` and `count` are in vertices, and those of its look from a distance are in `far`. */
 export function buildShapes(): ShapeTable {
   const offsets = new Map<string, Shape>(), parts: Float32Array[] = [];
   let total = 0, maxVerts = 0;
   for (const s of Object.values(STOCK)) for (const kind of KINDS) {
     const mesh = buildCar(s, kind), count = mesh.length / 12;
-    offsets.set(`${s.id}:${kind}`, { first: total, count }); parts.push(mesh); total += count; maxVerts = Math.max(maxVerts, count);
+    const plain = buildCar(s, kind, true), few = plain.length / 12;
+    offsets.set(`${s.id}:${kind}`, { first: total, count, far: { first: total + count, count: few } }); parts.push(mesh, plain); total += count + few; maxVerts = Math.max(maxVerts, count);
   }
   const shapes = new Float32Array(total * 12);
   let at = 0; for (const p of parts) { shapes.set(p, at); at += p.length; }

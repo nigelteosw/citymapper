@@ -60,10 +60,12 @@ const TINT = array<vec4f, 18>(${[0, 1, 2].flatMap((k) => [0, 1, 2].flatMap((i) =
   let bar = vi / 18u; let face = vi % 18u / 6u; let q = BAR[bar]; let c = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u)[vi % 6u]; let far = c == 1u || c == 2u; let up = c >= 2u;
   // the face on top runs from its right edge to its left; those at the sides from bottom to top
   let side = select(select(1.0, -1.0, face == 2u), select(-1.0, 1.0, up), face == 0u); let z = select(select(q.z, q.w, up), q.w, face == 0u); let end = select(a, b, far); let left = vec2f(-sin(end.w), cos(end.w));
-  let w = end.xyz + vec3f(left * (q.x + side * q.y), z); let mid = normalize(vec2f(-sin(a.w) - sin(b.w), cos(a.w) + cos(b.w))); let nw = select(vec3f(mid * side, 0.0), vec3f(0.0, 0.0, 1.0), face == 0u);
+  // a rail thinner than a pixel is drawn a pixel wide and as faint as it is thin, or it would break up into dots as the view moves; its sides then add nothing
+  let mid2 = end.xyz - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz; let pixel = length(mid2) / view.px; let cover = min(1.0, 2.0 * q.y / pixel); if (cover < 0.999 && face != 0u) { return none(); }
+  let w = end.xyz + vec3f(left * (q.x + side * max(q.y, 0.5 * pixel)), z); let mid = normalize(vec2f(-sin(a.w) - sin(b.w), cos(a.w) + cos(b.w))); let nw = select(vec3f(mid * side, 0.0), vec3f(0.0, 0.0, 1.0), face == 0u);
   let rel = w - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz; let tint = TINT[bar * 2u + min(face, 1u)].rgb;
   let lit = sunlight(rel, nw) / max(scene.sun.z, 0.02); var o: O; o.pos = view.vp * vec4f(rel, 1.0); o.uv = vec2f(0.0); o.soft = 0.0;
-  o.col = finish(tint * (ambient(nw) + scene.sunCol.rgb * max(dot(nw, scene.sun.xyz), 0.0) * lit), rel); return o;
+  o.col = finish(tint * (ambient(nw) + scene.sunCol.rgb * max(dot(nw, scene.sun.xyz), 0.0) * lit), rel) * cover * smoothstep(0.15, 0.3, cover); return o;
 }
 `;
 

@@ -205,11 +205,11 @@ def init():
     DM = np.r_[[d[0] for d in G['decks']], SX['mat']]; global DI, MT, SP; DI = np.r_[np.array([d[2] for d in G['decks']], 'u4'), np.zeros(len(SX['mat']), 'u4')]; global FAR; FAR = np.r_[np.zeros(len(G['decks']), bool), SX['far']]
     MT = np.floor((G['marks'][0].mean(1) - [X0, Y0]) / TILE).astype(int); SP = list(sites.bridges(SX['named'], TERR)); D = np.concatenate([np.array([d[1] for d in G['decks']]), SX['tris']]); G['D'] = D
     DT = np.floor((D.mean(1)[:, :2] - [X0, Y0]) / TILE).astype(int)
-    PO = SX['posts']; PO = np.delete(PO, np.unique(shapely.STRtree(stations.mouths()).query(shapely.points(PO[:, :2]), predicate='dwithin', distance=1.5)[0]), 0); PI = np.concatenate([np.array(G['piers']), PO]); TR = G['trees']; TR = TR[away_from_exits(TR[:, :2])]; TR = TR[stations.Stations(B).clear(TR[:, :2])]; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
+    global MRT; MRT = stations.Stations(B, protected=sites.OWNED)
+    PO = SX['posts']; PO = np.delete(PO, np.unique(shapely.STRtree(stations.mouths()).query(shapely.points(PO[:, :2]), predicate='dwithin', distance=1.5)[0]), 0); PI = np.concatenate([np.array(G['piers']), PO]); TR = G['trees']; TR = TR[away_from_exits(TR[:, :2])]; TR = TR[MRT.clear(TR[:, :2])]; TM = np.floor((TR[:, :2] - [X0, Y0]) / TILE).astype(int)
     shapely.prepare(G['SG'])
     global ROOT_, TOP; ROOT_ = np.where(B.parent.values >= 0, B.parent.values, np.arange(len(B))); TOP = np.zeros(len(B)); np.maximum.at(TOP, ROOT_, np.where(B.keep.values, B.h.values, 0))      # the building each part belongs to, and how high that is
     global HO; HO = shapely.STRtree(G['holes'])
-    global MRT; MRT = stations.Stations(B)
     global PASS; PASS = pickle.load(open(f'{WORK}/passages.pkl', 'rb'))
     global SCHOOL, SCHOOLS; SCHOOLS = gpd.read_file(f'{WORK}/schools.gpkg'); SCHOOLS = SCHOOLS.iloc[np.argsort(SCHOOLS.area)].reset_index(drop=True); SCHOOL = shapely.STRtree(SCHOOLS.geometry.values)   # smallest grounds first
 
@@ -263,9 +263,10 @@ def bake(ij):
             k = r[1]
             if r[0] == 'shut': meta[since:] = [list(MRT.where[k])] * (len(meta) - since); continue
             since = len(meta); lead = MRT.list[k]; when = int(round(lead['ground'] * 10 + 600)) << 16
+            hi = max(0, int(round((MRT.top(k) - lead['ground']) * 10))) if MRT.parts[k] else 0
             for rgb, tr, lod in MRT.parts[k]:
                 RT.append(tr); RB += [len(bl)] * len(tr); RL += [lod] * len(tr)
-                bl.append((rgb | KIND.index('transport') << 24 | 3 << 30, rgb | 3 << 24 | 1 << 30, int(round((MRT.top(k) - lead['ground']) * 10)) | 1 << 16, when)); meta.append(None)
+                bl.append((rgb | KIND.index('transport') << 24 | 3 << 30, rgb | 3 << 24 | 1 << 30, hi | 1 << 16, when)); meta.append(None)
             continue
         b = B.iloc[r]; t = json.loads(b.t)
         own = sites.key(b.osm, b.geometry, b.blk, b.postal)

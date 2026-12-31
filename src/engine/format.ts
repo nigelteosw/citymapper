@@ -35,6 +35,10 @@ export interface Manifest {
   rail?: string;
   /** Checksum of parked.bin, if pipeline/parking.py has run. */
   parked?: string;
+  /** Checksum of life.bin, if pipeline/streetlife.ts has run: pavements and bus stops. */
+  life?: string;
+  /** Left by pipeline/unclip.ts: a checksum of the tiles as it wrote them. */
+  unclipped?: string;
 }
 export interface TileData { buildings: Uint32Array; prims: [Uint32Array, Uint32Array, Uint32Array, Uint32Array]; clusters: Uint32Array }
 

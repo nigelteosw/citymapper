@@ -3,94 +3,76 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { Facts } from '../../vendor/sg-mrt/index.js';
-import { fakePage } from '../tools/bench-canvas.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const python = fs.existsSync(`${root}.venv/bin/python`) ? `${root}.venv/bin/python` : 'python3';
 
-test('sg-mrt buildShell builds far exteriors for both above-ground and underground stations within away limits', async () => {
-  fakePage();
-  const kit = await import('../../vendor/sg-mrt/index.js');
-  const net = JSON.parse(fs.readFileSync(`${root}public/sg-mrt/data/network.json`, 'utf8'));
-  const facts: Facts = {};
-  for (const l of ['NS', 'EW', 'NE', 'CC', 'DT', 'TE', 'LRT']) {
-    facts[l] = JSON.parse(fs.readFileSync(`${root}public/sg-mrt/data/facts/${l}.json`, 'utf8'));
+const pyCleanRoomCheck = `
+import json, sys, types
+sys.path.insert(0, sys.argv[1])
+import numpy as np
+common = types.ModuleType('common')
+common.OUT, common.WORK = '/nonexistent', '/nonexistent'
+common.Terrain = lambda: (lambda x, y: 5.0)
+sys.modules['common'] = common
+import station_exteriors as se
+
+# Verify clean-room elevated & underground exterior generation without touching vendor/sg-mrt
+assert 'vendor' not in sys.modules
+T = lambda x, y: 5.0
+results = {}
+for slug in ('eunos', 'tampines', 'jurong-east', 'expo', 'canberra', 'chinese-garden', 'bukit-batok', 'gul-circle'):
+    mb = se.MeshBuilder(30000.0, 30000.0)
+    pts = [[29900.0 + i * 10.0, 30000.0, 14.0, 1] for i in range(21)]
+    route = dict(line='EW', loop=False, len=200.0, pts=pts, stops=[[100.0, 0, slug]])
+    g = dict(lrt=False, line='EW', x=30000.0, y=30000.0, z=14.0, yaw=0.0, stops=[(route, 100.0, 30000.0, 30000.0, 14.0, 0.0)])
+    se.build_elevated_group(mb, g, se.ELEVATED_STYLES[slug], T)
+    parts, arrays, _ = mb.export(0)
+    assert parts, f'{slug}: no parts'
+    assert len(parts) < 255, f'{slug}: too many parts for Renderer.away ({len(parts)})'
+    for arr in arrays:
+        assert np.isfinite(arr).all(), f'{slug}: non-finite vertices'
+    results[slug] = sum(p['count'] for p in parts)
+
+for slug in ('raffles-place', 'marina-bay', 'dhoby-ghaut', 'orchard', 'stadium', 'gardens-by-the-bay', 'bayshore', 'hougang', 'serangoon'):
+    mb = se.MeshBuilder(30000.0, 30000.0)
+    fam, pal = se.ENTRANCE_STYLE_BY_STATION[slug]
+    mouth = se.build_entrance_pavilion(mb, 30025.0, 30005.0, 5.0, 0.4, fam, pal)
+    parts, arrays, _ = mb.export(0)
+    assert parts and len(mouth) == 4, f'{slug}: invalid entrance'
+    assert len(parts) < 255, f'{slug}: too many parts ({len(parts)})'
+    for arr in arrays:
+        assert np.isfinite(arr).all(), f'{slug}: non-finite vertices'
+    results[slug] = sum(p['count'] for p in parts)
+
+print(json.dumps(results))
+`;
+
+test('clean-room station_exteriors.py builds finite elevated and underground exteriors within away limits', (t) => {
+  let out: string;
+  try {
+    out = execFileSync(python, ['-c', pyCleanRoomCheck, `${root}pipeline`], { encoding: 'utf8' });
+  } catch (e: any) {
+    if (/ModuleNotFoundError/.test(String(e.stderr))) { t.skip('python deps not installed in this environment'); return; }
+    throw e;
   }
-  kit.useLines(kit.LINES);
-  kit.useData(net, facts);
-
-  const sample = [
-    // above-ground
-    'eunos', 'tampines', 'jurong-east', 'expo', 'canberra', 'bukit-panjang',
-    // underground (pavilions, street halls, lift houses, iconic entrances)
-    'raffles-place', 'marina-bay', 'dhoby-ghaut', 'orchard', 'bayfront', 'stadium', 'bishan', 'bayshore', 'potong-pasir', 'chinatown',
-  ];
-
-  for (const slug of sample) {
-    const plan = kit.planStation(slug, net, facts);
-    const { root: meshRoot, dispose } = kit.buildShell(plan, 'far');
-    meshRoot.updateMatrixWorld(true);
-    let keptTris = 0;
-    const parts = new Set<string>();
-    meshRoot.traverse((o: any) => {
-      if (!o.isMesh || !o.geometry?.index?.count || o.material?.uniforms?.uTex?.value) return;
-      const g = o.geometry, W = o.matrixWorld.elements, P = g.attributes.position.array, C = g.attributes.aCol.array, I = g.index.array;
-      for (let i = 0; i < (o.isInstancedMesh ? o.count : 1); i++) {
-        const M = o.isInstancedMesh ? o.instanceMatrix.array.subarray(i * 16, i * 16 + 16) : null;
-        const pt = (idx: number) => {
-          let x = P[idx * 3]!, y = P[idx * 3 + 1]!, z = P[idx * 3 + 2]!;
-          for (const E of M ? [M, W] : [W]) {
-            const nx = E[0]! * x + E[4]! * y + E[8]! * z + E[12]!;
-            const ny = E[1]! * x + E[5]! * y + E[9]! * z + E[13]!;
-            const nz = E[2]! * x + E[6]! * y + E[10]! * z + E[14]!;
-            x = nx; y = ny; z = nz;
-          }
-          assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z), `${slug}: non-finite vertex`);
-          return [x, y, z] as const;
-        };
-        for (let j = 0; j < I.length; j += 3) {
-          const a = pt(I[j]!), b = pt(I[j + 1]!), c = pt(I[j + 2]!);
-          const L = Math.max(
-            Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]),
-            Math.hypot(b[0] - c[0], b[1] - c[1], b[2] - c[2]),
-            Math.hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]),
-          );
-          if (L < 0.25) continue;
-          keptTris++;
-          const lod = L > 25 ? 40 : L > 8 ? 12 : L > 2.5 ? 4 : 1.5;
-          const v = I[j]! * 4;
-          const rgb = ((C[v]! & 0xf8) << 16) | ((C[v + 1]! & 0xf8) << 8) | (C[v + 2]! & 0xf8);
-          parts.add(`${rgb}:${lod}`);
-        }
-      }
-    });
-    dispose();
-    assert.ok(keptTris > 0, `${slug}: expected exterior shell triangles`);
-    assert.ok(parts.size < 255, `${slug}: parts (${parts.size}) must fit in Renderer.away 8-bit count`);
+  const r = JSON.parse(out) as Record<string, number>;
+  assert.ok(Object.keys(r).length >= 17);
+  for (const [slug, tris] of Object.entries(r)) {
+    assert.ok(tris > 20, `${slug} should have exterior triangles, got ${tris}`);
   }
 });
 
-const pyCheck = `
+const pyStationsCheck = `
 import json, sys, types
 sys.path.insert(0, sys.argv[1])
 import numpy as np, pandas as pd, shapely
-# stub common to avoid rasterio dependency in isolated unit test
 common = types.ModuleType('common')
 common.NX, common.NY, common.TILE, common.WORK, common.X0, common.Y0 = 60, 42, 1000, '/nonexistent', 0, 14000
 common.to_wgs = types.SimpleNamespace(transform=lambda x, y: (103.85, 1.30))
 sys.modules['common'] = common
 import stations
 
-# Synthetic buildings around a station at (30000, 30000):
-# 0: station footprint (transport)
-# 1: elevated upper roof building:part of station (base=8, parent=0)
-# 2: small underground entrance pavilion building (other, lod 1.5 shell over it)
-# 3: lift house building at lift exit (other)
-# 4: adjacent commercial mall (must NOT be removed)
-# 5: roof part belonging to commercial mall (parent=4, must NOT be removed)
-# 6: nearby bus interchange (transport, amenity=bus_station, must NOT be removed)
-# 7: protected landmark (other, osm=w999, must NOT be removed)
 B = pd.DataFrame([
     dict(geometry=shapely.box(29980, 29990, 30020, 30010), keep=True, base=0.0, h=14.0, kind='transport', parent=-1, osm='w1', t=json.dumps({'building': 'train_station'})),
     dict(geometry=shapely.box(29985, 29992, 30015, 30008), keep=True, base=8.0, h=16.0, kind='roof', parent=0, osm='w2', t=json.dumps({'building:part': 'roof'})),
@@ -102,8 +84,6 @@ B = pd.DataFrame([
     dict(geometry=shapely.box(29982, 29992, 29990, 30000), keep=True, base=0.0, h=12.0, kind='other', parent=-1, osm='w999', t=json.dumps({'name': 'Landmark'})),
 ])
 
-# Shell triangles relative to station origin (30000, 30000):
-# Main station roof + small entrance pavilion (edge 2m -> lod 1.5)
 tris = np.array([
     [[-18, -8, 12], [18, -8, 12], [18, 8, 12]],
     [[-18, -8, 12], [18, 8, 12], [-18, 8, 12]],
@@ -127,7 +107,7 @@ print(json.dumps(dict(gone=sorted(S.gone), of=S.of)))
 test('pipeline/stations.py removes overlapping station buildings, elevated parts, and entrance/lift buildings without removing malls or landmarks', (t) => {
   let out: string;
   try {
-    out = execFileSync(python, ['-c', pyCheck, `${root}pipeline`], { encoding: 'utf8' });
+    out = execFileSync(python, ['-c', pyStationsCheck, `${root}pipeline`], { encoding: 'utf8' });
   } catch (e: any) {
     if (/ModuleNotFoundError/.test(String(e.stderr))) { t.skip('python geo deps not installed in this environment'); return; }
     throw e;

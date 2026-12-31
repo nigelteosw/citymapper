@@ -25,6 +25,9 @@ const L: Record<string, [number, number, number, number, number]> = {
   Capitol_Building: [103.85154, 1.29362, 140, 280, 16], Capitol_Theatre: [103.85119, 1.29350, 110, 330, 12],
   Capitol_Singapore: [103.85106, 1.29302, 210, 270, 20], Suntec_Convention: [103.85724, 1.29350, 360, 50, 22],
   Peranakan_Museum: [103.84910, 1.29428, 95, 30, 22], Marina_Barrage: [103.87047, 1.28069, 480, 125, 28],
+  East_Coast_Lagoon_Food_Village: [103.9348, 1.3068, 180, 235, 28],
+  East_Coast_Lagoon_Close: [103.9350, 1.3068, 110, 210, 24],
+  East_Coast_Lagoon: [103.9327, 1.3065, 290, 250, 26],
 };
 const svy = (lon: number, lat: number) => execFileSync('.venv/bin/python', ['-c', `from pyproj import Transformer as T;print(*T.from_crs(4326,3414,always_xy=True).transform(${lon},${lat}))`], { encoding: 'utf8' }).trim().split(' ').map(Number);
 const b = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, args: ['--enable-unsafe-webgpu', '--use-angle=metal'], defaultViewport: { width: 720, height: 600, deviceScaleFactor: 1.5 } });

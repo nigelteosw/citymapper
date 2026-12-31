@@ -10,7 +10,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { crc32, gunzipSync, gzipSync } from 'node:zlib';
 import type { RailData, Route } from '../src/rail/rail.ts';
 import { mapOf, plain, plan as lay, settle } from '../src/rail/station/refit.ts';
 import { sampleTrack, type TrackSample } from '../src/rail/track.ts';
@@ -122,11 +122,17 @@ export function bores(data: RailData, plans: { station: number; plan: StationPla
   return { 'stations placed': under.length, 'points shared': shared, 'places still near': left, 'steepest %': Math.round(steep[0]! * 1000) / 10, 'steeper than 4%': steep.filter((v) => v > .04).length };
 }
 
+/** Names rail.bin by its checksum in the manifest. Browsers keep the file under that name, so without a new one they would go on using the old tracks. */
+const seal = (dir: string, write: boolean) => {
+  const at = path.join(dir, 'manifest.json'), m = JSON.parse(fs.readFileSync(at, 'utf8')) as { rail?: string }, sum = (crc32(fs.readFileSync(path.join(dir, 'rail.bin'))) >>> 0).toString(16).padStart(8, '0'); if (m.rail === sum) return true;
+  if (write) { m.rail = sum; fs.writeFileSync(at + '.next', JSON.stringify(m)); fs.renameSync(at + '.next', at); } return false;
+};
+
 if (import.meta.main) {
   const args = process.argv.slice(2), dir = args.find((a) => !a.startsWith('--')) ?? new URL('../public/city', import.meta.url).pathname, file = path.join(dir, 'rail.bin'); process.chdir(new URL('..', import.meta.url).pathname);
-  const raw = fs.readFileSync(file), zipped = raw[0] === 31, data = JSON.parse((zipped ? gunzipSync(raw) : raw).toString()) as RailData & { laid?: number }; if (args.includes('--laid')) process.exit(data.laid ? 0 : 1); if (data.laid && !args.includes('--again')) { console.log('nothing to do'); process.exit(0); } const { load } = await import('../test/tools/stationdata.ts'), { kit, net, facts, ground } = await load();
+  const raw = fs.readFileSync(file), zipped = raw[0] === 31, data = JSON.parse((zipped ? gunzipSync(raw) : raw).toString()) as RailData & { laid?: number }; if (args.includes('--laid')) process.exit(data.laid && seal(dir, false) ? 0 : 1); if (data.laid && !args.includes('--again')) { console.log(seal(dir, true) ? 'nothing to do' : 'laid already; named anew in the manifest'); process.exit(0); } const { load } = await import('../test/tools/stationdata.ts'), { kit, net, facts, ground } = await load();
   const plans = Object.keys(net.stations).flatMap((slug) => { const station = data.stations.findIndex((s) => plain(s.name) === plain(slug)); return station < 0 ? [] : [{ station, plan: lay(kit, net, facts, slug, data.routes, ground).plan }]; });
   const cut = unfold(data), done = { ...bores(data, plans, ground), 'services cut to their way out': cut }; data.laid = 1;
   console.log(done);
-  if (!args.includes('--dry')) { const out = Buffer.from(JSON.stringify(data)); fs.writeFileSync(file + '.next', zipped ? gzipSync(out, { level: 9 }) : out); fs.renameSync(file + '.next', file); }
+  if (!args.includes('--dry')) { const out = Buffer.from(JSON.stringify(data)); fs.writeFileSync(file + '.next', zipped ? gzipSync(out, { level: 9 }) : out); fs.renameSync(file + '.next', file); seal(dir, true); }
 }

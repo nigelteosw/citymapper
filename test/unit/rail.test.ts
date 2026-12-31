@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
+import { crc32, gunzipSync } from 'node:zlib';
 import { stationShells } from '../../src/rail/stations.ts';
 import type { RailData } from '../../src/rail/rail.ts';
 import { test } from 'node:test';
@@ -311,4 +311,9 @@ test('no platform at any station comes into a train\'s way', (t) => {
     }
   }
   assert.deepEqual([...new Set(bad)], []);
+});
+
+test('the manifest names the rail data by its own checksum, so that browsers fetch it again when it changes', () => {
+  const dir = new URL('../../public/city/', import.meta.url), sum = (crc32(readFileSync(new URL('rail.bin', dir))) >>> 0).toString(16).padStart(8, '0');
+  assert.equal((JSON.parse(readFileSync(new URL('manifest.json', dir), 'utf8')) as { rail: string }).rail, sum);
 });

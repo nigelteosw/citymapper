@@ -21,7 +21,7 @@ The rail layer is always on, and is fetched once the first view is complete. It 
 
 ## Tunnels
 
-`pipeline/bores.ts`, the last step of the data build, re-lays the buried tracks in `rail.bin`: at the platforms' own depths, on even slopes between them, one geometry for services that share a track, and at least 6 m between the middles of two tunnels, beside or above each other. It also notes on which side of the train each buried platform lies. `node pipeline/bores.ts --laid` tells whether it has run.
+`pipeline/bores.ts`, the last step of the data build, re-lays the buried tracks in `rail.bin`: at the platforms' own depths, on even slopes between them, one geometry for services that share a track, and at least 6 m between the middles of two tunnels, beside or above each other. It also notes on which side of the train each buried platform lies. It names the new file by its checksum in the manifest, so that browsers that kept the old one fetch it again. `node pipeline/bores.ts --laid` tells whether all that has been done.
 
 `src/rail/tunnels.ts` builds the tunnels round the viewer: a round lining with walkway, cables, third rail (an overhead wire on the North East Line) and a lamp every 12 m; a box where two tracks lie too near for a lining each. At the station that is open, each tunnel turns into the shape of the station's own trough (`troughs` in `refit.ts`) and ends at its rim. `node test/tools/leaks.ts [station]` looks out all round from the tracks near each platform and reports where nothing is met.
 

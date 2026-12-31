@@ -12,6 +12,7 @@ import sites
 from buildings.kit.bridge import runs
 from roads import passages
 from common import *
+from decor import CITY as DECOR
 
 T = Terrain()
 CANOPY, STEEL, PANEL, ADVERT, RAIL, TREAD, SIGN, DECK, SIDE = 38, 39, 40, 41, 42, 43, 44, 35, 37
@@ -323,11 +324,12 @@ for c, k, roof, taken in zip(xy, near, S.BUS_ROOF_NUM.astype(str), S.geometry.va
     kerb = c - n * 1.35; pole = kerb + d * 5.6
     posts.append((*pole, .05, z - .3, z + 3.)); box(SIGN, pole + d * .3, d, .3, .03, z + 2.3, z + 3.)
     if roof in ('0', 'NIL', 'None', 'nan', '') or len(roofs.query(shapely.Point(c).buffer(2), predicate='intersects')): continue
-    ns += 1; slab(PANEL, np.array([c - d * 5, c + d * 5]), np.array([z + .12] * 2), 1.5, .3)
-    slab(CANOPY, np.array([c - d * 5.2, c + d * 5.2]), np.array([z + 2.85] * 2), 1.75, .22, SIGN)
-    for v in (-4.6, -1.5, 1.5, 4.6): posts.append((*(c + d * v + n * 1.1), .08, z, z + 2.7))
+    SH, AD = DECOR['shelter'], DECOR['shelter']['advert']
+    ns += 1; slab(PANEL, np.array([c - d * SH['length'] / 2, c + d * SH['length'] / 2]), np.array([z + .12] * 2), SH['halfWidth'], .3)
+    slab(CANOPY, np.array([c - d * (SH['length'] / 2 + .2), c + d * (SH['length'] / 2 + .2)]), np.array([z + SH['roofHeight']] * 2), SH['canopyHalfWidth'], SH['roofThickness'], SIGN)
+    for v in (-4.6, -1.5, 1.5, 4.6): posts.append((*(c + d * v + n * 1.1), SH['postRadius'], z, z + SH['postHeight']))
     for v in (-2.9, .1): box(STEEL, c + d * v + n * .65, d, 1.2, .2, z + .5, z + .58); [posts.append((*(c + d * (v + w) + n * .65), .05, z, z + .5)) for w in (-.9, .9)]
-    box(ADVERT, c + d * 3.6 + n * .1, n, .75, .09, z + .3, z + 2.3)
+    box(ADVERT, c + d * AD['along'] + n * AD['across'], n, AD['halfLong'], AD['halfThick'], z + AD['bottom'], z + AD['top'])
     box(PANEL, c + d * -1.5 + n * 1.12, d, 3., .03, z + .9, z + 2.1)
 print('bus stops', len(S), 'with shelter', ns)
 

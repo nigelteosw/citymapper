@@ -157,4 +157,8 @@ Window colour is chosen per development in `pipeline/lights.py`: homes and hotel
 
 `pipeline/walkways.py` builds footbridges, stairs and covered walkways from OSM lines, and bus stops from LTA points turned to face the nearest road. Positions are mapped; sizes are standard ones (5.7 m clearance, 10 m shelter). Bridges get a roof only where OSM tags one.
 
+All street objects share one catalogue in `src/decor/objects.json`: city lamps, traffic signals, tunnel exit signs, bus shelters and surface colours, and station street furniture and street-level signs. `src/decor/street.ts` resolves catalogue entries and seeded procedural variants for station objects (`streetObject` in `vendor/sg-mrt/js/parts/street.js`, `streetSign` in `sign-street.js`) and the pipeline reads the same file for the baked street primitives, so a dimension or palette changes in one place.
+
+Every advert in the map — station wall panels, platform-door panels, the station bus stop and the baked bus-shelter panels — is drawn by `src/decor/adverts.ts`. A seed picks one of the invented local brands, palettes, layouts and vector motifs in the catalogue; `paintAdvert` paints it onto a canvas for any panel shape, and the city shader uses a matching WGSL procedural poster for the baked shelter panels. The old hard-coded advert lists are gone.
+
 Façades are drawn in `src/engine/shaders.ts` by building type and age: openings are ray-shifted to give real depth without geometry. Window layout, HDB accent colours, balconies, shopfronts, rooftop plant rooms and untagged house roofs are typical, not surveyed.

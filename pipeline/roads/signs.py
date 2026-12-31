@@ -3,9 +3,10 @@ import pickle
 import numpy as np
 import osmium
 from roads import bores
+from decor import CITY as DECOR
 from common import *
 
-AHEAD, LOW, TALL, GAP = 400., 4.65, 1.2, 140.      # first sign (m before the exit), height of the lower edge over the road, height of the sign, least distance between two
+AHEAD, LOW, TALL, GAP = 400., 4.65, DECOR['sign']['tall'], 140.      # first sign (m before the exit), height of the lower edge over the road, height of the sign, least distance between two
 TOWNS = {'Changi', 'Tuas', 'City', 'Woodlands', 'Jurong', 'Ang Mo Kio', 'Punggol', 'Tampines', 'Marina'}
 
 

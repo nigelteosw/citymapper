@@ -3,18 +3,19 @@ import { columns } from '../engine/columns.ts';
 import type { Layer, Renderer, Way } from '../engine/renderer.ts';
 import { SIMPLE } from '../engine/simple.ts';
 import { CLEAR, CROSS, GO, MAN, MAN_END, RED, STAGGER, TURN, WALK } from './times.ts';
+import { SIGNAL_SPEC } from '../decor/street.ts';
 
 const MAGIC = 0x31474953, CELL = 250, WORDS = 4;
 /** How far off (m) posts and heads are drawn, and what they show. */
-const POSTS = 700, SHOWN = 1400;
+const POSTS = SIGNAL_SPEC.distances.posts, SHOWN = SIGNAL_SPEC.distances.shown;
 
 const SHADER = SIMPLE + /* wgsl */`
 @group(0) @binding(4) var<storage, read> heads: array<vec4u>;
 @group(0) @binding(5) var<uniform> clock: vec4f;
 const CORNER = array<vec2f, 6>(vec2f(-1, 0), vec2f(1, 0), vec2f(1, 1), vec2f(-1, 0), vec2f(1, 1), vec2f(-1, 1));
 // by kind: on a post, over the road, for walkers, a set of arrows, a single arrow
-const HIGH = array<f32, 5>(3.0, 5.9, 2.45, 3.0, 2.72);                   // middle of the head
-const HALF = array<vec2f, 5>(vec2f(0.19, 0.5), vec2f(0.24, 0.6), vec2f(0.17, 0.33), vec2f(0.19, 0.5), vec2f(0.19, 0.2));
+const HIGH = array<f32, 5>(${SIGNAL_SPEC.high.map((v) => v.toFixed(2)).join(', ')});                   // middle of the head
+const HALF = array<vec2f, 5>(${SIGNAL_SPEC.half.map(([a, b]) => `vec2f(${a.toFixed(2)}, ${b.toFixed(2)})`).join(', ')});
 struct Head { foot: vec3f, at: vec3f, to: vec2f, kind: u32, arm: f32, lamp: u32, code: u32 }
 fn head(ii: u32) -> Head {
   let w = heads[ii]; var h: Head; h.kind = (w.z >> 24u) & 7u; let g = f32((w.z >> 16u) & 255u) / 128.0 * 3.14159265; h.to = vec2f(cos(g), sin(g)); h.arm = f32(i32(w.w << 24u) >> 24u) * 0.25; h.lamp = (w.w >> 8u) & 0xffffu; h.code = w.w >> 24u;
@@ -41,17 +42,17 @@ fn shade(n: vec3f, base: vec3f, p: vec3f, lit: f32) -> vec3f { return finish(bas
   let h = head(ii); let d = length(h.foot); let fade = 1.0 - smoothstep(${POSTS * .65}, ${POSTS}.0, d); if (fade <= 0.0) { return none(); }
   let lit = sunlight(h.at, vec3f(0, 0, 1)) / max(scene.sun.z, 0.02); let k = CORNER[vi % 6u]; let part = vi / 6u; var o: O; o.soft = 0.0; o.uv = vec2f(0.0);
   if (part < 2u) {
-    let tall = select(HIGH[h.kind] + 0.55, 6.6, h.kind == 1u); var a = h.foot; var b = h.foot + vec3f(0.0, 0.0, tall); var r = select(0.055, 0.1, h.kind == 1u);
-    if (part == 1u) { if (h.kind != 1u) { return none(); } a = b; b = vec3f(h.at.xy, a.z); r = 0.06; }
+    let tall = select(HIGH[h.kind] + 0.55, 6.6, h.kind == 1u); var a = h.foot; var b = h.foot + vec3f(0.0, 0.0, tall); var r = select(${SIGNAL_SPEC.postRadius.toFixed(3)}, ${SIGNAL_SPEC.overheadRadius.toFixed(1)}, h.kind == 1u);
+    if (part == 1u) { if (h.kind != 1u) { return none(); } a = b; b = vec3f(h.at.xy, a.z); r = ${SIGNAL_SPEC.armRadius.toFixed(2)}; }
     let p = mix(a, b, k.y); let side = normalize(cross(b - a, p)); let wide = max(r, 0.55 * length(p) / view.px); let n = normalize(vec3f(-normalize(p).xy, 0.35));
-    let cover = clamp(r / wide, 0.0, 1.0) * fade; o.pos = view.vp * vec4f(p + side * k.x * wide, 1.0); o.col = vec4f(shade(n, hex(0x8d9496u), p, lit) * cover, cover); return o;
+    let cover = clamp(r / wide, 0.0, 1.0) * fade; o.pos = view.vp * vec4f(p + side * k.x * wide, 1.0); o.col = vec4f(shade(n, hex(0x${SIGNAL_SPEC.post.slice(1)}u), p, lit) * cover, cover); return o;
   }
   // front, back, two sides, top
   let f = part - 2u; let s = HALF[h.kind]; let x = vec3f(h.to, 0.0); let y = vec3f(-h.to.y, h.to.x, 0.0); let z = vec3f(0.0, 0.0, 1.0); let u = k.x; let v = k.y * 2.0 - 1.0; var q: vec3f; var n: vec3f;
-  if (f == 0u) { n = -x; q = y * u * s.x + z * v * s.y - x * 0.11; } else if (f == 1u) { n = x; q = y * u * s.x + z * v * s.y + x * 0.11; }
-  else if (f == 2u) { n = y; q = y * s.x + x * u * 0.11 + z * v * s.y; } else if (f == 3u) { n = -y; q = -y * s.x + x * u * 0.11 + z * v * s.y; } else { n = z; q = z * s.y + y * u * s.x + x * v * 0.11; }
+  if (f == 0u) { n = -x; q = y * u * s.x + z * v * s.y - x * ${SIGNAL_SPEC.headHalf}; } else if (f == 1u) { n = x; q = y * u * s.x + z * v * s.y + x * ${SIGNAL_SPEC.headHalf}; }
+  else if (f == 2u) { n = y; q = y * s.x + x * u * ${SIGNAL_SPEC.headHalf} + z * v * s.y; } else if (f == 3u) { n = -y; q = -y * s.x + x * u * ${SIGNAL_SPEC.headHalf} + z * v * s.y; } else { n = z; q = z * s.y + y * u * s.x + x * v * ${SIGNAL_SPEC.headHalf}; }
   let p = h.at + q; if (dot(n, p) >= 0.0) { return none(); }
-  o.pos = view.vp * vec4f(p, 1.0); o.col = vec4f(shade(n, hex(0x1d2123u), p, lit) * fade, fade); return o;
+  o.pos = view.vp * vec4f(p, 1.0); o.col = vec4f(shade(n, hex(0x${SIGNAL_SPEC.head.slice(1)}u), p, lit) * fade, fade); return o;
 }
 const LAMP = array<vec3f, 4>(vec3f(0.03), vec3f(1.0, 0.07, 0.04), vec3f(1.0, 0.5, 0.03), vec3f(0.05, 0.95, 0.42));
 /** The lamps, seen from in front: the one that is lit, and close by the dark ones as well. A lit one never gets smaller than a pixel or so. */
@@ -60,7 +61,7 @@ const LAMP = array<vec3f, 4>(vec3f(0.03), vec3f(1.0, 0.07, 0.04), vec3f(1.0, 0.5
   let row = vi / 6u; let now = shows(h); let k = CORNER[vi % 6u] * vec2f(1.0, 2.0) - vec2f(0.0, 1.0); var is = row + 1u; var up = 0.32 - 0.32 * f32(row);
   if (h.kind == 1u) { up *= 1.2; } if (h.kind == 2u) { if (row == 1u) { return none(); } up = select(-0.16, 0.16, row == 0u); } if (h.kind == 4u) { if (row != 2u) { return none(); } up = 0.0; }
   let on = is == now; if (!on && d > 90.0) { return none(); }
-  let r = select(0.125, 0.155, h.kind == 1u); let size = select(r, max(r, 0.9 * d / view.px), on); let p = h.at + vec3f(-h.to * 0.125, up) + vec3f(vec2f(-h.to.y, h.to.x) * k.x, k.y) * size;
+  let r = select(0.125, 0.155, h.kind == 1u); let size = select(r, max(r, 0.9 * d / view.px), on); let p = h.at + vec3f(-h.to * ${SIGNAL_SPEC.lampOffset}, up) + vec3f(vec2f(-h.to.y, h.to.x) * k.x, k.y) * size;
   var o: O; o.pos = view.vp * vec4f(p, 1.0); o.pos.z *= 1.0004; o.uv = k; o.soft = 0.0; let fade = (1.0 - smoothstep(${SHOWN * .6}.0, ${SHOWN}.0, d)) * smoothstep(0.06, 0.2, front);
   if (on) { let c = LAMP[is] * mix(1.9, 2.6, scene.night) * fade; o.col = vec4f(c, 0.75 * fade); } else { o.col = vec4f(LAMP[is] * 0.05, 0.3) * (1.0 - smoothstep(50.0, 90.0, d)); }
   return o;

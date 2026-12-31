@@ -2,15 +2,16 @@ import type { Camera } from '../view/camera.ts';
 import type { Layer, Renderer, Way } from '../engine/renderer.ts';
 import { columns } from '../engine/columns.ts';
 import { SIMPLE } from '../engine/simple.ts';
+import { LAMP_SPEC } from '../decor/street.ts';
 
 const MAGIC = 0x31504d4c, CELL = 500, WORDS = 3;
 /** How far off (m) posts are drawn, the pool of light under each, and the light itself: from high up, those are what draws the road network at night. */
-const POSTS = 1500, POOLS = 2600, LIGHTS = 90000;
+const { posts: POSTS, pools: POOLS, lights: LIGHTS } = LAMP_SPEC.distances;
 
 const SHADER = SIMPLE + /* wgsl */`
 @group(0) @binding(4) var<storage, read> lamps: array<u32>;
-// by nearest road: service, local, main, expressway
-const TALL = array<f32, 4>(6.0, 8.5, 10.2, 12.0); const ARM = array<f32, 4>(0.7, 1.4, 1.9, 2.4);
+// by nearest road: service, local, main, expressway; heights and arms from the unified street catalogue
+const TALL = array<f32, ${LAMP_SPEC.heights.length}>(${LAMP_SPEC.heights.map((v) => v.toFixed(1)).join(', ')}); const ARM = array<f32, ${LAMP_SPEC.arms.length}>(${LAMP_SPEC.arms.map((v) => v.toFixed(1)).join(', ')});
 const CORNER = array<vec2f, 6>(vec2f(-1, 0), vec2f(1, 0), vec2f(1, 1), vec2f(-1, 0), vec2f(1, 1), vec2f(-1, 1));
 struct Lamp { foot: vec3f, arm: vec2f, tall: f32 }
 fn lamp(ii: u32) -> Lamp {
@@ -21,10 +22,10 @@ fn lamp(ii: u32) -> Lamp {
 @vertex fn vsPost(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> O {
   let l = lamp(ii); let d = length(l.foot); let fade = 1.0 - smoothstep(${POSTS * .6}.0, ${POSTS}.0, d); if (fade <= 0.0) { return none(); }
   let k = CORNER[vi % 6u]; let part = vi / 6u; let top = l.foot + vec3f(0.0, 0.0, l.tall); let tip = top + vec3f(l.arm, 0.35);
-  var a = l.foot; var b = top; var r = mix(0.1, 0.055, k.y);
-  if (part == 1u) { a = top; b = tip; r = 0.045; } if (part == 2u) { b = tip + vec3f(normalize(l.arm) * 0.35, 0.0); a = tip - vec3f(normalize(l.arm) * 0.35, 0.0); r = 0.13; }
+  var a = l.foot; var b = top; var r = mix(${LAMP_SPEC.footRadius.toFixed(3)}, ${LAMP_SPEC.topRadius.toFixed(3)}, k.y);
+  if (part == 1u) { a = top; b = tip; r = ${LAMP_SPEC.armRadius.toFixed(3)}; } if (part == 2u) { b = tip + vec3f(normalize(l.arm) * 0.35, 0.0); a = tip - vec3f(normalize(l.arm) * 0.35, 0.0); r = 0.13; }
   let p = mix(a, b, k.y); let side = normalize(cross(b - a, p)); let wide = max(r, 0.55 * length(p) / view.px);
-  let n = normalize(vec3f(-normalize(p).xy, 0.35)); let base = select(hex(0x9aa1a3u), hex(0xc4c8c8u), part == 2u); let lit = sunlight(top, vec3f(0, 0, 1)) / max(scene.sun.z, 0.02);
+  let n = normalize(vec3f(-normalize(p).xy, 0.35)); let base = select(hex(0x${LAMP_SPEC.post.slice(1)}u), hex(0x${LAMP_SPEC.lantern.slice(1)}u), part == 2u); let lit = sunlight(top, vec3f(0, 0, 1)) / max(scene.sun.z, 0.02);
   var o: O; o.pos = view.vp * vec4f(p + side * k.x * wide, 1.0); o.soft = 0.0; o.uv = vec2f(0.0);
   let c = finish(base * (ambient(n) + scene.sunCol.rgb * (0.25 + 0.5 * max(dot(n, scene.sun.xyz), 0.0)) * lit) + vec3f(1.2, 1.05, 0.75) * select(0.0, scene.night, part == 2u), p); let cover = clamp(r / wide, 0.0, 1.0) * fade; o.col = vec4f(c.rgb * cover, cover); return o;
 }
@@ -33,7 +34,7 @@ fn lamp(ii: u32) -> Lamp {
   let l = lamp(ii); let d = length(l.foot); let fade = scene.night; let k = CORNER[vi % 6u] * vec2f(1.0, 2.0) - vec2f(0.0, 1.0); var o: O; o.soft = 0.0; o.uv = k;
   if (vi < 6u) {
     let near = 1.0 - smoothstep(1200.0, ${POOLS}.0, d); if (near * fade <= 0.0) { return none(); }
-    let p = l.foot + vec3f(l.arm * 1.6 + k * l.tall * 1.15, 0.3); o.pos = view.vp * vec4f(p, 1.0);
+    let p = l.foot + vec3f(l.arm * 1.6 + k * l.tall * 1.15, ${LAMP_SPEC.lanternTip}); o.pos = view.vp * vec4f(p, 1.0);
     let q = length(p); o.pos.z *= q / max(q - 3.0, q * 0.5);                      // reaches 3 m nearer, so that it lies on bumpy ground and on passing roofs alike
     o.col = vec4f(vec3f(0.30, 0.235, 0.14) * near * fade, 0.0); return o;
   }

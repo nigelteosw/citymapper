@@ -1,5 +1,7 @@
 import { FACADES, SKIN_FIELDS } from './facades.ts';
 import { BAY } from './bay.ts';
+import { cityMaterialsWGSL } from '../decor/street.ts';
+import { advertWGSL } from '../decor/adverts.ts';
 
 export const COMMON = /* wgsl */`
 /** camFloor: whole metres of the eye (xy); how much of the detail in buildings and ground (z), and in trees (w), is worth drawing: 1 is all that could show. */
@@ -397,6 +399,7 @@ fn band(x: f32, a: f32, b: f32, w: f32) -> f32 {
 
 const SEA = vec3f(0.061, 0.207, 0.284); const POND = vec3f(0.075, 0.245, 0.205);
 struct Surf { col: vec3f, glow: vec3f, gloss: f32, shade: f32, bump: f32 }
+${advertWGSL()}
 /** Coverage of the box lo..hi at p, softened by the pixel footprint w. */
 fn inbox(p: vec2f, lo: vec2f, hi: vec2f, w: vec2f) -> f32 {
   let q = clamp((min(p - lo, hi - p)) / max(w, vec2f(1e-3)) + 0.5, vec2f(0.0), vec2f(1.0)); return q.x * q.y;
@@ -604,6 +607,7 @@ fn treelight(part: u32, p: vec2f, up: f32, z: f32) -> vec3f {
     if (v.id >= scene.selected && v.id < scene.selectedEnd) { c = mix(c, hex(0xff7a1au), 0.65); }
   } else {
     var s = surface(v.mat, v.uv, v.rel); if (v.mat >= 32u && v.mat <= 36u && v.id != 0u) { s = paint(s, v, fw); }
+    if (v.mat == 41u) { s = advertSurface(v.uv + 30000.0, v.rel.z + scene.eyeZ, n); }
     c = s.col; glow = s.glow;
   }
   if (v.mat >= 46u || (v.mat >= 32u && v.mat <= 36u && (v.id & 0x8000000u) != 0u)) {      // inside a tunnel no daylight counts, only its own lamps
@@ -624,8 +628,7 @@ fn noise(p: vec2f) -> f32 {
 /** Lamplight on a road. It takes over from the separate pools of light as those grow too small to see. */
 fn streetlight(rel: vec3f) -> f32 { if (!NIGHT) { return 0.0; } return mix(0.055, 0.2, smoothstep(600.0, 3500.0, length(rel))) * scene.night; }
 fn surface(m: u32, p: vec2f, rel: vec3f) -> Surf {
-  var t = array<u32, 51>(0u, 0xcfcabdu, 0xb9bdaeu, 0x869e60u, 0x7a985au, 0x44633au, 0xe3d6b2u, 0x93b56cu, 0x8fa07au, 0xc3c1bbu, 0x7fae84u, 0x5f93a8u, 0x7cc7d8u, 0x77797bu, 0x8c8e8eu, 0xd9d4c8u, 0x8f9091u, 0x74767au, 0x65686cu, 0x5a5d62u, 0x8f8a84u,
-    0x80985bu, 0u, 0x4f8a80u, 0x8b8a66u, 0x65686cu, 0x65686cu, 0x74767au, 0x65686cu, 0x5a5d62u, 0x8f9091u, 0u, 0x5a5d62u, 0x65686cu, 0x74767au, 0xd3cfc5u, 0x9a958eu, 0xb5b2aau, 0xc9d0cdu, 0x5e6468u, 0xd6d3cbu, 0x7fa3b8u, 0x7d8a86u, 0xb3aea4u, 0x5a7f96u, 0xd6d3ccu, 0x9c9a94u, 0xc9c6bcu, 0x5d6064u, 0xfff6e4u, 0x9b9b97u);
+  var t = ${cityMaterialsWGSL()};
   var s: Surf; s.col = hex(t[min(m, 49u)]); s.gloss = 0.0;
   let far = clamp(length(rel) / 6000.0, 0.0, 1.0);
   if (m == 24u) { s.col = mix(hex(0x9a8f70u), hex(0x66794au), smoothstep(0.35, 0.65, mix(noise(p * 0.045), 0.5, far * 0.6))); s.gloss = 0.35; }

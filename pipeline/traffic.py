@@ -19,6 +19,7 @@ from scipy.sparse.linalg import splu
 from roads import bores, signs
 from roads.posts import Roadside
 from common import *
+from decor import CITY as DECOR
 
 LIMIT = dict(motorway=90, trunk=70, motorway_link=50, trunk_link=50, primary=60, secondary=60)      # km/h where OSM has none; 50 elsewhere, the general limit
 CLS = dict(minor=0, major=1, express=2)
@@ -457,7 +458,7 @@ def feet(p, N, lines, tree):
     return z, turn, size, on
 
 
-PARAPET, TALL = 1., [6., 8.5, 10.2, 12.]              # TALL: lamps by class of road, as in src/street/lamps.ts
+PARAPET, TALL = 1., list(DECOR['lamp']['heights'])      # TALL: lamps by class of road, from the shared street catalogue
 
 
 def network():

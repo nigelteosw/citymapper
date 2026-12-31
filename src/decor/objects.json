@@ -1,0 +1,569 @@
+{
+  "adverts": {
+    "palettes": [
+      [
+        "#0c3b3a",
+        "#f7e8c3",
+        "#f2a93b",
+        "#79c9b8"
+      ],
+      [
+        "#e4572e",
+        "#fff4df",
+        "#f6c453",
+        "#2f4b40"
+      ],
+      [
+        "#1b3a6b",
+        "#f2c14e",
+        "#f78154",
+        "#9ad5ca"
+      ],
+      [
+        "#f0e4cc",
+        "#1e4d3a",
+        "#c94c38",
+        "#d6a14b"
+      ],
+      [
+        "#b3202c",
+        "#ffe1a8",
+        "#3f7d4e",
+        "#f3c969"
+      ],
+      [
+        "#f6f2e9",
+        "#1d4fa3",
+        "#d9502f",
+        "#e8c547"
+      ],
+      [
+        "#17362f",
+        "#e9c46a",
+        "#e76f51",
+        "#8ab17d"
+      ],
+      [
+        "#f3b8c4",
+        "#6d1f3d",
+        "#f28f3b",
+        "#2a6f6f"
+      ],
+      [
+        "#20242a",
+        "#ffb347",
+        "#ff6b4a",
+        "#5ec2b7"
+      ],
+      [
+        "#d9ecf7",
+        "#b23a2a",
+        "#1e6a8a",
+        "#f2a93b"
+      ],
+      [
+        "#3a2d4f",
+        "#f6e7b0",
+        "#e86a58",
+        "#8fc1b5"
+      ],
+      [
+        "#0f5b63",
+        "#f7f1e3",
+        "#f4a261",
+        "#84c7bd"
+      ],
+      [
+        "#efe3d0",
+        "#3a2a20",
+        "#7a9e4f",
+        "#d96c3b"
+      ],
+      [
+        "#2b4a3f",
+        "#f2e8c9",
+        "#e9b44c",
+        "#c8553d"
+      ],
+      [
+        "#f7d6c4",
+        "#20504f",
+        "#e76f51",
+        "#3f8f7f"
+      ],
+      [
+        "#22344a",
+        "#f4e3b5",
+        "#d95d39",
+        "#6ea6a0"
+      ]
+    ],
+    "brands": [
+      [
+        "Rempah Row",
+        "Spice blends, ground fresh",
+        "leaf"
+      ],
+      [
+        "Kopi Kaki",
+        "Small cups, long conversations",
+        "cup"
+      ],
+      [
+        "Balik Bayan Books",
+        "Stories that find their way home",
+        "book"
+      ],
+      [
+        "Tide & Tan",
+        "Weekends by the water",
+        "wave"
+      ],
+      [
+        "Lorong Laksa",
+        "A bowl of the old neighbourhood",
+        "bowl"
+      ],
+      [
+        "Bunga Bunga",
+        "Flowers for ordinary Tuesdays",
+        "flower"
+      ],
+      [
+        "Pulau Press",
+        "Local stories, printed here",
+        "boat"
+      ],
+      [
+        "Sama Sama Studio",
+        "Things made by hand, together",
+        "lantern"
+      ],
+      [
+        "Jalan Jalan",
+        "Take the slower way there",
+        "bike"
+      ],
+      [
+        "Swee Kia Bakery",
+        "Still warm from the morning",
+        "bowl"
+      ],
+      [
+        "Dari Laut",
+        "Fish, salt and sea air",
+        "boat"
+      ],
+      [
+        "Kampung Craft",
+        "Useful things with a past",
+        "lantern"
+      ],
+      [
+        "Gelombang Radio",
+        "Music for the long commute",
+        "radio"
+      ],
+      [
+        "Daun & Dapur",
+        "Herbs from the windowsill",
+        "leaf"
+      ],
+      [
+        "Lintas Coach",
+        "Island stops, one ticket",
+        "bus"
+      ],
+      [
+        "Bumi Bikes",
+        "Two wheels, any weather",
+        "bike"
+      ],
+      [
+        "Bintang Kecil",
+        "Toys for curious hands",
+        "kite"
+      ],
+      [
+        "Rumah Roti",
+        "Bread for the whole street",
+        "cup"
+      ],
+      [
+        "Selera Kitchen",
+        "Home cooking, every day",
+        "bowl"
+      ],
+      [
+        "Taman Camera",
+        "Keep the afternoon",
+        "camera"
+      ],
+      [
+        "Pantai Surf Club",
+        "Lessons at first light",
+        "wave"
+      ],
+      [
+        "Warisan Jam",
+        "Time, kept carefully",
+        "sun"
+      ],
+      [
+        "Pesisir Coffee",
+        "Roasted for the morning rush",
+        "cup"
+      ],
+      [
+        "Langkah Shoes",
+        "Made for city pavements",
+        "bus"
+      ],
+      [
+        "Dapur Api",
+        "Smoky, spicy, shared",
+        "flower"
+      ],
+      [
+        "Rimba Camp",
+        "Sleep under the canopy",
+        "leaf"
+      ],
+      [
+        "Cerah Lamps",
+        "A little light for late walks",
+        "lantern"
+      ],
+      [
+        "Muzik Rimba",
+        "Records from the region",
+        "radio"
+      ]
+    ],
+    "motifs": [
+      "leaf",
+      "cup",
+      "book",
+      "wave",
+      "bowl",
+      "flower",
+      "boat",
+      "lantern",
+      "bike",
+      "radio",
+      "bus",
+      "kite",
+      "camera",
+      "sun"
+    ],
+    "layouts": [
+      "split",
+      "stack",
+      "band",
+      "frame",
+      "corner",
+      "tall"
+    ]
+  },
+  "city": {
+    "materials": [
+      "0x000000",
+      "0xcfcabd",
+      "0xb9bdae",
+      "0x869e60",
+      "0x7a985a",
+      "0x44633a",
+      "0xe3d6b2",
+      "0x93b56c",
+      "0x8fa07a",
+      "0xc3c1bb",
+      "0x7fae84",
+      "0x5f93a8",
+      "0x7cc7d8",
+      "0x77797b",
+      "0x8c8e8e",
+      "0xd9d4c8",
+      "0x8f9091",
+      "0x74767a",
+      "0x65686c",
+      "0x5a5d62",
+      "0x8f8a84",
+      "0x80985b",
+      "0x000000",
+      "0x4f8a80",
+      "0x8b8a66",
+      "0x65686c",
+      "0x65686c",
+      "0x74767a",
+      "0x65686c",
+      "0x5a5d62",
+      "0x8f9091",
+      "0x000000",
+      "0x5a5d62",
+      "0x65686c",
+      "0x74767a",
+      "0xd3cfc5",
+      "0x9a958e",
+      "0xb5b2aa",
+      "0xc9d0cd",
+      "0x5e6468",
+      "0xd6d3cb",
+      "0x7fa3b8",
+      "0x7d8a86",
+      "0xb3aea4",
+      "0x5a7f96",
+      "0xd6d3cc",
+      "0x9c9a94",
+      "0xc9c6bc",
+      "0x5d6064",
+      "0xfff6e4",
+      "0x9b9b97"
+    ],
+    "lamp": {
+      "heights": [
+        6.0,
+        8.5,
+        10.2,
+        12.0
+      ],
+      "arms": [
+        0.7,
+        1.4,
+        1.9,
+        2.4
+      ],
+      "footRadius": 0.1,
+      "topRadius": 0.055,
+      "armRadius": 0.045,
+      "lanternRadius": 0.13,
+      "lanternTip": 0.35,
+      "post": "#9aa1a3",
+      "lantern": "#c4c8c8",
+      "glow": [
+        1.2,
+        1.05,
+        0.75
+      ],
+      "pool": [
+        0.3,
+        0.235,
+        0.14
+      ],
+      "distances": {
+        "posts": 1500,
+        "pools": 2600,
+        "lights": 90000
+      }
+    },
+    "signal": {
+      "high": [
+        3.0,
+        5.9,
+        2.45,
+        3.0,
+        2.72
+      ],
+      "half": [
+        [
+          0.19,
+          0.5
+        ],
+        [
+          0.24,
+          0.6
+        ],
+        [
+          0.17,
+          0.33
+        ],
+        [
+          0.19,
+          0.5
+        ],
+        [
+          0.19,
+          0.2
+        ]
+      ],
+      "post": "#8d9496",
+      "head": "#1d2123",
+      "postRadius": 0.055,
+      "overheadRadius": 0.1,
+      "armRadius": 0.06,
+      "headHalf": 0.11,
+      "lampOffset": 0.125,
+      "distances": {
+        "posts": 700,
+        "shown": 1400
+      }
+    },
+    "sign": {
+      "width": 768,
+      "height": 144,
+      "tall": 1.2,
+      "far": 900,
+      "levels": 6,
+      "post": 0.3,
+      "postWidth": 0.06,
+      "bar": 0.16,
+      "board": "#00693e",
+      "ink": "#ffffff"
+    },
+    "shelter": {
+      "length": 10.0,
+      "halfWidth": 1.5,
+      "canopyHalfWidth": 1.75,
+      "roofHeight": 2.85,
+      "roofThickness": 0.22,
+      "postHeight": 2.7,
+      "postRadius": 0.08,
+      "seatOffset": 0.65,
+      "seatHeight": 0.5,
+      "poleHeight": 3.3,
+      "poleRadius": 0.05,
+      "board": {
+        "halfLong": 0.3,
+        "halfWide": 0.03,
+        "bottom": 2.3,
+        "top": 3.0
+      },
+      "advert": {
+        "halfLong": 0.75,
+        "halfThick": 0.09,
+        "bottom": 0.3,
+        "top": 2.3,
+        "along": 3.6,
+        "across": 0.1
+      }
+    }
+  },
+  "station": {
+    "lamp": {
+      "h": 9.0,
+      "arm": 1.8,
+      "pathH": 4.0,
+      "postRadius": 0.095,
+      "pathRadius": 0.06
+    },
+    "bollards": {
+      "n": 5,
+      "gap": 1.5,
+      "style": "steel",
+      "height": 0.95,
+      "graniteHeight": 0.72,
+      "stripedHeight": 1.08
+    },
+    "guardRail": {
+      "color": "#2f6b4f",
+      "height": 1.05,
+      "gap": 2.0
+    },
+    "crossing": {
+      "length": 14.0,
+      "w": 4.0
+    },
+    "busStop": {
+      "length": 10.0,
+      "depth": 2.3,
+      "post": 2.55,
+      "roofY": 2.62,
+      "roofRise": 0.24,
+      "seat": 0.43,
+      "advert": {
+        "w": 1.2,
+        "h": 1.8,
+        "y": 1.22,
+        "z": -0.05
+      },
+      "services": [
+        "61",
+        "106",
+        "173",
+        "174",
+        "177",
+        "189",
+        "852",
+        "941"
+      ]
+    },
+    "taxiStand": {
+      "length": 7.0,
+      "shelterWidth": 2.4,
+      "poleHeight": 3.1,
+      "sign": 0.8
+    },
+    "tree": {
+      "rainH": 13.0,
+      "tallH": 11.0,
+      "youngH": 6.0,
+      "rainWidth": 0.58,
+      "tallWidth": 0.34,
+      "youngWidth": 0.26
+    },
+    "palm": {
+      "royalH": 8.0,
+      "fanH": 8.0,
+      "clusterH": 4.0
+    },
+    "planter": {
+      "w": 3.0,
+      "d": 1.2,
+      "h": 0.45
+    },
+    "bin": {
+      "radius": 0.22,
+      "height": 0.95
+    },
+    "signs": {
+      "entranceBoard": {
+        "h": 0.5,
+        "w": 3.4,
+        "d": 0.16,
+        "wallD": 0.16
+      },
+      "exitInfoPost": {
+        "w": 0.56,
+        "h": 1.16,
+        "post": 2.1
+      },
+      "stationTotem": {
+        "w": 0.98,
+        "d": 0.5,
+        "h": 4.4
+      },
+      "wavePost": {
+        "w": 1.1,
+        "h": 0.62,
+        "post": 4.2,
+        "boxW": 0.3,
+        "boxD": 0.18
+      },
+      "fingerPost": {
+        "w": 1.5,
+        "h": 0.3,
+        "y": 2.7,
+        "pole": 0.35
+      },
+      "trainTimesPanel": {
+        "w": 0.62
+      }
+    },
+    "adverts": {
+      "wall": {
+        "w": 1.8,
+        "h": 1.2,
+        "ppm": 170
+      },
+      "platform": {
+        "w": 0.82,
+        "h": 1.95,
+        "ppm": 230
+      },
+      "halfDoor": {
+        "w": 0.5,
+        "h": 0.98,
+        "ppm": 320
+      }
+    }
+  }
+}

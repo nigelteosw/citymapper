@@ -1,11 +1,12 @@
 import type { Camera } from '../view/camera.ts';
 import { DEPTH, SAMPLES, type Layer, type Renderer, type Way } from '../engine/renderer.ts';
 import { SIMPLE } from '../engine/simple.ts';
+import { SIGN_SPEC } from '../decor/street.ts';
 
 /** Middle of the lower edge, heading of the traffic, width, how far to the posts on the left and right (0: hangs from a roof), exit number, places, metres to go. */
 export type Sign = [x: number, y: number, z: number, heading: number, wide: number, left: number, right: number, exit: string, places: string[], ahead: number];
 
-const TALL = 1.2, FAR = 900, W = 768, H = 144, LEVELS = 6;
+const TALL = SIGN_SPEC.tall, FAR = SIGN_SPEC.far, W = SIGN_SPEC.width, H = SIGN_SPEC.height, LEVELS = SIGN_SPEC.levels;
 
 const SHADER = SIMPLE + /* wgsl */`
 @group(1) @binding(0) var faces: texture_2d_array<f32>;
@@ -24,9 +25,9 @@ struct S { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @
 /** What the sign says, painted as Singapore's green expressway signs are: exit number, places, and an arrow or the distance. */
 export function paint(s: Sign): HTMLCanvasElement {
   const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d')!, [, , , , , , , exit, places, ahead] = s, font = (px: number) => { g.font = `700 ${px}px 'Hanken Grotesk', sans-serif`; };
-  g.fillStyle = '#00693e'; g.fillRect(0, 0, W, H); g.strokeStyle = '#fff'; g.lineWidth = 5; g.beginPath(); g.roundRect(7, 7, W - 14, H - 14, 12); g.stroke(); g.fillStyle = '#fff'; g.textBaseline = 'middle';
+  g.fillStyle = SIGN_SPEC.board; g.fillRect(0, 0, W, H); g.strokeStyle = SIGN_SPEC.ink; g.lineWidth = 5; g.beginPath(); g.roundRect(7, 7, W - 14, H - 14, 12); g.stroke(); g.fillStyle = SIGN_SPEC.ink; g.textBaseline = 'middle';
   let x = 28;
-  if (exit) { g.beginPath(); g.roundRect(20, 20, 128, H - 40, 8); g.fill(); g.fillStyle = '#00693e'; g.textAlign = 'center'; font(32); g.fillText('EXIT', 84, 42); font(62); g.fillText(exit, 84, 91); g.fillStyle = '#fff'; x = 172; }
+  if (exit) { g.beginPath(); g.roundRect(20, 20, 128, H - 40, 8); g.fill(); g.fillStyle = SIGN_SPEC.board; g.textAlign = 'center'; font(32); g.fillText('EXIT', 84, 42); font(62); g.fillText(exit, 84, 91); g.fillStyle = SIGN_SPEC.ink; x = 172; }
   g.textAlign = 'left'; const room = W - x - 150, lines = places.slice(0, 2); lines.forEach((t, i) => { let px = lines.length > 1 ? 50 : 66; font(px); while (g.measureText(t).width > room && px > 24) font(--px); g.fillText(t, x, H / 2 + (lines.length > 1 ? (i ? 27 : -27) : 2)); });
   if (ahead) { g.textAlign = 'right'; font(46); g.fillText(`${ahead} m`, W - 24, H / 2 + 2); }
   else { g.save(); g.translate(W - 76, H / 2); g.rotate(-Math.PI / 4); g.beginPath(); for (const [a, b] of [[0, -50], [34, -12], [12, -12], [12, 46], [-12, 46], [-12, -12], [-34, -12]] as const) g.lineTo(a, b); g.fill(); g.restore(); }
@@ -45,8 +46,8 @@ export class Signs implements Layer {
       const quad = (l0: number, l1: number, h0: number, h1: number, back: number, face: number, shade: number) => { const p = [[l0, h0, 0, 1], [l1, h0, 1, 1], [l1, h1, 1, 0], [l0, h0, 0, 1], [l1, h1, 1, 0], [l0, h1, 0, 0]]; for (const [l, h, tx, ty] of p) v.push(...at(l!, h!, back), tx!, ty!, face, shade); };
       const bar = (l0: number, l1: number, h0: number, h1: number) => { quad(l0, l1, h0, h1, .06, -1, 1); quad(l0, l1, h0, h1, .22, -1, .7); };
       quad(wide / 2, -wide / 2, 0, TALL, 0, n, 1); quad(wide / 2, -wide / 2, 0, TALL, .05, -1, .6);
-      if (left) { bar(left, left - .3, -5.6, TALL); bar(-right + .3, -right, -5.6, TALL); bar(left, -right, .35, .6); bar(left, -right, .85, 1.1); }
-      else for (const l of [-wide * .35, wide * .35]) bar(l + .06, l - .06, TALL, TALL + .4);
+      if (left) { bar(left, left - SIGN_SPEC.post, -5.6, TALL); bar(-right + SIGN_SPEC.post, -right, -5.6, TALL); bar(left, -right, .35, .6); bar(left, -right, .85, 1.1); }
+      else for (const l of [-wide * .35, wide * .35]) bar(l + SIGN_SPEC.postWidth, l - SIGN_SPEC.postWidth, TALL, TALL + .4);
       this.runs.push([first, v.length / 7 - first]);
     });
     const f = new Float32Array(v); this.vertices = d.createBuffer({ label: 'signs', size: Math.max(28, f.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }); d.queue.writeBuffer(this.vertices, 0, f);

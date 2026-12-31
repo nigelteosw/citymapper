@@ -26,7 +26,7 @@ PIECES = {}                                              # mall or tower -> outl
 FACTS = {k: (m.floors, m.year) for k, m in (*LANDMARKS.items(), *BUILT.items())}
 
 # --- how the map differs from what the models need
-EXTRA = {'w694006765', 'w1085584272', 'w594800323', 'w594800322', 'w703371057', 'w703371058', 'w703371059', 'w703371060', 'auto:Google Open Buildings@29082,36380', 'w117041970', 'w592074807', 'auto:Google Open Buildings@17781,35731'}      # mapped pieces that belong to a modelled building beside or under them, or are its open courtyard
+EXTRA = {'w694006765', 'w1085584272', 'w594800323', 'w594800322', 'w703371057', 'w703371058', 'w703371059', 'w703371060', 'auto:Google Open Buildings@29082,36380', 'w117041970', 'w592074807', 'auto:Google Open Buildings@17781,35731', 'auto:Esri Community Maps@39324,32120'}      # mapped pieces that belong to a modelled building beside or under them, or are its open courtyard
 NOT_BUILT = {'w351305504', 'w1066693831'}                                # already drawn from parts
 UNNAMED = {'w454182411': 'Sakya Muni Buddha Gaya Temple', 'w453720587': 'Peck San Temple', 'w453720594': 'Fu De Ci', 'w504335075': 'Kwong Wai Siew Peck San Theng Heritage Gallery', 'w504335076': 'Kwong Wai Siew Peck San Theng', 'w547094074': 'Hai Inn Temple', 'w547094072': 'Hai Inn Temple', 'w172748981': 'The Singapore Buddhist Lodge', 'w543576765': 'Pagoda of 10,000 Buddhas', 'w117041964': 'Hall of Precepts'}               # not named on the map
 #: malls: pieces that stay as they are mapped

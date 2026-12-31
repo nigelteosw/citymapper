@@ -118,16 +118,42 @@ struct CarInst { at: vec4f, shape: vec4f, extra: vec4f }
 struct F { @builtin(position) pos: vec4f, @location(0) col: vec3f }
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> F {
   let car = cars[ii]; if (vi >= u32(car.shape.y)) { return F(vec4f(0.0, 0.0, -1.0, 1.0), vec3f(0.0)); }
-  let b = (u32(car.shape.x) + vi) * 3u; let p = shapes[b]; let n = shapes[b + 1u]; let c = shapes[b + 2u]; let cy = cos(car.at.w); let sy = sin(car.at.w);
-  let w = vec3f(car.at.x + cy * p.x - sy * p.y, car.at.y + sy * p.x + cy * p.y, car.at.z + p.z);
-  let light = 0.66 + 0.3 * max(n.z, 0.0) + 0.1 * abs(sy * n.x + cy * n.y); let srgb = pow(clamp(c.rgb, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
-  return F(view.vp * vec4f(w - eye(), 1.0), mix(srgb * light, srgb, c.a));
+  let b = (u32(car.shape.x) + vi) * 3u; let p0 = shapes[b]; let n = shapes[b + 1u]; let c = shapes[b + 2u];
+  let tag = u32(p0.w + 0.5);
+  var px = p0.x;
+  if (tag == 1u) { px += car.shape.z; }
+  else if (tag == 2u) { px -= car.shape.z; }
+  else if (tag == 3u) { px += car.shape.w; }
+  else if (tag == 4u) { px -= car.shape.w; }
+  let cp = cos(car.extra.y); let sp = sin(car.extra.y);
+  let rx = cp * px - sp * p0.z; let rz = sp * px + cp * p0.z;
+  let cy = cos(car.at.w); let sy = sin(car.at.w);
+  let w = vec3f(car.at.x + cy * rx - sy * p0.y, car.at.y + sy * rx + cy * p0.y, car.at.z + rz);
+  let nxp = cp * n.x - sp * n.z; let nzp = sp * n.x + cp * n.z;
+  let light = 0.62 + 0.28 * max(nzp, 0.0) + 0.14 * max(-nzp, 0.0) + 0.1 * abs(sy * nxp + cy * n.y);
+  let srgb = pow(clamp(c.rgb, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
+  return F(view.vp * vec4f(w - eye(), 1.0), mix(srgb * light, srgb * (1.0 + 0.2 * c.a), min(c.a, 1.0)));
 }
 @fragment fn fsRoom(v: F) -> @location(0) vec4f { return vec4f(v.col, 1.0); }
 `;
+const TUNNEL = HEAD + /* wgsl */`
+struct TIn { @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) col: vec4f }
+struct TF { @builtin(position) pos: vec4f, @location(0) col: vec3f }
+@vertex fn vs(v: TIn) -> TF {
+  let rel = v.pos - eye();
+  let d = length(rel);
+  let fog = smoothstep(35.0, 240.0, d);
+  let light = 0.50 + 0.28 * max(v.nor.z, 0.0) + 0.16 * max(-v.nor.z, 0.0) + 0.10 * abs(v.nor.x);
+  let srgb = pow(clamp(v.col.rgb, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
+  let lit = mix(srgb * light, srgb * 1.15, v.col.a);
+  let far = mix(vec3f(0.04, 0.045, 0.055), srgb * 0.45, v.col.a * 0.65);
+  return TF(view.vp * vec4f(rel, 1.0), mix(lit, far, fog));
+}
+@fragment fn fs(v: TF) -> @location(0) vec4f { return vec4f(v.col, 1.0); }
+`;
 
-/** What the station takes from the rail layer: the car shapes, and the cars underground this frame. */
-export interface Fleet { shapesBuf: GPUBuffer; maxVerts: number; cars(): { data: Float32Array; count: number } }
+/** What the station takes from the rail layer: the car shapes, underground cars this frame, and bored tunnel geometry. */
+export interface Fleet { shapesBuf: GPUBuffer; maxVerts: number; cars(): { data: Float32Array; count: number }; tunnels?(ex: number, ey: number): { buf: GPUBuffer; verts: number } | null; inTunnel?(): boolean }
 type Sort = 'solid' | 'sign' | 'glass';
 interface Draw { sort: Sort; first: number; count: number; base: number; inst: number; n: number; bind: GPUBindGroup; x: number; y: number; z: number; r: number; street: boolean; down: boolean }
 /** Bytes in a corner: place, facing, pattern coordinates, colour, material, joint spacing. */
@@ -151,7 +177,9 @@ export class Room implements Layer {
   private r: Renderer; private fleet: Fleet; private built: Built; private draws: Draw[] = []; private bufs: GPUBuffer[] = []; private texs: GPUTexture[] = [];
   private corners!: GPUBuffer; private index!: GPUBuffer; private insts!: GPUBuffer; private st!: GPUBuffer; private carBuf!: GPUBuffer;
   private bind!: GPUBindGroup; private carBind!: GPUBindGroup; private carData = new Float32Array(CARMAX * 12); private cars = 0; private at: readonly number[] = [0, 0, 0];
-  private pipes?: Record<'quick' | 'smooth', Record<Sort | 'down' | 'downSign' | 'cars', GPURenderPipeline>>;
+  private tunnel: { buf: GPUBuffer; verts: number } | null = null;
+  dark = false;
+  private pipes?: Record<'quick' | 'smooth', Record<Sort | 'down' | 'downSign' | 'cars' | 'tunnel', GPURenderPipeline>>;
 
   constructor(r: Renderer, built: Built, plan: Rooms, bare: (x: number, y: number) => number, fleet: Fleet, away: number, wake: () => void) {
     this.away = away; this.r = r; this.fleet = fleet; this.built = built; this.plan = plan; const { device } = r, U = GPUBufferUsage, m = plan.m;
@@ -204,12 +232,14 @@ export class Room implements Layer {
     this.corners = buffer('station corners', new Uint8Array(vb), U.VERTEX); this.index = buffer('station index', ib, U.INDEX); this.insts = buffer('station parts', inst, U.VERTEX); this.carBuf = buffer('station cars', this.carData, U.STORAGE);
     // --- pipelines
     const layout = r.layerLayout([uni], both), carLayout = r.layerLayout([uni, sto, sto], both); this.bind = r.layerBind(layout, [this.st]); this.carBind = r.layerBind(carLayout, [this.st, fleet.shapesBuf, this.carBuf]);
-    const module = device.createShaderModule({ code: SHADER }), carModule = device.createShaderModule({ code: CARS }), own = device.createPipelineLayout({ bindGroupLayouts: [layout, texLayout] }), over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
+    const module = device.createShaderModule({ code: SHADER }), carModule = device.createShaderModule({ code: CARS }), tunnelModule = device.createShaderModule({ code: TUNNEL }), own = device.createPipelineLayout({ bindGroupLayouts: [layout, texLayout] }), over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
     const attrs: GPUVertexBufferLayout[] = [{ arrayStride: CORNER, attributes: (['float32x3', 'snorm8x4', 'float32x2', 'unorm8x4', 'uint8x4', 'uint16x2'] as const).map((format, i) => ({ shaderLocation: i, offset: [0, 12, 16, 24, 28, 32][i]!, format })) }, { arrayStride: 48, stepMode: 'instance', attributes: [0, 1, 2].map((i) => ({ shaderLocation: 6 + i, offset: i * 16, format: 'float32x4' as const })) }];
+    const tunnelAttr: GPUVertexBufferLayout = { arrayStride: 40, stepMode: 'vertex', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32x4' }] };
     const make = (count: number, entryPoint: string, blend: boolean, cull: boolean, write = true, bias = 0) => device.createRenderPipelineAsync({ layout: own, vertex: { module, entryPoint: 'vs', buffers: attrs }, fragment: { module, entryPoint, targets: [{ format: r.fmt, ...(blend ? { blend: { color: over, alpha: over } } : {}) }] },
       primitive: { cullMode: cull ? 'back' : 'none', frontFace: 'ccw' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: write, depthCompare: 'greater-equal', depthBias: bias, depthBiasSlopeScale: bias ? 2 : 0 } });
-    const set = async (count: number) => { const [solid, sign, glass, down, downSign, cars] = await Promise.all([make(count, 'fsRoom', false, true), make(count, 'fsSign', true, true, true, 2), make(count, 'fsGlass', true, false, false), make(count, 'fsDown', false, true), make(count, 'fsDownSign', true, true, true, 2),
-      device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [carLayout] }), vertex: { module: carModule, entryPoint: 'vs' }, fragment: { module: carModule, entryPoint: 'fsRoom', targets: [{ format: r.fmt }] }, primitive: { cullMode: 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' } })]); return { solid, sign, glass, down, downSign, cars }; };
+    const set = async (count: number) => { const [solid, sign, glass, down, downSign, cars, tunnel] = await Promise.all([make(count, 'fsRoom', false, true), make(count, 'fsSign', true, true, true, 2), make(count, 'fsGlass', true, false, false), make(count, 'fsDown', false, true), make(count, 'fsDownSign', true, true, true, 2),
+      device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [carLayout] }), vertex: { module: carModule, entryPoint: 'vs' }, fragment: { module: carModule, entryPoint: 'fsRoom', targets: [{ format: r.fmt }] }, primitive: { cullMode: 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' } }),
+      device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module: tunnelModule, entryPoint: 'vs', buffers: [tunnelAttr] }, fragment: { module: tunnelModule, entryPoint: 'fs', targets: [{ format: r.fmt }] }, primitive: { cullMode: 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' } })]); return { solid, sign, glass, down, downSign, cars, tunnel }; };
     void Promise.all([set(1), set(SAMPLES)]).then(([quick, smooth]) => { this.pipes = { quick, smooth }; r.away = away; wake(); }).catch(console.error);
   }
   private flat(data: Uint8Array | Uint16Array, w: number, h: number, format: GPUTextureFormat, bytes: number): GPUTexture {
@@ -242,6 +272,20 @@ export class Room implements Layer {
     }
     return changed;
   }
+  /** Which side(s) of a train at (x, y, z, yaw) have a platform: [left (+y), right (-y)] in the train's frame. */
+  doorSides(x: number, y: number, z: number, yaw: number): [boolean, boolean] | null {
+    const { m } = this.plan, [es, et] = m.in(x, y), ey = z - m.ground, lx = -Math.sin(yaw), ly = Math.cos(yaw);
+    let left = false, right = false, hit = false;
+    for (const p of this.plan.plan.platforms) for (const q of p.tracks) {
+      const c = Math.cos(p.yaw), n = Math.sin(p.yaw), v = q.edge[12]![1] + q.side * 1.6, s = p.s + c * q.stop - n * v, t = p.t + n * q.stop + c * v;
+      if (Math.hypot(es - s, et - t) < 6 && Math.abs(ey - p.y) < 3) {
+        hit = true;
+        const [px, py] = m.out(p.s, p.t);
+        if ((px - x) * lx + (py - y) * ly >= 0) left = true; else right = true;
+      }
+    }
+    return hit ? [left, right] : null;
+  }
   /** Move escalators, lifts, gates, doors and live arrival billboards on. Reports whether any nearby mesh moved and whether any billboard canvas redrew. */
   live(dt: number, cam: Camera): { moved: boolean; screen: boolean } {
     if (!this.pipes) return { moved: false, screen: false }; const { m } = this.plan, [s, t] = m.in(cam.eye[0]!, cam.eye[1]!), y = cam.eye[2]! - m.ground; this.turn(dt, new Vector3(s, y, t)); let moved = false, screen = false; const was = new Float32Array(12);
@@ -261,15 +305,24 @@ export class Room implements Layer {
   get ready(): boolean { return !!this.pipes; }
   /** Is the view from below the street, where only the station can be seen? */
   holds(cam: Camera): boolean { return !!this.pipes && cam.walk && this.plan.under(cam.eye[0]!, cam.eye[1]!, cam.eye[2]! - 1.7); }
-  /** Gather the trains that are at the station. */
+  /** Gather the trains and bored tunnels that are at the station or near the viewer. */
   prepare(cam: Camera) {
-    this.at = cam.eye; const { data, count } = this.fleet.cars(), [ox, oy] = this.plan.m.origin; let n = 0;
-    for (let i = 0; i < count && n < CARMAX; i++) if (Math.hypot(data[i * 12]! - ox, data[i * 12 + 1]! - oy) < 260) this.carData.set(data.subarray(i * 12, i * 12 + 12), n++ * 12);
+    this.at = cam.eye; const { data, count } = this.fleet.cars(), [ox, oy] = this.plan.m.origin, [ex, ey] = cam.eye as [number, number, number]; let n = 0;
+    for (let i = 0; i < count && n < CARMAX; i++) {
+      const cx = data[i * 12]!, cy = data[i * 12 + 1]!;
+      if (Math.hypot(cx - ox, cy - oy) < 260 || Math.hypot(cx - ex, cy - ey) < 200) this.carData.set(data.subarray(i * 12, i * 12 + 12), n++ * 12);
+    }
     this.cars = n; if (n) this.r.device.queue.writeBuffer(this.carBuf, 0, this.carData, 0, n * 12);
+    this.tunnel = this.fleet.tunnels?.(ex, ey) ?? null;
+    this.dark = !!this.fleet.inTunnel?.();
   }
   private run(p: GPURenderPassEncoder, way: Way, street: boolean) {
     const q = this.pipes?.[way === 'quick' ? 'quick' : 'smooth']; if (!q) return; const [ex, ey, ez] = this.at as [number, number, number]; let pipe: GPURenderPipeline | undefined, bind: GPUBindGroup | undefined;
-    p.setBindGroup(0, this.bind); p.setVertexBuffer(0, this.corners); p.setVertexBuffer(1, this.insts); p.setIndexBuffer(this.index, 'uint32');
+    p.setBindGroup(0, this.bind);
+    if (!street && this.tunnel && this.tunnel.verts > 0) {
+      p.setPipeline(q.tunnel); p.setVertexBuffer(0, this.tunnel.buf); p.draw(this.tunnel.verts, 1, 0, 0);
+    }
+    p.setVertexBuffer(0, this.corners); p.setVertexBuffer(1, this.insts); p.setIndexBuffer(this.index, 'uint32');
     let carsDue = !street && this.cars > 0;
     for (const d of this.draws) {
       if (street && !d.street) continue; const far = Math.hypot(d.x - ex, d.y - ey, d.z - ez); if (far > d.r && d.r / far < .006) continue;

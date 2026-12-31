@@ -2,13 +2,16 @@ import type { Camera } from '../view/camera.ts';
 import { DEPTH, SAMPLES, type Layer, type Renderer, type Way } from '../engine/renderer.ts';
 import { SIMPLE } from '../engine/simple.ts';
 import { buildShapes, carLayout, lin, type Kind, type Shape, type ShapeTable } from './model.ts';
-import { stationShells, type Piece } from './stations.ts';
-import { LINE_STOCK, STOCK, type Stock } from './fleet.ts';
-import { arrivalsFor, buildSchedule, trainState, type ArrivalQuery, type RouteBinding, type RouteSchedule, type TrainState } from './schedule.ts';
+import { stationShells, type Piece, type Shell } from './stations.ts';
+import { LINE_STOCK, STOCK, doorWidth, section, type Stock } from './fleet.ts';
 import type { Ground } from './station/open.ts';
 import type { Room } from './station/room.ts';
-import type { Walker } from '../view/walk.ts';
+import { arrivalsFor, buildSchedule, trainState, type ArrivalQuery, type RouteBinding, type RouteSchedule, type TrainState } from './schedule.ts';
 import type { StationPlan } from '../../vendor/sg-mrt/index.js';
+import type { Walker } from '../view/walk.ts';
+import { TrainSpace, carLocalToWorld, clampInsideCar, DOOR_OPEN, worldToCarLocal, type CarPose, type TrainView } from './train-space.ts';
+import { bogieHalf, buildTrackGeometry, sampleCarPose, sampleTrack, type CarTrackPose, type TrackSample } from './track.ts';
+import { buildPortals, buildTunnelWindow } from './tunnels.ts';
 
 export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: [number, number, string][] }
 export interface Station { name: string; codes: string[]; lines: string[]; x: number; y: number; exits: [string, number, number, number, number?][]; roofed?: string[]; viaduct?: { z: number; outline: [number, number][]; columns: [number, number][] } }
@@ -23,11 +26,20 @@ struct CarInst { at: vec4f, shape: vec4f, extra: vec4f }
   let count = u32(car.shape.y);
   if (vi >= count) { return none(); }
   let b = (u32(car.shape.x) + vi) * 3u;
-  let p = shapes[b]; let n = shapes[b + 1u]; let c = shapes[b + 2u];
+  let p0 = shapes[b]; let n = shapes[b + 1u]; let c = shapes[b + 2u];
+  let tag = u32(p0.w + 0.5);
+  var px = p0.x;
+  if (tag == 1u) { px += car.shape.z; }
+  else if (tag == 2u) { px -= car.shape.z; }
+  else if (tag == 3u) { px += car.shape.w; }
+  else if (tag == 4u) { px -= car.shape.w; }
+  let cp = cos(car.extra.y); let sp = sin(car.extra.y);
+  let rx = cp * px - sp * p0.z; let rz = sp * px + cp * p0.z;
   let cy = cos(car.at.w); let sy = sin(car.at.w);
-  let w = vec3f(car.at.x + cy * p.x - sy * p.y, car.at.y + sy * p.x + cy * p.y, car.at.z + p.z);
+  let w = vec3f(car.at.x + cy * rx - sy * p0.y, car.at.y + sy * rx + cy * p0.y, car.at.z + rz);
   let rel = w - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz;
-  let nw = vec3f(cy * n.x - sy * n.y, sy * n.x + cy * n.y, n.z);
+  let nxp = cp * n.x - sp * n.z; let nzp = sp * n.x + cp * n.z;
+  let nw = vec3f(cy * nxp - sy * n.y, sy * nxp + cy * n.y, nzp);
   let lit = sunlight(rel, nw) / max(scene.sun.z, 0.02);
   var o: O; o.pos = view.vp * vec4f(rel, 1.0); o.uv = vec2f(0.0); o.soft = 0.0;
   let em = c.rgb * c.a * mix(0.35, 2.2, scene.night);
@@ -137,28 +149,21 @@ class SignPile {
 }
 
 /** Where a route point lies, looking forwards, at a distance in metres (wrapping on a loop, extending at the ends otherwise). */
-function sample(r: Route, s: number, out: { x: number; y: number; z: number; yaw: number; above: boolean }) {
-  const L = r.len, P = r.pts, n = P.length; let d = s;
-  if (r.loop) d = ((d % L) + L) % L; else d = Math.max(0, Math.min(L, d));
-  const step = L / (n - 1), f = d / step, i = Math.max(0, Math.min(n - 2, Math.floor(f))), t = f - i;
-  const a = P[i]!, b = P[i + 1]!;
-  out.x = a[0] + (b[0] - a[0]) * t; out.y = a[1] + (b[1] - a[1]) * t; out.z = a[2] + (b[2] - a[2]) * t;
-  const lo = Math.max(0, i - 1), hi = Math.min(n - 2, i + 1), ta = P[lo]!, tb = P[hi + 1]!;
-  out.yaw = Math.atan2(tb[1] - ta[1], tb[0] - ta[0]); out.above = t < .5 ? a[3] === 1 : b[3] === 1;
+function sample(r: Route, s: number, out: TrackSample) {
+  sampleTrack(r, s, out);
 }
 
-interface Train { route: Route; sched: RouteSchedule; phase: number; index: number; stock: Stock; layout: { offset: number; kind: Kind; sh?: Shape }[]; s: number; v: number; doors: number; hide: boolean }
+interface Train { route: Route; sched: RouteSchedule; phase: number; index: number; stock: Stock; layout: { offset: number; kind: Kind; sh?: Shape }[]; s: number; v: number; doors: number; hide: boolean; doorLeft: number; doorRight: number; sides: [boolean, boolean] }
 
-/** MRT and LRT trains, tunnel mouths and station entrance markers. Trains run at the solved track height on a deterministic timetable
- * matching sg-mrt's operating speeds and headways, so station arrival boards agree with when trains arrive. Those below the ground are
- * drawn only for someone down in a station: see station/room.ts. */
+/** MRT and LRT trains, tunnel mouths and station entrance markers. Trains run at the solved track height, and are illustrative, not
+ * live. Those below the ground are drawn only for someone down in a station: see station/room.ts. */
 export class Rail implements Layer {
-  due = false; drawn = 0;
+  due = false; drawn = 0; carried = false;
   private r: Renderer; private data: RailData; private table: ShapeTable; private trains: Train[] = []; private schedules = new Map<Route, RouteSchedule>(); private simTime = 0; private above = new WeakMap<Route, boolean>();
-  private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private staticBuf: GPUBuffer; private pinBuf: GPUBuffer; private signBuf!: GPUBuffer;
+  private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private staticBuf: GPUBuffer; private trackBuf!: GPUBuffer; private portalBuf!: GPUBuffer; private tunnelBuf?: GPUBuffer; private pinBuf: GPUBuffer; private signBuf!: GPUBuffer;
   private normalBind!: GPUBindGroup; private staticBind!: GPUBindGroup; private pinBind!: GPUBindGroup; private signBaseBind!: GPUBindGroup; private signOwnBind!: GPUBindGroup;
   private normalData: Float32Array; private belowData: Float32Array; private pinData: Float32Array; private stationPins = 0; private pinCount = 0; private signVerts = 0;
-  private normalCount = 0; private belowCount = 0; private normalStat = 0;
+  private normalCount = 0; private belowCount = 0; private normalStat = 0; private trackVerts = 0; private portalVerts = 0; private tunnelVerts = 0; private tunnelAt: [number, number] = [NaN, NaN];
   private lineRgb: Record<string, [number, number, number]> = {};
   readonly still: Layer = { prepare: () => {}, draw: (p, way) => this.drawStill(p, way) };
   private eye: readonly number[] = [0, 0, 0]; /** pixels the most visible train has moved since the last picture */ private crept = 0;
@@ -171,9 +176,16 @@ export class Rail implements Layer {
   inside: Room | null = null; private at = -1; private none = new Set<number>(); private loading = false; private gone = false; private hush = false;
   private ranges: { station: number; verts: [number, number]; signs: [number, number] }[] = [];
   private foot?: Ground & { walker: Walker };
+  private shells: Shell[] = [];
+  readonly trainSpace: TrainSpace;
+  private riding: { train: Train; carIdx: number; lx: number; ly: number; lastYaw: number } | null = null;
+  get isRiding(): boolean { return !!this.riding; }
 
   constructor(r: Renderer, data: RailData, wake: () => void, foot?: Ground & { walker: Walker }) {
     this.r = r; this.data = data; this.table = buildShapes(); this.foot = foot; this.wake = wake;
+    this.shells = stationShells(data);
+    this.trainSpace = new TrainSpace(null, () => this.nearbyTrains(), () => this.lockedTrainView());
+    if (foot) foot.walker.space = this.trainSpace;
     const { device } = r, U = GPUBufferUsage;
     this.shapesBuf = device.createBuffer({ label: 'rail shapes', size: Math.max(16, this.table.shapes.byteLength), usage: U.STORAGE | U.COPY_DST });
     device.queue.writeBuffer(this.shapesBuf, 0, this.table.shapes as Float32Array<ArrayBuffer>);
@@ -189,7 +201,7 @@ export class Rail implements Layer {
         const stock = STOCK[stocks[(i + seed) % stocks.length]!]!;
         const layout = carLayout(stock).map((c) => ({ offset: c.offset, kind: c.kind, sh: this.table.offsets.get(stock.id + ':' + c.kind) }));
         trainState(sched, phase, this.simTime, st);
-        this.trains.push({ route, sched, phase, index: i, stock, layout, s: st.s, v: st.v, doors: st.doors, hide: st.hide });
+        this.trains.push({ route, sched, phase, index: i, stock, layout, s: st.s, v: st.v, doors: st.doors, hide: st.hide, doorLeft: 0, doorRight: 0, sides: [true, true] });
       });
     }
     const maxCars = this.trains.reduce((a, t) => a + t.layout.length, 0);
@@ -207,14 +219,14 @@ export class Rail implements Layer {
     this.pinData = new Float32Array(stationPins.length + Math.max(1, maxCars) * 8); this.pinData.set(stationPins);
     this.pinBuf = device.createBuffer({ label: 'rail pins', size: Math.max(16, this.pinData.byteLength), usage: U.STORAGE | U.COPY_DST });
 
-    // Static geometry: station shells, entrances, signs and tunnel portals.
+    // Static geometry: station shells, entrances, signs, 3D tracks and tunnel portals.
     const normal = new Pile(), signPile = new SignPile();
     this.stationShells(normal, signPile);
     this.stationMarkers(normal, signPile);
-    this.portals(normal);
     const still = normal.done(); this.normalStat = still.length / 10;
     this.staticBuf = device.createBuffer({ label: 'rail static', size: Math.max(40, still.byteLength), usage: U.VERTEX | U.COPY_DST });
     device.queue.writeBuffer(this.staticBuf, 0, still as Float32Array<ArrayBuffer>);
+    this.rebuildTracks();
     const sd = signPile.done(); this.signVerts = sd.length / 8;
     this.signBuf = device.createBuffer({ label: 'rail signs', size: Math.max(32, sd.byteLength), usage: U.VERTEX | U.COPY_DST });
     device.queue.writeBuffer(this.signBuf, 0, sd);
@@ -314,7 +326,7 @@ export class Rail implements Layer {
     }
   }
 
-  /** Station entrances for Sentosa Express: a small canopy, line-colour fascia, posts, railings and a name board. Every other station's entrances are baked into the city tiles by pipeline/shells.ts. */
+  /** Station entrances at every LTA exit: a small canopy, line-colour fascia, posts, railings and a name board. */
   private stationMarkers(p: Pile, signs: SignPile) {
     const grey = rgba('#8e9496'), roofCol = rgba('#dfe3e4'), rail = rgba('#8d9a9f'), dark = rgba('#25282a');
     for (let si = 0; si < this.data.stations.length; si++) {
@@ -343,21 +355,6 @@ export class Rail implements Layer {
     }
   }
 
-  /** Tunnel portals where an underground route meets the open air. */
-  private portals(p: Pile) {
-    const concrete = rgba('#a7abad');
-    for (const route of this.data.routes) {
-      const pts = route.pts;
-      for (let i = 0; i + 1 < pts.length; i++) {
-        if (pts[i]![3] === pts[i + 1]![3]) continue;
-        const a = pts[i]!, b = pts[i + 1]!, p0 = a[3] === 1 ? a : b;
-        const dx = b[0] - a[0], dy = b[1] - a[1], yaw = Math.atan2(dy, dx) + (a[3] === 1 ? 0 : Math.PI), lx = -Math.sin(yaw), ly = Math.cos(yaw);
-        for (const lat of [-2.55, 2.55]) p.box(p0[0] + lx * lat, p0[1] + ly * lat, p0[2] - .3, p0[2] + 4.4, yaw, .9, .75, concrete);
-        p.box(p0[0], p0[1], p0[2] + 4.05, p0[2] + 4.8, yaw, 1.0, 5.85, concrete);
-      }
-    }
-  }
-
   /** Rebuild schedules for routes whose track/stops were adjusted by settle(), and return the live arrival lookup for this station's boards. */
   private syncSettled(plan: StationPlan, station: number, bindings: RouteBinding[]): (q: ArrivalQuery) => number[] | null {
     const touched = new Set(bindings.map((b) => b.route));
@@ -367,7 +364,7 @@ export class Rail implements Layer {
       this.schedules.set(route, next);
       for (const t of this.trains) {
         if (t.route !== route) continue;
-        t.sched = next; t.phase = next.phases[t.index]!;
+        t.sched = next; t.phase = next.phases[Math.min(t.index, next.phases.length - 1)] ?? 0;
         trainState(t.sched, t.phase, this.simTime, st);
         t.s = st.s; t.v = st.v; t.doors = st.doors; t.hide = st.hide;
       }
@@ -375,28 +372,197 @@ export class Rail implements Layer {
     return (q: ArrivalQuery) => arrivalsFor(q, plan, station, this.schedules, bindings, this.simTime);
   }
 
-  /** Move every train along its route on its timetable, slowing and stopping at stations. */
+  /** Which side(s) of a dwelling train have a platform: [left (+y), right (-y)]. */
+  private platformSides(t: Train, pos: { x: number; y: number; z: number; yaw: number }): [boolean, boolean] {
+    const fromRoom = this.inside?.doorSides(pos.x, pos.y, pos.z, pos.yaw);
+    if (fromRoom) return fromRoom;
+    const lx = -Math.sin(pos.yaw), ly = Math.cos(pos.yaw);
+    let left = false, right = false, hit = false;
+    for (const sh of this.shells) {
+      if (sh.line !== t.route.line || Math.hypot(sh.x - pos.x, sh.y - pos.y) > 90 || Math.abs(sh.z - pos.z) > 4) continue;
+      for (const p of sh.platforms) {
+        if (Math.hypot(p.x - pos.x, p.y - pos.y) > 16 || Math.abs(p.z - pos.z) > 3) continue;
+        hit = true;
+        if ((p.x - pos.x) * lx + (p.y - pos.y) * ly >= 0) left = true; else right = true;
+      }
+    }
+    return hit ? [left, right] : [true, true];
+  }
+
+  /** Build (or rebuild after a station settles its tracks) the 3D rail track and tunnel portal buffers from the exact route splines. */
+  private rebuildTracks() {
+    const geom = buildTrackGeometry(this.data);
+    this.trackVerts = geom.length / 10;
+    const oldTrack = this.trackBuf;
+    this.trackBuf = this.r.device.createBuffer({ label: 'rail tracks', size: Math.max(40, geom.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    if (geom.byteLength) this.r.device.queue.writeBuffer(this.trackBuf, 0, geom as Float32Array<ArrayBuffer>);
+    if (oldTrack) setTimeout(() => oldTrack.destroy(), 1200);
+
+    const pgeom = buildPortals(this.data);
+    this.portalVerts = pgeom.length / 10;
+    const oldPortal = this.portalBuf;
+    this.portalBuf = this.r.device.createBuffer({ label: 'rail portals', size: Math.max(40, pgeom.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    if (pgeom.byteLength) this.r.device.queue.writeBuffer(this.portalBuf, 0, pgeom as Float32Array<ArrayBuffer>);
+    if (oldPortal) setTimeout(() => oldPortal.destroy(), 1200);
+
+    // Force underground tunnel window to refresh if routes shifted
+    this.tunnelAt = [NaN, NaN];
+  }
+
+  /** Streamed bored-tunnel interior geometry within 450 m of `(ex, ey)`, rebuilt only when the viewer moves > 180 m. */
+  private tunnels(ex: number, ey: number): { buf: GPUBuffer; verts: number } | null {
+    if (!this.tunnelBuf || Number.isNaN(this.tunnelAt[0]) || Math.hypot(ex - this.tunnelAt[0], ey - this.tunnelAt[1]) > 180) {
+      this.tunnelAt = [ex, ey];
+      const geom = buildTunnelWindow(this.data, ex, ey, 450);
+      this.tunnelVerts = geom.length / 10;
+      const need = Math.max(40, geom.byteLength);
+      if (!this.tunnelBuf || this.tunnelBuf.size < need) {
+        const old = this.tunnelBuf;
+        this.tunnelBuf = this.r.device.createBuffer({ label: 'rail tunnels', size: Math.ceil(need * 1.25 / 4) * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+        if (old) setTimeout(() => old.destroy(), 1200);
+      }
+      if (geom.byteLength) this.r.device.queue.writeBuffer(this.tunnelBuf, 0, geom as Float32Array<ArrayBuffer>);
+    }
+    return this.tunnelVerts > 0 && this.tunnelBuf ? { buf: this.tunnelBuf, verts: this.tunnelVerts } : null;
+  }
+
+  /** Build a `TrainView` with exact two-bogie car poses matching what is rendered. */
+  private trainView(t: Train): TrainView & { ref: Train } {
+    const b = bogieHalf(t.stock);
+    const cars: CarPose[] = t.layout.map((c) => {
+      const p: CarTrackPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true, fx: 0, fy: 0, fz: 0, rx: 0, ry: 0, rz: 0 };
+      sampleCarPose(t.route, t.s + c.offset, b, p);
+      return { x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, kind: c.kind, offset: c.offset };
+    });
+    return { ref: t, stock: t.stock, cars, doorLeft: t.doorLeft, doorRight: t.doorRight, moving: t.v > 1e-3 };
+  }
+
+  /** The train the walker is currently locked inside (while moving or with doors closed), or null. */
+  private lockedTrainView(): TrainView | null {
+    if (!this.riding) return null;
+    const t = this.riding.train;
+    if (t.v > 1e-3 || (t.doorLeft <= DOOR_OPEN && t.doorRight <= DOOR_OPEN)) return this.trainView(t);
+    return null;
+  }
+
+  /** Walkable train views near the walker (plus the currently ridden train, if any). */
+  private nearbyTrains(): (TrainView & { ref: Train })[] {
+    const out: (TrainView & { ref: Train })[] = [];
+    const [ex, ey] = this.eye as [number, number];
+    const at: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true };
+    for (const t of this.trains) {
+      const ridden = this.riding?.train === t;
+      sample(t.route, t.s, at);
+      if (!ridden && Math.hypot(at.x - ex, at.y - ey) > 170) continue;
+      out.push(this.trainView(t));
+    }
+    return out;
+  }
+
+  /** True when the walker is currently riding an underground train. */
+  private ridingUnder(): boolean {
+    if (!this.riding) return false;
+    const { train, carIdx, lx } = this.riding;
+    const car = train.layout[carIdx] ?? train.layout[0]!;
+    const at: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true };
+    sample(train.route, train.s + car.offset + lx, at);
+    return !at.above;
+  }
+
+  /** Move every train along its route, slowing and stopping at stations, animating doors and carrying anyone inside. */
   advance(dt: number, cam: Camera): boolean {
+    this.carried = false;
+    this.eye = cam.eye;
+    const at: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true };
+    const carPos: CarTrackPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true, fx: 0, fy: 0, fz: 0, rx: 0, ry: 0, rz: 0 };
+
+    // Before moving trains, record the walker's local position in the rigid car frame
+    if (cam.walk && !cam.mount && this.foot && !Number.isNaN(this.foot.walker.feet)) {
+      const g = cam.goal, feet = this.foot.walker.feet;
+      const hit = this.trainSpace.probe(g.x, g.y, feet, true);
+      if (hit && hit.inside) {
+        const tr = (hit.train as TrainView & { ref: Train }).ref;
+        this.riding = { train: tr, carIdx: hit.carIdx, lx: hit.lx, ly: hit.ly, lastYaw: hit.car.yaw };
+      } else if (hit && hit.inOpenDoor) {
+        const tr = (hit.train as TrainView & { ref: Train }).ref;
+        if (this.riding && this.riding.train === tr) {
+          this.riding = { train: tr, carIdx: hit.carIdx, lx: hit.lx, ly: hit.ly, lastYaw: hit.car.yaw };
+        }
+      } else if (this.riding) {
+        const tr = this.riding.train;
+        const canExit = tr.v <= 1e-3 && (tr.doorLeft > DOOR_OPEN || tr.doorRight > DOOR_OPEN);
+        const onPlatform = canExit && !!this.trainSpace.base && !Number.isNaN(this.trainSpace.base.floor(g.x, g.y, feet));
+        if (onPlatform) this.riding = null;
+      }
+    } else {
+      this.riding = null;
+    }
+
+    let doorsMoved = false;
     this.simTime += dt;
     const st: TrainState = { s: 0, v: 0, doors: 0, hide: false, stopIdx: -1 };
     for (const t of this.trains) {
       trainState(t.sched, t.phase, this.simTime, st);
       t.s = st.s; t.v = st.v; t.doors = st.doors; t.hide = st.hide;
+      const open = st.doors;
+      if (open > 0 && t.doorLeft === 0 && t.doorRight === 0) {
+        sample(t.route, t.s, at);
+        t.sides = this.platformSides(t, at);
+      }
+      const nl = t.sides[0] ? open : 0, nr = t.sides[1] ? open : 0;
+      if (Math.abs(nl - t.doorLeft) > 1e-4 || Math.abs(nr - t.doorRight) > 1e-4) doorsMoved = true;
+      t.doorLeft = nl; t.doorRight = nr;
     }
+
+    // Carry the walker rigidly with their car, keeping them strictly inside when moving or doors are closed
+    if (this.riding && this.foot && cam.walk && !cam.mount) {
+      const { train, carIdx, lastYaw } = this.riding;
+      const car = train.layout[carIdx] ?? train.layout[0]!;
+      sampleCarPose(train.route, train.s + car.offset, bogieHalf(train.stock), carPos);
+      const locked = train.v > 1e-3 || (train.doorLeft <= DOOR_OPEN && train.doorRight <= DOOR_OPEN);
+      let { lx, ly } = this.riding;
+      if (locked) [lx, ly] = clampInsideCar(train.stock, car.kind, lx, ly);
+      this.riding.lx = lx; this.riding.ly = ly;
+      const floorZ = section(train.stock).floor;
+      const pose: CarPose = { x: carPos.x, y: carPos.y, z: carPos.z, yaw: carPos.yaw, pitch: carPos.pitch, kind: car.kind, offset: car.offset };
+      const [nx, ny, nz] = carLocalToWorld(pose, lx, ly, floorZ);
+      const dx = nx - cam.goal.x, dy = ny - cam.goal.y;
+      const dyaw = Math.atan2(Math.sin(carPos.yaw - lastYaw), Math.cos(carPos.yaw - lastYaw));
+      if (Math.hypot(dx, dy) > 1e-6 || Math.abs(dyaw) > 1e-6 || Math.abs(nz - this.foot.walker.feet) > 1e-5) {
+        cam.goal.x = nx; cam.goal.y = ny;
+        cam.cur.x += dx; cam.cur.y += dy;
+        cam.goal.yaw -= dyaw; cam.cur.yaw -= dyaw;
+        this.foot.walker.feet = nz;
+        cam.lift = cam.rise = nz - this.foot.bare(nx, ny);
+        this.carried = true;
+        this.due = true;
+      }
+      // Prevent the eased camera position (cam.cur) from cutting corners through the car walls
+      if (locked) {
+        const [clx, cly] = worldToCarLocal(pose, cam.cur.x, cam.cur.y, floorZ);
+        const [klx, kly] = clampInsideCar(train.stock, car.kind, clx, cly);
+        if (Math.hypot(klx - clx, kly - cly) > 1e-4) {
+          const [wx, wy] = carLocalToWorld(pose, klx, kly, floorZ);
+          cam.cur.x = wx; cam.cur.y = wy;
+        }
+      }
+      this.riding.lastYaw = carPos.yaw;
+    }
+
     // only a train in view keeps the picture moving, and a new one is due once the train that shows it most has gone half a pixel
-    const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }, [ex, ey, ez] = cam.eye as unknown as [number, number, number], px = cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)); let seen = false, fast = 0;
+    const [ex, ey, ez] = cam.eye as unknown as [number, number, number], px = cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)); let seen = !!this.riding, fast = 0;
     for (const t of this.trains) {
       if (t.hide) continue;
       if (!this.r.inside && !this.routeAbove(t.route)) continue;
       sample(t.route, t.s, at); if (!at.above && !this.r.inside && !this.out(t)) continue; const x = at.x - ex, y = at.y - ey, z = at.z - ez; if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -90)) continue;
       seen = true; fast = Math.max(fast, t.v * px / Math.max(1, Math.hypot(x, y, z) - 90));
     }
-    this.crept += fast * dt; if (this.crept > .5) this.due = true;
+    this.crept += fast * dt; if (this.crept > .5 || (doorsMoved && seen)) this.due = true;
     // escalators, lifts, doors and arrival billboards move while someone is in the station
     const doorsChanged = this.inside ? this.inside.berth(this.trains.flatMap((t) => {
-      if (t.hide || t.doors <= 0) return [];
+      if (t.hide || (t.doorLeft <= 0 && t.doorRight <= 0)) return [];
       sample(t.route, t.s, at);
-      return [[at.x, at.y, at.z, t.doors] as const];
+      return [[at.x, at.y, at.z, Math.max(t.doorLeft, t.doorRight)] as const];
     })) : false;
     const live = this.inside?.live(dt, cam);
     if (live && (live.moved || live.screen) && this.r.inside) { this.due = true; return true; }
@@ -407,25 +573,26 @@ export class Rail implements Layer {
   }
   private routeAbove(route: Route) { let v = this.above.get(route); if (v === undefined) this.above.set(route, v = route.pts.some((p) => p[3] === 1)); return v; }
   /** The place of a train's front. */
-  where(t: Train) { const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }; sample(t.route, t.s, at); return at; }
+  where(t: Train) { const at: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true }; sample(t.route, t.s, at); return at; }
   /** Is any car of a train above ground? */
-  private out(t: Train) { const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }; return t.layout.some((c) => { sample(t.route, t.s + c.offset, at); return at.above; }); }
-
+  private out(t: Train) { const at: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true }; return t.layout.some((c) => { sample(t.route, t.s + c.offset, at); return at.above; }); }
   prepare(cam?: Camera) {
     this.due = false; this.crept = 0; if (!this.carPipes) return;
     if (cam) { this.eye = cam.eye; this.look(cam); }
-    let nn = 0, nx = 0, np = this.stationPins; const pos = { x: 0, y: 0, z: 0, yaw: 0, above: true };
+    let nn = 0, nx = 0, np = this.stationPins;
+    const pos: CarTrackPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true, fx: 0, fy: 0, fz: 0, rx: 0, ry: 0, rz: 0 };
     for (const t of this.trains) {
       if (t.hide) continue;
-      const route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5];
+      const route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5], slide = doorWidth(t.stock) / 2 - .02;
+      const dl = t.doorLeft * slide, dr = t.doorRight * slide, b = bogieHalf(t.stock);
       for (const c of t.layout) {
         const sh = c.sh; if (!sh) continue;
-        sample(route, t.s + c.offset, pos);
+        sampleCarPose(route, t.s + c.offset, b, pos);
         const above = pos.above, data = above ? this.normalData : this.belowData;
         const k = (above ? nn++ : nx++) * 12; if (k + 12 > data.length) { if (above) nn--; else nx--; continue; }
         data[k] = pos.x; data[k + 1] = pos.y; data[k + 2] = pos.z; data[k + 3] = pos.yaw;
-        data[k + 4] = sh.first; data[k + 5] = sh.count; data[k + 6] = 0; data[k + 7] = 0;
-        data[k + 8] = above ? 1 : .9; data[k + 9] = data[k + 10] = data[k + 11] = 0;
+        data[k + 4] = sh.first; data[k + 5] = sh.count; data[k + 6] = dl; data[k + 7] = dr;
+        data[k + 8] = above ? 1 : .9; data[k + 9] = pos.pitch; data[k + 10] = data[k + 11] = 0;
         if (!above) continue; const p = np++ * 8; if (p + 8 <= this.pinData.length) {
           this.pinData[p] = pos.x; this.pinData[p + 1] = pos.y; this.pinData[p + 2] = pos.z + 2.2; this.pinData[p + 3] = t.stock.lrt ? 2.5 : 2.2;
           this.pinData[p + 4] = col[0]; this.pinData[p + 5] = col[1]; this.pinData[p + 6] = col[2]; this.pinData[p + 7] = .95;
@@ -443,18 +610,24 @@ export class Rail implements Layer {
     const origin = this.inside?.plan.m.origin, held = origin ? Math.hypot(ex - origin[0], ey - origin[1]) : 0;
     this.hush = !!this.inside && cam.walk && held < 260;
     const near = (most: number) => { let si = -1, best = most * most; for (let i = 0; i < this.data.stations.length; i++) { const s = this.data.stations[i]!; if (!s.lines.length || this.none.has(i)) continue; const dx = ex - s.x, dy = ey - s.y, d2 = dx * dx + dy * dy; if (d2 < best) { best = d2; si = i; } } return si; };
-    const next = this.inside && !cam.walk && cam.cur.dist < 900 && held > 120 ? near(held * .6) : -1;   // clearly nearer, so that two do not take turns
-    if (this.inside && !this.r.inside && (held > (cam.walk ? 420 : 900) || next >= 0 && next !== this.at) && !this.inside.plan.owns(cam.goal.x, cam.goal.y, foot.walker.feet)) this.leave();
-    if (this.inside || this.loading || !(cam.walk || cam.cur.dist < 900)) return;
-    const si = near(cam.walk ? 320 : 600);
+    const under = this.ridingUnder();
+    const next = this.inside && (!cam.walk && cam.cur.dist < 900 || !!this.riding) && held > 120 ? near(held * .6) : -1;   // clearly nearer, so that two do not take turns
+    // While riding underground, keep the current room alive until the next station finishes loading so the train never vanishes between stations.
+    if (this.inside && !under && (!this.r.inside || !!this.riding && next >= 0 && next !== this.at) && (held > (cam.walk ? 420 : 900) || next >= 0 && next !== this.at) && !this.inside.plan.owns(cam.goal.x, cam.goal.y, foot.walker.feet)) this.leave();
+    if (this.loading || !(cam.walk || cam.cur.dist < 900)) return;
+    const si = this.inside ? (under && next >= 0 && next !== this.at ? next : -1) : near(cam.walk ? 320 : 600);
     if (si < 0) return; this.loading = true;
-    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; } }, this.wake, (plan, bindings) => this.syncSettled(plan, si, bindings))).then((room) => {
+    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; }, tunnels: (x, y) => this.tunnels(x, y), inTunnel: () => this.ridingUnder() }, this.wake, (plan, bindings) => this.syncSettled(plan, si, bindings))).then((room) => {
       this.loading = false; if (!room) { this.none.add(si); return; } if (this.gone) { room.destroy(); return; }
-      this.inside = room; this.at = si; foot.walker.space = room.plan; this.r.indoors = (c) => (room.holds(c) ? room : null); this.wake();
+      const old = this.inside;
+      this.inside = room; this.at = si; this.trainSpace.base = room.plan; this.r.indoors = (c) => (room.holds(c) || this.ridingUnder() ? room : null);
+      this.rebuildTracks();
+      if (old) setTimeout(() => old.destroy(), 1200);
+      this.wake();
     }).catch((e) => { console.error(e); this.none.add(si); this.loading = false; setTimeout(() => this.none.delete(si), 30_000); });
   }
   private leave() {
-    const old = this.inside; if (!old) return; this.inside = null; this.at = -1; this.hush = false; this.r.indoors = null; this.r.inside = false; this.r.away = 0; if (this.foot) this.foot.walker.space = null; this.wake();
+    const old = this.inside; if (!old) return; this.inside = null; this.at = -1; this.hush = false; this.r.indoors = null; this.r.inside = false; this.r.away = 0; this.trainSpace.base = null; this.wake();
     if (this.gone) old.destroy(); else setTimeout(() => old.destroy(), 1200);   // let the last frames using its buffers finish first
   }
 
@@ -471,7 +644,7 @@ export class Rail implements Layer {
 
   get deep() { return this.normalCount > 0 && !!this.mendCars; }
 
-  /** Stations, entrances, signs and portals. They never move, so they are drawn with the city and hide one another as it does. */
+  /** Stations, entrances, signs, portals and 3D rail tracks. They never move, so they are drawn with the city and hide one another as it does. */
   private drawStill(p: GPURenderPassEncoder, way: Way) {
     if (!this.carPipes) return;
     p.setBindGroup(0, this.staticBind); p.setVertexBuffer(0, this.staticBuf); p.setPipeline(this.carPipes.statNormal[way]!);
@@ -479,13 +652,15 @@ export class Rail implements Layer {
     const skip = this.inside?.ready ? this.ranges.filter((q) => q.station === this.at) : [];
     const shown = (all: number, gaps: [number, number][]) => { let from = 0; for (const [a, b] of [...gaps, [all, all] as const]) { if (a > from) p.draw(a - from, 1, from, 0); from = b; } };
     if (this.normalStat) shown(this.normalStat, skip.map((q) => q.verts));
+    if (this.trackVerts) { p.setVertexBuffer(0, this.trackBuf); p.draw(this.trackVerts, 1, 0, 0); }
+    if (this.portalVerts) { p.setVertexBuffer(0, this.portalBuf); p.draw(this.portalVerts, 1, 0, 0); }
     if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); shown(this.signVerts, skip.map((q) => q.signs)); }
     this.inside?.drawStreet(p, way, this.eye);
   }
 
   destroy() {
     this.gone = true; this.leave();
-    for (const b of [this.shapesBuf, this.normalBuf, this.staticBuf, this.pinBuf, this.signBuf]) b.destroy();
+    for (const b of [this.shapesBuf, this.normalBuf, this.staticBuf, this.trackBuf, this.portalBuf, this.tunnelBuf, this.pinBuf, this.signBuf]) b?.destroy();
     this.trains = [];
   }
 }

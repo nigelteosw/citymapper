@@ -59,7 +59,7 @@ export function worldToCarLocal(car: CarPose, x: number, y: number, localZ: numb
 function carLimits(s: Stock, kind: Kind) {
   const t = section(s), Wi = t.half - t.wall, hw = doorWidth(s) / 2;
   const len = kind === 'mid' ? s.length : s.endLength, half = len / 2;
-  const nl = s.look.face.length, cab = s.look.interior.cab;
+  const nl = s.look.face.length, cab = s.look.interior.end === 'cab';
   const ahead = kind === 'front' || kind === 'both';
   const behind = kind === 'back' || kind === 'both';
   const bodyX0 = behind ? -half + nl : -half + .3;
@@ -76,7 +76,7 @@ function lateralLimit(s: Stock, kind: Kind, lx: number): number {
   const inGangway = s.family === 'metro' && ((!behind && lx < bodyX0 + .15) || (!ahead && lx > bodyX1 - .15));
   if (inGangway) return .52;
   const inNose = (!cab) && ((behind && lx < bodyX0) || (ahead && lx > bodyX1));
-  if (inNose) return Math.max(.42, Wi * s.look.face.taper - .26);
+  if (inNose) return .42;   // between the cabinets on either side
   const inVestibule = doors.some((d) => Math.abs(lx - d) <= hw + .14);
   return inVestibule ? Wi - .28 : Wi - .50;
 }

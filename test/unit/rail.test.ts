@@ -5,7 +5,7 @@ import type { RailData } from '../../src/rail/rail.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LINE_STOCK, STOCK, doorCenters, section } from '../../src/rail/fleet.ts';
-import { buildCar, buildShapes, carLayout, KINDS, TAG_DOOR_LB, TAG_DOOR_LF, TAG_DOOR_RB, TAG_DOOR_RF } from '../../src/rail/model.ts';
+import { buildCar, buildShapes, carLayout, KINDS, pack, seatColours, TAG_DOOR_LB, TAG_DOOR_LF, TAG_DOOR_RB, TAG_DOOR_RF } from '../../src/rail/model.ts';
 import { TrainSpace, carLocalToWorld, clampInsideCar, probeTrain, worldToCarLocal, type TrainView } from '../../src/rail/train-space.ts';
 import { GAUGE_HALF, bogieHalf, buildTrackGeometry, sampleCarPose, sampleTrack, type CarTrackPose, type TrackSample } from '../../src/rail/track.ts';
 import { buildPortals, buildTunnelWindow, stationHalfLength } from '../../src/rail/tunnels.ts';
@@ -46,19 +46,36 @@ test('the monorail matches its published width and train length', () => {
   for (const id of LINE_STOCK.SE!) assert.deepEqual([STOCK[id]!.width, STOCK[id]!.endLength * STOCK[id]!.cars], [2.7, 25], id);
 });
 
-test('every vertex is finite, normals are unit length and each car is within budget', () => {
-  const table = buildShapes();
-  assert.equal(table.shapes.length, table.totalVerts * 12);
-  assert.ok(table.shapes.every(Number.isFinite));
-  for (let i = 0; i < table.shapes.length; i += 12) near(Math.hypot(table.shapes[i + 4]!, table.shapes[i + 5]!, table.shapes[i + 6]!), 1, 'normal');
-  for (const [key, shape] of table.offsets) assert.ok(shape.count % 3 === 0 && shape.count / 3 <= 3000, `${key} has ${shape.count / 3} triangles`);
+test('every corner is finite, survives packing, and each car is within budget', () => {
+  const table = buildShapes(), plain = buildShapes(true); assert.equal(table.shapes.length, table.totalVerts * 4);
+  assert.ok(plain.shapes.byteLength < 1e6, `the look from a distance takes ${plain.shapes.byteLength} bytes`); assert.deepEqual([...plain.offsets.keys()], [...table.offsets.keys()]);
+  for (const [key, shape] of table.offsets) { assert.ok(shape.count % 3 === 0 && shape.count / 3 <= 16000, `${key} has ${shape.count / 3} triangles`); assert.ok(shape.far!.count / 3 <= 1200, `${key} has ${shape.far!.count / 3} from a distance`); }
+  for (const id of ['R151', 'T251', 'C801A']) {
+    const mesh = buildCar(STOCK[id]!, 'front'), out = new Uint32Array(mesh.length / 3); pack(mesh, out, 0);
+    for (let i = 0, k = 0; i < mesh.length; i += 12, k += 4) {
+      for (let j = i; j < i + 12; j++) assert.ok(Number.isFinite(mesh[j]!)); const s16 = (v: number) => v << 16 >> 16;
+      near(s16(out[k]!) / 1000, mesh[i]!, 'x'); near(s16(out[k]! >>> 16) / 1000, mesh[i + 1]!, 'y'); near(s16(out[k + 1]!) / 1000, mesh[i + 2]!, 'z'); assert.equal(out[k + 1]! >>> 16 & 7, mesh[i + 3]);
+      // the normal as the shader unfolds it
+      let x = s16(out[k + 2]!) / 32767, y = s16(out[k + 2]! >>> 16) / 32767; const z = 1 - Math.abs(x) - Math.abs(y), t = Math.max(-z, 0); x += x >= 0 ? -t : t; y += y >= 0 ? -t : t; const l = Math.hypot(x, y, z);
+      assert.ok((x * mesh[i + 4]! + y * mesh[i + 5]! + z * mesh[i + 6]!) / l > .9999, `${id} normal`);
+    }
+  }
 });
 
-test('every line has a train and every train a shape of each kind', () => {
-  const table = buildShapes();
+test('every line has a train and every train a shape for each of its cars', () => {
+  const table = buildShapes(true);
   for (const line of ['NS', 'EW', 'NE', 'CC', 'DT', 'TE', 'BP', 'SK', 'PG', 'SE']) {
     assert.ok(LINE_STOCK[line]?.length, line);
-    for (const id of LINE_STOCK[line]!) for (const kind of KINDS) assert.ok(table.offsets.get(`${id}:${kind}`), `${id}:${kind}`);
+    for (const id of LINE_STOCK[line]!) {
+      const s = STOCK[id]!, cars = carLayout(s); for (const c of cars) assert.ok(table.offsets.get(`${id}:${c.kind}`), `${id}:${c.kind}`); if (s.look.wire) assert.ok(table.offsets.get(`${id}:wire`));
+      const seats = seatColours(s); assert.equal(seats.length, cars.length); for (const v of seats.flat()) assert.ok(Number.isInteger(v) && v > 0 && v <= 0xffffff, `${id} seat ${v}`);
+    }
+  }
+});
+
+test('the paint of a nose is made of convex pieces, each counter-clockwise', () => {
+  for (const s of Object.values(STOCK)) for (const p of s.look.face.paint) for (let i = 0; i < p.at.length; i++) {
+    const [a, b, c] = [p.at[i]!, p.at[(i + 1) % p.at.length]!, p.at[(i + 2) % p.at.length]!]; assert.ok((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) > -1e-9, `${s.id} ${p.hex} at ${b}`);
   }
 });
 
@@ -76,7 +93,7 @@ test('no gap between body and nose', () => {
   for (const s of Object.values(STOCK)) {
     const mesh = buildCar(s, 'front'), t = section(s), base = s.endLength / 2 - s.look.face.length;
     // Every corner of the body's cross-section where the nose begins is met by triangles from both sides of it.
-    for (const [y, z] of [[t.half, t.bottom], [t.half, t.shoulder], [t.half - t.inset, t.roof]]) for (const k of [-1, 1]) {
+    for (const [y, z] of [[t.half, t.bottom], [t.half, t.shoulder], [0, t.roof]]) for (const k of [-1, 1]) {
       let body = false, nose = false;
       for (let i = 0; i < mesh.length; i += 36) {
         const corners = [0, 12, 24].map((o) => [mesh[i + o]!, mesh[i + o + 1]!, mesh[i + o + 2]!] as const);

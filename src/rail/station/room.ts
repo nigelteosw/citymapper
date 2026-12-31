@@ -5,6 +5,7 @@ import { DEPTH, SAMPLES, type Layer, type Renderer, type Way } from '../../engin
 import { SIMPLE } from '../../engine/simple.ts';
 import { Vector3, type Built, type Material, type Object3D } from '../../../vendor/sg-mrt/index.js';
 import { Rooms, within } from './space.ts';
+import { CAR_WGSL } from '../model.ts';
 
 const HEAD = SIMPLE + /* wgsl */`
 struct St { at: vec4f, turn: vec4f, cuts: array<vec4f, 48> }   // origin x, y and ground height, how many cuts; cos, sin, alone; then for each cut: middle and height, half sizes and turn
@@ -112,27 +113,17 @@ fn through(v: F) -> f32 {
 @fragment fn fsDownSign(v: F) -> D { let c = sign(v); return D(c, through(v)); }
 `;
 const CARS = HEAD + /* wgsl */`
-struct CarInst { at: vec4f, shape: vec4f, extra: vec4f }
-@group(0) @binding(5) var<storage, read> shapes: array<vec4f>;
+@group(0) @binding(5) var<storage, read> shapes: array<vec4u>;
 @group(0) @binding(6) var<storage, read> cars: array<CarInst>;
+${CAR_WGSL}
 struct F { @builtin(position) pos: vec4f, @location(0) col: vec3f }
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> F {
   let car = cars[ii]; if (vi >= u32(car.shape.y)) { return F(vec4f(0.0, 0.0, -1.0, 1.0), vec3f(0.0)); }
-  let b = (u32(car.shape.x) + vi) * 3u; let p0 = shapes[b]; let n = shapes[b + 1u]; let c = shapes[b + 2u];
-  let tag = u32(p0.w + 0.5);
-  var px = p0.x;
-  if (tag == 1u) { px += car.shape.z; }
-  else if (tag == 2u) { px -= car.shape.z; }
-  else if (tag == 3u) { px += car.shape.w; }
-  else if (tag == 4u) { px -= car.shape.w; }
-  let cp = cos(car.extra.y); let sp = sin(car.extra.y);
-  let rx = cp * px - sp * p0.z; let rz = sp * px + cp * p0.z;
-  let cy = cos(car.at.w); let sy = sin(car.at.w);
-  let w = vec3f(car.at.x + cy * rx - sy * p0.y, car.at.y + sy * rx + cy * p0.y, car.at.z + rz);
-  let nxp = cp * n.x - sp * n.z; let nzp = sp * n.x + cp * n.z;
-  let light = 0.62 + 0.28 * max(nzp, 0.0) + 0.14 * max(-nzp, 0.0) + 0.1 * abs(sy * nxp + cy * n.y);
-  let srgb = pow(clamp(c.rgb, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
-  return F(view.vp * vec4f(w - eye(), 1.0), mix(srgb * light, srgb * (1.0 + 0.2 * c.a), min(c.a, 1.0)));
+  let q = cornerOf(car, vi); let n = q.n; let rel = q.w - eye(); let v = -normalize(rel); let base = pow(q.c, vec3f(1.0 / 2.2)); let edge = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
+  // the cabin has its own lamps overhead; the outside is lit by the station's, from above and from the side
+  var light = 0.8 + 0.16 * n.z + 0.05 * abs(n.x); if (q.fin == 1u) { light = 0.9 + 0.12 * n.z + 0.04 * n.y; if (!aboard(car, eye())) { light *= 0.82; } }
+  var shine = edge * 0.14; if (q.fin == 2u) { shine += 0.05 + 0.1 * smoothstep(0.1, 0.8, reflect(-v, n).z); }
+  return F(view.vp * vec4f(rel, 1.0), mix(base * light + shine, base * (1.0 + 0.2 * q.glow), min(q.glow, 1.0)));
 }
 @fragment fn fsRoom(v: F) -> @location(0) vec4f { return vec4f(v.col, 1.0); }
 `;

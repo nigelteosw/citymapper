@@ -1,7 +1,7 @@
 import type { Camera } from '../view/camera.ts';
 import { DEPTH, SAMPLES, type Layer, type Renderer, type Way } from '../engine/renderer.ts';
-import { SIMPLE } from '../engine/simple.ts';
-import { buildShapes, carLayout, lin, type Kind, type Shape, type ShapeTable } from './model.ts';
+import { SHARED, SIMPLE } from '../engine/simple.ts';
+import { buildShapes, CAR_WGSL, carLayout, lin, seatColours, type Kind, type Shape, type ShapeTable } from './model.ts';
 import { stationShells, type Piece, type Shell } from './stations.ts';
 import { LINE_STOCK, STOCK, doorWidth, section, type Stock } from './fleet.ts';
 import type { Ground } from './station/open.ts';
@@ -18,35 +18,29 @@ export interface Route { id: string; line: string; name: string; from_: string; 
 export interface Station { name: string; codes: string[]; lines: string[]; x: number; y: number; exits: [string, number, number, number, number?][]; roofed?: string[]; viaduct?: { z: number; outline: [number, number][]; columns: [number, number][] } }
 export interface RailData { v: string; lines: Record<string, { name: string; colour: string }>; routes: Route[]; stations: Station[] }
 
-const CAR_SHADER = SIMPLE + /* wgsl */`
-struct CarInst { at: vec4f, shape: vec4f, extra: vec4f }
-@group(0) @binding(4) var<storage, read> shapes: array<vec4f>;
+const CAR_SHADER = SHARED + /* wgsl */`
+@group(0) @binding(4) var<storage, read> shapes: array<vec4u>;
 @group(0) @binding(5) var<storage, read> cars: array<CarInst>;
+${CAR_WGSL}
+/** lit: how much of the sun reaches it, below zero where it is under a cabin's own lamps; share: of the picture. */
+struct O { @builtin(position) @invariant pos: vec4f, @location(0) @interpolate(flat) c: vec4f, @location(1) n: vec3f, @location(2) rel: vec3f, @location(3) lit: f32, @location(4) @interpolate(flat) kind: vec3f }
 @vertex fn vsCar(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> O {
-  let car = cars[ii];
-  let count = u32(car.shape.y);
-  if (vi >= count) { return none(); }
-  let b = (u32(car.shape.x) + vi) * 3u;
-  let p0 = shapes[b]; let n = shapes[b + 1u]; let c = shapes[b + 2u];
-  let tag = u32(p0.w + 0.5);
-  var px = p0.x;
-  if (tag == 1u) { px += car.shape.z; }
-  else if (tag == 2u) { px -= car.shape.z; }
-  else if (tag == 3u) { px += car.shape.w; }
-  else if (tag == 4u) { px -= car.shape.w; }
-  let cp = cos(car.extra.y); let sp = sin(car.extra.y);
-  let rx = cp * px - sp * p0.z; let rz = sp * px + cp * p0.z;
-  let cy = cos(car.at.w); let sy = sin(car.at.w);
-  let w = vec3f(car.at.x + cy * rx - sy * p0.y, car.at.y + sy * rx + cy * p0.y, car.at.z + rz);
-  let rel = w - vec3f(view.camFloor.xy, 0.0) - view.camFrac.xyz;
-  let nxp = cp * n.x - sp * n.z; let nzp = sp * n.x + cp * n.z;
-  let nw = vec3f(cy * nxp - sy * n.y, sy * nxp + cy * n.y, nzp);
-  let lit = sunlight(rel, nw) / max(scene.sun.z, 0.02);
-  var o: O; o.pos = view.vp * vec4f(rel, 1.0); o.uv = vec2f(0.0); o.soft = 0.0;
-  let em = c.rgb * c.a * mix(0.35, 2.2, scene.night);
-  let col = finish(c.rgb * (ambient(nw) + scene.sunCol.rgb * max(dot(nw, scene.sun.xyz), 0.0) * lit) + em, rel);
-  o.col = vec4f(col.rgb, car.extra.x);
-  return o;
+  var o: O; let car = cars[ii]; if (vi >= u32(car.shape.y)) { o.pos = vec4f(0.0, 0.0, -1.0, 1.0); return o; }
+  let q = cornerOf(car, vi); let eye = vec3f(view.camFloor.xy, 0.0) + view.camFrac.xyz; let rel = q.w - eye; o.pos = view.vp * vec4f(rel, 1.0); o.c = vec4f(q.c, q.glow); o.n = q.n; o.rel = rel;
+  o.kind = vec3f(f32(q.fin), select(0.0, 1.0, q.fin == 1u && aboard(car, eye)), car.extra.x); if (q.fin != 1u) { o.lit = sunlight(rel, q.n) / max(scene.sun.z, 0.02); } return o;
+}
+// the paint shines, so its light is worked out at each pixel
+@fragment fn fs(o: O) -> @location(0) vec4f {
+  let n = normalize(o.n); let v = -normalize(o.rel); var light: vec3f; var shine = vec3f(0.0);
+  if (o.kind.x == 1.0) {   // in the cabin: its own lamps, and the day through the windows; from outside it lies behind tinted glass
+    light = ambient(vec3f(0.0, 0.0, 1.0)) * (0.42 + 0.1 * n.z) + vec3f(1.0, 0.98, 0.94) * (0.3 + 0.06 * max(n.z, 0.0)) * mix(1.0, 1.7, scene.night);
+    if (o.kind.y == 0.0) { light *= 0.5; shine = scene.skyLow.rgb * 0.07; }
+  } else {
+    light = ambient(n) + scene.sunCol.rgb * max(dot(n, scene.sun.xyz), 0.0) * o.lit;
+    let r = reflect(-v, n); let edge = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0); shine = mix(scene.ground.rgb, scene.skyLow.rgb, smoothstep(-0.15, 0.2, r.z)) * mix(0.03, 0.08, step(2.0, o.kind.x)) + scene.skyLow.rgb * edge * 0.35;
+    shine += scene.sunCol.rgb * pow(max(dot(r, scene.sun.xyz), 0.0), 90.0) * o.lit * 0.3;
+  }
+  return vec4f(finish(o.c.rgb * light + shine + o.c.rgb * o.c.a * mix(0.5, 2.2, scene.night), o.rel).rgb, o.kind.z);
 }
 `;
 
@@ -169,7 +163,7 @@ class SignPile {
 }
 
 /** How near (m) a train is drawn with its insides, which show through its windows. */
-const PLAIN = 220;
+const PLAIN = matchMedia('(pointer: coarse)').matches ? 45 : 75;
 /** Pixels that a metre covers at one metre from the eye. */
 const lensOf = (cam: Camera) => cam.h / (2 * Math.tan(cam.fov / 2)) * Math.min(devicePixelRatio, 2);
 /** Where a route point lies, looking forwards, at a distance in metres (wrapping on a loop, extending at the ends otherwise). */
@@ -177,7 +171,7 @@ function sample(r: Route, s: number, out: TrackSample) {
   sampleTrack(r, s, out);
 }
 
-interface Train { route: Route; sched: RouteSchedule; phase: number; index: number; stock: Stock; layout: { offset: number; kind: Kind; sh?: Shape }[]; s: number; v: number; doors: number; hide: boolean; doorLeft: number; doorRight: number; sides: [boolean, boolean] }
+interface Train { route: Route; sched: RouteSchedule; phase: number; index: number; stock: Stock; layout: { offset: number; kind: Kind; key: string; seats: [number, number]; sh?: Shape }[]; s: number; v: number; doors: number; hide: boolean; doorLeft: number; doorRight: number; sides: [boolean, boolean] }
 
 /** MRT and LRT trains, tunnel mouths and station entrance markers. Trains run at the solved track height, and are illustrative, not
  * live. Those below the ground are drawn only for someone down in a station: see station/room.ts. */
@@ -203,17 +197,18 @@ export class Rail implements Layer {
   private foot?: Ground & { walker: Walker };
   private shells: Shell[] = [];
   readonly trainSpace: TrainSpace;
+  /** Settled once the trains have their cabins. */
+  readonly detailed: Promise<void>;
   private riding: { train: Train; carIdx: number; lx: number; ly: number; lastYaw: number } | null = null;
   get isRiding(): boolean { return !!this.riding; }
 
   constructor(r: Renderer, data: RailData, wake: () => void, foot?: Ground & { walker: Walker }) {
-    this.r = r; this.data = data; this.table = buildShapes(); this.foot = foot; this.wake = wake;
+    this.r = r; this.data = data; this.table = buildShapes(true); this.foot = foot; this.wake = wake;
     this.shells = stationShells(data);
     this.trainSpace = new TrainSpace(null, () => this.nearbyTrains(), () => this.lockedTrainView());
     if (foot) foot.walker.space = this.trainSpace;
     const { device } = r, U = GPUBufferUsage;
-    this.shapesBuf = device.createBuffer({ label: 'rail shapes', size: Math.max(16, this.table.shapes.byteLength), usage: U.STORAGE | U.COPY_DST });
-    device.queue.writeBuffer(this.shapesBuf, 0, this.table.shapes as Float32Array<ArrayBuffer>);
+    this.shapesBuf = this.shapesBuffer();
 
     // Trains: one model per stock, assigned to a route from the list for its line; placed on a deterministic headway schedule.
     for (const route of data.routes) {
@@ -224,7 +219,7 @@ export class Rail implements Layer {
       const st: TrainState = { s: 0, v: 0, doors: 0, hide: false, stopIdx: -1 };
       sched.phases.forEach((phase, i) => {
         const stock = STOCK[stocks[(i + seed) % stocks.length]!]!;
-        const layout = carLayout(stock).map((c) => ({ offset: c.offset, kind: c.kind, sh: this.table.offsets.get(stock.id + ':' + c.kind) }));
+        const seats = seatColours(stock), layout = carLayout(stock).map((c, i, all) => { const key = stock.id + ':' + (stock.look.wire && all.length === 6 && (i === 1 || i === 4) ? 'wire' : c.kind); return { offset: c.offset, kind: c.kind, key, seats: seats[i]!, sh: this.table.offsets.get(key) }; });
         trainState(sched, phase, this.simTime, st);
         this.trains.push({ route, sched, phase, index: i, stock, layout, s: st.s, v: st.v, doors: st.doors, hide: st.hide, doorLeft: 0, doorRight: 0, sides: [true, true] });
       });
@@ -258,6 +253,11 @@ export class Rail implements Layer {
 
     const carLayoutG = r.layerLayout([{ type: 'read-only-storage' }, { type: 'read-only-storage' }], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT);
     this.normalBind = r.layerBind(carLayoutG, [this.shapesBuf, this.normalBuf]);
+    // the trains with their cabins take a while to build: until they come, all are drawn as from a distance
+    this.detailed = new Promise((done) => {
+      const w = new Worker(new URL('./shapes.worker.ts', import.meta.url), { type: 'module' }); w.onerror = (e) => { console.error('trains', e.message); done(); };
+      w.onmessage = (e: MessageEvent<ShapeTable>) => { w.terminate(); done(); if (this.gone) return; const old = this.shapesBuf; this.table = e.data; this.shapesBuf = this.shapesBuffer(); this.normalBind = r.layerBind(carLayoutG, [this.shapesBuf, this.normalBuf]); for (const t of this.trains) for (const c of t.layout) c.sh = this.table.offsets.get(c.key); setTimeout(() => old.destroy(), 1200); this.due = true; wake(); };
+    });
     const statLayout = r.layerLayout([], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT);
     this.staticBind = r.layerBind(statLayout, []);
     const pinLayout = r.layerLayout([{ type: 'read-only-storage' }], GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT);
@@ -398,6 +398,8 @@ export class Rail implements Layer {
     }
     return (q: ArrivalQuery) => arrivalsFor(q, plan, station, this.schedules, bindings, this.simTime);
   }
+
+  private shapesBuffer(): GPUBuffer { const b = this.r.device.createBuffer({ label: 'rail shapes', size: Math.max(16, this.table.shapes.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); this.r.device.queue.writeBuffer(b, 0, this.table.shapes); return b; }
 
   /** Which side(s) of a dwelling train have a platform: [left (+y), right (-y)]. */
   private platformSides(t: Train, pos: { x: number; y: number; z: number; yaw: number }): [boolean, boolean] {
@@ -648,7 +650,7 @@ export class Rail implements Layer {
     this.due = false; this.crept = 0; if (!this.carPipes) return;
     if (cam) { this.eye = cam.eye; this.planes = cam.planes; this.lens = lensOf(cam); this.look(cam); }
     let nx = 0, np = this.stationPins; const [ex, ey, ez] = this.eye as [number, number, number], bins = this.bins, planes = this.planes, far2 = (this.lens * 2.5) ** 2, near2 = PLAIN * PLAIN; for (const l of bins.values()) l.length = 0;
-    const pos: CarTrackPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true, fx: 0, fy: 0, fz: 0, rx: 0, ry: 0, rz: 0 };
+    const pos: CarTrackPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true, fx: 0, fy: 0, fz: 0, rx: 0, ry: 0, rz: 0 }, mine = this.riding?.train;
     for (const t of this.trains) {
       if (t.hide) continue;
       const route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5], slide = doorWidth(t.stock) / 2 - .02;
@@ -656,13 +658,14 @@ export class Rail implements Layer {
       for (const c of t.layout) {
         const sh = c.sh; if (!sh) continue;
         sampleCarPose(route, t.s + c.offset, b, pos);
+        // the last car is the first one turned round: its left is then its right, and its lamps are red
+        const x = pos.x - ex, y = pos.y - ey, z = pos.z + 2 - ez, d2 = x * x + y * y + z * z, use = d2 < near2 || t === mine ? sh : sh.far ?? sh, turn = !!sh.turned, yaw = turn ? pos.yaw + Math.PI : pos.yaw, pitch = turn ? -pos.pitch : pos.pitch, [l, r] = turn ? [dr, dl] : [dl, dr], seat = turn ? -c.seats[0] : c.seats[0];
         if (!pos.above) {
           const k = nx * 12, data = this.belowData; if (k + 12 > data.length) continue; nx++;
-          data[k] = pos.x; data[k + 1] = pos.y; data[k + 2] = pos.z; data[k + 3] = pos.yaw; data[k + 4] = sh.first; data[k + 5] = sh.count; data[k + 6] = dl; data[k + 7] = dr; data[k + 8] = .9; data[k + 9] = pos.pitch; data[k + 10] = data[k + 11] = 0; continue;
+          data[k] = pos.x; data[k + 1] = pos.y; data[k + 2] = pos.z; data[k + 3] = yaw; data[k + 4] = use.first; data[k + 5] = use.count; data[k + 6] = l; data[k + 7] = r; data[k + 8] = .9; data[k + 9] = pitch; data[k + 10] = seat; data[k + 11] = c.seats[1]; continue;
         }
         // only cars in view and wider than a pixel are handed over, and those far off without their insides
-        const x = pos.x - ex, y = pos.y - ey, z = pos.z + 2 - ez, d2 = x * x + y * y + z * z;
-        if (d2 < far2 && !planes.some((q) => q[0]! * x + q[1]! * y + q[2]! * z + q[3]! < -14)) { const use = d2 < near2 ? sh : sh.far ?? sh; let l = bins.get(use); if (!l) bins.set(use, l = []); l.push(pos.x, pos.y, pos.z, pos.yaw, use.first, use.count, dl, dr, 1, pos.pitch, 0, 0); }
+        if (d2 < far2 && !planes.some((q) => q[0]! * x + q[1]! * y + q[2]! * z + q[3]! < -14)) { let q = bins.get(use); if (!q) bins.set(use, q = []); q.push(pos.x, pos.y, pos.z, yaw, use.first, use.count, l, r, 1, pitch, seat, c.seats[1]); }
         const p = np++ * 8; if (p + 8 <= this.pinData.length) {
           this.pinData[p] = pos.x; this.pinData[p + 1] = pos.y; this.pinData[p + 2] = pos.z + 2.2; this.pinData[p + 3] = t.stock.lrt ? 2.5 : 2.2;
           this.pinData[p + 4] = col[0]; this.pinData[p + 5] = col[1]; this.pinData[p + 6] = col[2]; this.pinData[p + 7] = .95;
@@ -686,7 +689,7 @@ export class Rail implements Layer {
     if (this.loading || !(cam.walk || cam.cur.dist < 900)) return;
     const si = this.inside ? (under && next >= 0 && next !== this.at ? next : -1) : near(cam.walk ? 320 : 600);
     if (si < 0) return; this.loading = true;
-    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; }, tunnels: (x, y) => this.tunnels(x, y), inTunnel: () => this.ridingUnder() }, this.wake, (plan, bindings) => this.syncSettled(plan, si, bindings))).then((room) => {
+    void Promise.all([import('./station/open.ts'), this.detailed]).then(([{ openStation }]) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; }, tunnels: (x, y) => this.tunnels(x, y), inTunnel: () => this.ridingUnder() }, this.wake, (plan, bindings) => this.syncSettled(plan, si, bindings))).then((room) => {
       this.loading = false; if (!room) { this.none.add(si); return; } if (this.gone) { room.destroy(); return; }
       const old = this.inside;
       this.inside = room; this.at = si; this.trainSpace.base = room.plan; this.r.indoors = (c) => (room.holds(c) || this.ridingUnder() ? room : null);

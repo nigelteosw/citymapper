@@ -1,12 +1,15 @@
 import { DRAWN, LIGHT } from './shaders.ts';
 
-/** What vehicles and lamps share: everything is worked out at the corners, so a pixel costs one multiplication. */
-export const SIMPLE = DRAWN + /* wgsl */`
+/** What every layer binds, and the light of the day. */
+export const SHARED = DRAWN + /* wgsl */`
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> scene: Scene;
 @group(0) @binding(2) var shadowMap: texture_depth_2d_array;
 @group(0) @binding(3) var shadowSamp: sampler_comparison;
-` + LIGHT + /* wgsl */`
+` + LIGHT;
+
+/** What vehicles and lamps share: everything is worked out at the corners, so a pixel costs one multiplication. */
+export const SIMPLE = SHARED + /* wgsl */`
 struct O { @builtin(position) @invariant pos: vec4f, @location(0) @interpolate(flat) col: vec4f, @location(1) @interpolate(flat) soft: f32, @location(2) uv: vec2f }
 fn none() -> O { var o: O; o.pos = vec4f(0.0, 0.0, -1.0, 1.0); return o; }
 /** Lights are added to what is behind them, so they carry no cover of their own. soft 0: round and fading out; more: a patch with an edge that wide. */

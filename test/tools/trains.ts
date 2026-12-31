@@ -3,7 +3,7 @@
 import { writeFileSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
 import { STOCK } from '../../src/rail/fleet.ts';
-import { buildCar, buildShapes, carLayout } from '../../src/rail/model.ts';
+import { buildCar, buildShapes, carLayout, seatColours } from '../../src/rail/model.ts';
 
 const out = process.argv[2] ?? 'trains.png';
 const ids = Object.keys(STOCK).filter((id) => !id.startsWith('SENTOSA') || id.endsWith('green') || id.endsWith('blue'));
@@ -11,7 +11,7 @@ const ROW = 150, W = 1500, H = ids.length * ROW, SS = 2;
 const px = new Uint8Array(W * SS * H * SS * 3).fill(150), depth = new Float32Array(W * SS * H * SS).fill(-Infinity);
 
 /** An orthographic view: turned by yaw about the vertical, then tipped by pitch towards the eye. */
-function draw(mesh: Float32Array, dx: number, yaw: number, pitch: number, scale: number, ox: number, oy: number) {
+function draw(mesh: Float32Array, seats: readonly number[], dx: number, yaw: number, pitch: number, scale: number, ox: number, oy: number) {
   const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
   const sun = [.4, -.6, .7].map((v) => v / Math.hypot(.4, .6, .7));
   for (let i = 0; i < mesh.length; i += 36) {
@@ -21,9 +21,9 @@ function draw(mesh: Float32Array, dx: number, yaw: number, pitch: number, scale:
     });
     const [a, b, c] = P as [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]];
     const area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]); if (Math.abs(area) < 1e-6) continue;
-    const nx = mesh[i + 4]!, ny = mesh[i + 5]!, nz = mesh[i + 6]!, glow = mesh[i + 11]!;
-    const light = glow ? 1.4 : .55 + .55 * Math.max(0, nx * sun[0]! + ny * sun[1]! + nz * sun[2]!);
-    const rgb = [8, 9, 10].map((k) => Math.min(255, Math.sqrt(mesh[i + k]! * light) * 255));
+    const nx = mesh[i + 4]!, ny = mesh[i + 5]!, nz = mesh[i + 6]!, glow = mesh[i + 11]!, seat = seats[-1 - glow];
+    const light = glow > 0 ? 1.4 : .55 + .55 * Math.max(0, nx * sun[0]! + ny * sun[1]! + nz * sun[2]!);
+    const rgb = [8, 9, 10].map((k) => Math.min(255, Math.sqrt(mesh[i + k]! * light * (seat === undefined ? 1 : ((seat >> (10 - k) * 8 & 255) / 255) ** 2)) * 255));
     const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0]))), x1 = Math.min(W * SS - 1, Math.ceil(Math.max(a[0], b[0], c[0])));
     const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1]))), y1 = Math.min(H * SS - 1, Math.ceil(Math.max(a[1], b[1], c[1])));
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
@@ -42,10 +42,10 @@ ids.forEach((id, row) => {
   // Side view of the leading car and the one behind it; three-quarter and head-on views of the leading car.
   const layout = carLayout(s), shown = layout.slice(-2), head = shown.at(-1)!;
   const centre = head.offset + (head.kind === 'mid' ? s.length : s.endLength) / 2;
-  for (const c of shown) draw(buildCar(s, c.kind), c.offset - centre, 0, .04, 18, 880, base + 115);
+  for (const c of shown) draw(buildCar(s, c.kind), seatColours(s).at(-1)!, c.offset - centre, 0, .04, 18, 880, base + 115);
   const cab = buildCar(s, head.kind), half = s.endLength / 2;
-  draw(cab, -half, -.95, .22, 30, 1260, base + 122);
-  draw(cab, -half, -Math.PI / 2, .05, 34, 1420, base + 135);
+  draw(cab, seatColours(s).at(-1)!, -half, -.95, .22, 30, 1260, base + 122);
+  draw(cab, seatColours(s).at(-1)!, -half, -Math.PI / 2, .05, 34, 1420, base + 135);
 });
 
 // Average the samples down and write a PNG.
@@ -64,4 +64,4 @@ const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4
 writeFileSync(out, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
 console.log(out, ids.join(' '));
 const table = buildShapes();
-console.log(ids.map((id) => `${id} ${['mid', 'front', 'both'].map((k) => table.offsets.get(`${id}:${k}`)!.count / 3).join('/')}`).join(', '));
+console.log([...table.offsets].map(([k, v]) => `${k} ${v.count / 3}/${v.far!.count / 3}`).join(', '));

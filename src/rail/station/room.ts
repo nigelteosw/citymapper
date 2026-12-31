@@ -149,7 +149,7 @@ struct TF { @builtin(position) pos: vec4f, @location(0) col: vec3f }
   let far = mix(vec3f(0.04, 0.045, 0.055), srgb * 0.45, v.col.a * 0.65);
   return TF(view.vp * vec4f(rel, 1.0), mix(lit, far, fog));
 }
-@fragment fn fs(v: TF) -> @location(0) vec4f { return vec4f(v.col, 1.0); }
+@fragment fn fsTunnel(v: TF) -> @location(0) vec4f { return vec4f(v.col, 1.0); }
 `;
 
 /** What the station takes from the rail layer: the car shapes, underground cars this frame, and bored tunnel geometry. */
@@ -239,7 +239,7 @@ export class Room implements Layer {
       primitive: { cullMode: cull ? 'back' : 'none', frontFace: 'ccw' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: write, depthCompare: 'greater-equal', depthBias: bias, depthBiasSlopeScale: bias ? 2 : 0 } });
     const set = async (count: number) => { const [solid, sign, glass, down, downSign, cars, tunnel] = await Promise.all([make(count, 'fsRoom', false, true), make(count, 'fsSign', true, true, true, 2), make(count, 'fsGlass', true, false, false), make(count, 'fsDown', false, true), make(count, 'fsDownSign', true, true, true, 2),
       device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [carLayout] }), vertex: { module: carModule, entryPoint: 'vs' }, fragment: { module: carModule, entryPoint: 'fsRoom', targets: [{ format: r.fmt }] }, primitive: { cullMode: 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' } }),
-      device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module: tunnelModule, entryPoint: 'vs', buffers: [tunnelAttr] }, fragment: { module: tunnelModule, entryPoint: 'fs', targets: [{ format: r.fmt }] }, primitive: { cullMode: 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' } })]); return { solid, sign, glass, down, downSign, cars, tunnel }; };
+      device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module: tunnelModule, entryPoint: 'vs', buffers: [tunnelAttr] }, fragment: { module: tunnelModule, entryPoint: 'fsTunnel', targets: [{ format: r.fmt }] }, primitive: { cullMode: 'none' }, multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' } })]); return { solid, sign, glass, down, downSign, cars, tunnel }; };
     void Promise.all([set(1), set(SAMPLES)]).then(([quick, smooth]) => { this.pipes = { quick, smooth }; r.away = away; wake(); }).catch(console.error);
   }
   private flat(data: Uint8Array | Uint16Array, w: number, h: number, format: GPUTextureFormat, bytes: number): GPUTexture {

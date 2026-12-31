@@ -18,4 +18,5 @@ Changed in theirs:
 - `js/station/ways-out.js`: a lift beside an underground exit (`also: { lift: { dist, side } }`), from its passage floor to the street.
 - `js/parts/exits.js`, `js/parts/exit-info.js`: the Bayshore entrance style (raking dark roof, timber soffit, leaning fins).
 - `js/station/ways-out.js`, `js/station/known.js`: the option `subSet` says which escalators and stairs lead from an underpass up to the hall (Tanah Merah: three escalators and stairs).
+- `js/station/build.js`: `buildShell(..., 'far')` passes `dress: false` to entrances and shells so far-view tiles omit fine street furniture (bike racks, bollards, posts) that the full station draws up close.
 - `js/parts/sign-core.js`, `js/parts/sign-maps.js`: fonts and data come from `base.js`, so that they are found wherever the map is published.

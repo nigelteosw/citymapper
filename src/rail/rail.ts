@@ -313,11 +313,11 @@ export class Rail implements Layer {
     }
   }
 
-  /** Station entrances at every LTA exit: a small canopy, line-colour fascia, posts, railings and a name board. */
+  /** Station entrances for Sentosa Express: a small canopy, line-colour fascia, posts, railings and a name board. Every other station's entrances are baked into the city tiles by pipeline/shells.ts. */
   private stationMarkers(p: Pile, signs: SignPile) {
     const grey = rgba('#8e9496'), roofCol = rgba('#dfe3e4'), rail = rgba('#8d9a9f'), dark = rgba('#25282a');
     for (let si = 0; si < this.data.stations.length; si++) {
-      const s = this.data.stations[si]!; if (!s.lines.length || !s.exits.length) continue;
+      const s = this.data.stations[si]!; if (!s.lines.length || !s.exits.length || !s.lines.includes('SE')) continue;
       const v0 = p.a.length / 10, s0 = signs.a.length / 8;
       const bands = s.lines.slice(0, 2).map((l) => rgba(this.data.lines[l]?.colour ?? this.defaultLine));
       for (const [, x, y, z, indoors] of s.exits) {

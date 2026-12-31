@@ -60,7 +60,7 @@ class Stations:
         parent = B.parent.values if 'parent' in B.columns else np.full(len(B), -1, int)
         osm = B.osm.values if 'osm' in B.columns else np.full(len(B), '', object)
         # Include elevated building:part footprints (base > 0) so upper station roofs/canopies are removed with the station, not left clipping.
-        ok = (B.keep & B.kind.isin(list(REPLACED_KINDS))).values
+        ok = (B.keep & B.kind.isin(list(REPLACED_KINDS))).to_numpy(copy=True)
         if protected:
             prot = set(protected)
             ok &= ~np.isin(osm, list(prot))

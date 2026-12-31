@@ -360,6 +360,9 @@ export function buildPortals(data: RailData): Float32Array {
     localBox(out, frame, -.91, -.87, sigV - .08, sigV + .08, 2.95, 3.12, SIG_RED);
     localBox(out, frame, -.91, -.87, sigV - .08, sigV + .08, 2.68, 2.85, SIG_GREEN);
 
+    // The dark of the tunnel begins just inside, so that nothing the city has behind the mouth shows through it.
+    localBox(out, frame, 1.3, 1.36, -rightWallLat, leftWallLat, -.4, 4.4, THROAT_CEIL);
+
     // 4. Deep dark recessed tunnel throat (u = 0 m to +20 m underground) so the entrance looks solid and deep
     const throatLen = 20, throatSteps = 5, dtu = throatLen / throatSteps;
     for (let k = 0; k < throatSteps; k++) {

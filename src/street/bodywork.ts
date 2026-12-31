@@ -23,7 +23,7 @@ class Mesh {
     const l = Math.hypot(...n) || 1, b = (k: number) => Math.round(n[k]! / l * 127) & 255;
     this.v.push(...p, new Float32Array(Uint32Array.of((b(0) | b(1) << 8 | b(2) << 16 | role << 24) >>> 0).buffer)[0]!, ...this.hub, 0);
   }
-  quad(role: number, a: P3, b: P3, c: P3, d: P3) { const n = normal(a, b, c, d); for (const p of [a, b, c, a, c, d]) this.corner(p, n, role); }
+  quad(role: number, a: P3, b: P3, c: P3, d: P3) { const n = normal(a, b, c, d); if (Math.hypot(...n) < 1e-6) return; for (const p of [a, b, c, a, c, d]) this.corner(p, n, role); }
   tri(role: number, a: P3, b: P3, c: P3) { const n = normal(a, b, c, c); for (const p of [a, b, c]) this.corner(p, n, role); }
   /** A curved sheet through rows of points, with its corners smoothed. A piece whose role is below 0 is left open. */
   sheet(rows: P3[][], role: (row: number, col: number) => number) {

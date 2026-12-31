@@ -4,9 +4,11 @@ import { SIMPLE } from '../engine/simple.ts';
 import { buildShapes, carLayout, lin, type Kind, type Shape, type ShapeTable } from './model.ts';
 import { stationShells, type Piece } from './stations.ts';
 import { LINE_STOCK, STOCK, type Stock } from './fleet.ts';
+import { arrivalsFor, buildSchedule, trainState, type ArrivalQuery, type RouteBinding, type RouteSchedule, type TrainState } from './schedule.ts';
 import type { Ground } from './station/open.ts';
 import type { Room } from './station/room.ts';
 import type { Walker } from '../view/walk.ts';
+import type { StationPlan } from '../../vendor/sg-mrt/index.js';
 
 export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: [number, number, string][] }
 export interface Station { name: string; codes: string[]; lines: string[]; x: number; y: number; exits: [string, number, number, number, number?][]; roofed?: string[]; viaduct?: { z: number; outline: [number, number][]; columns: [number, number][] } }
@@ -145,13 +147,14 @@ function sample(r: Route, s: number, out: { x: number; y: number; z: number; yaw
   out.yaw = Math.atan2(tb[1] - ta[1], tb[0] - ta[0]); out.above = t < .5 ? a[3] === 1 : b[3] === 1;
 }
 
-interface Train { route: Route; stock: Stock; layout: { offset: number; kind: Kind; sh?: Shape }[]; s: number; v: number; next: number; dwell: number; finished: boolean; cruise: number; accel: number; brake: number; dwellFor: number }
+interface Train { route: Route; sched: RouteSchedule; phase: number; index: number; stock: Stock; layout: { offset: number; kind: Kind; sh?: Shape }[]; s: number; v: number; doors: number; hide: boolean }
 
-/** MRT and LRT trains, tunnel mouths and station entrance markers. Trains run at the solved track height, and are illustrative, not
- * live. Those below the ground are drawn only for someone down in a station: see station/room.ts. */
+/** MRT and LRT trains, tunnel mouths and station entrance markers. Trains run at the solved track height on a deterministic timetable
+ * matching sg-mrt's operating speeds and headways, so station arrival boards agree with when trains arrive. Those below the ground are
+ * drawn only for someone down in a station: see station/room.ts. */
 export class Rail implements Layer {
   due = false; drawn = 0;
-  private r: Renderer; private data: RailData; private table: ShapeTable; private trains: Train[] = []; private above = new WeakMap<Route, boolean>();
+  private r: Renderer; private data: RailData; private table: ShapeTable; private trains: Train[] = []; private schedules = new Map<Route, RouteSchedule>(); private simTime = 0; private above = new WeakMap<Route, boolean>();
   private shapesBuf: GPUBuffer; private normalBuf: GPUBuffer; private staticBuf: GPUBuffer; private pinBuf: GPUBuffer; private signBuf!: GPUBuffer;
   private normalBind!: GPUBindGroup; private staticBind!: GPUBindGroup; private pinBind!: GPUBindGroup; private signBaseBind!: GPUBindGroup; private signOwnBind!: GPUBindGroup;
   private normalData: Float32Array; private belowData: Float32Array; private pinData: Float32Array; private stationPins = 0; private pinCount = 0; private signVerts = 0;
@@ -175,21 +178,19 @@ export class Rail implements Layer {
     this.shapesBuf = device.createBuffer({ label: 'rail shapes', size: Math.max(16, this.table.shapes.byteLength), usage: U.STORAGE | U.COPY_DST });
     device.queue.writeBuffer(this.shapesBuf, 0, this.table.shapes as Float32Array<ArrayBuffer>);
 
-    // Trains: one model per stock, assigned to a route from the list for its line; several trains per route, evenly spread.
+    // Trains: one model per stock, assigned to a route from the list for its line; placed on a deterministic headway schedule.
     for (const route of data.routes) {
       const stocks = LINE_STOCK[route.line] ?? LINE_STOCK.NS!;
-      const isLrt = stocks.some((id) => STOCK[id]?.lrt);
-      const n = Math.max(1, Math.round(route.len / (isLrt ? 5200 : route.line === 'SE' ? 3000 : 13500)));
+      const sched = buildSchedule(route);
+      this.schedules.set(route, sched);
       const seed = [...route.id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 9973, 7);
-      for (let i = 0; i < n; i++) {
+      const st: TrainState = { s: 0, v: 0, doors: 0, hide: false, stopIdx: -1 };
+      sched.phases.forEach((phase, i) => {
         const stock = STOCK[stocks[(i + seed) % stocks.length]!]!;
         const layout = carLayout(stock).map((c) => ({ offset: c.offset, kind: c.kind, sh: this.table.offsets.get(stock.id + ':' + c.kind) }));
-        const stops = route.stops, run = !route.loop && stops.length ? stops[stops.length - 1]![0] : route.len;
-        const s = route.loop ? (i + .37) / n * route.len : (i + .2) / n * run;
-        let next = stops.findIndex((q) => q[0] > s + 2); if (next < 0) next = route.loop ? 0 : stops.length;
-        this.trains.push({ route, stock, layout, s, v: stock.lrt ? 6 : 10, next, dwell: 0, finished: false,
-          cruise: stock.lrt ? 9.5 : route.line === 'SE' ? 7 : 17, accel: 1.1, brake: 1.05, dwellFor: stock.lrt ? 8 : 13 });
-      }
+        trainState(sched, phase, this.simTime, st);
+        this.trains.push({ route, sched, phase, index: i, stock, layout, s: st.s, v: st.v, doors: st.doors, hide: st.hide });
+      });
     }
     const maxCars = this.trains.reduce((a, t) => a + t.layout.length, 0);
     this.normalData = new Float32Array(Math.max(1, maxCars) * 12); this.belowData = new Float32Array(Math.max(1, maxCars) * 12);
@@ -357,34 +358,51 @@ export class Rail implements Layer {
     }
   }
 
-  private calls?: { route: Route; stop: number; wait: number }[];
-  /** Trains come far apart in the city. While someone is down in a station, one is brought up from out of sight whenever a platform has gone without for long. */
-  private serve(dt: number) {
-    const si = this.at;
-    this.calls ??= this.data.routes.flatMap((route) => route.stops.some((q) => q[1] === si) ? [{ route, stop: route.stops.findIndex((q) => q[1] === si), wait: 0 }] : []).map((c, i) => ({ ...c, wait: i * 7 }));
-    for (const c of this.calls) {
-      const L = c.route.len, at = c.route.stops[c.stop]![0], mine = this.trains.filter((t) => t.route === c.route), ahead = (t: Train) => (at - t.s + L) % L;
-      if (mine.some((t) => (t.next === c.stop && ahead(t) < 400) || Math.abs(t.s - at) < 90)) { c.wait = 25; continue; }
-      if ((c.wait -= dt) > 0) continue;
-      const t = mine.sort((a, b) => ahead(b) - ahead(a))[0]; if (t) Object.assign(t, { s: (at - 200 + L) % L, next: c.stop, v: t.cruise, dwell: 0, finished: false });
+  /** Rebuild schedules for routes whose track/stops were adjusted by settle(), and return the live arrival lookup for this station's boards. */
+  private syncSettled(plan: StationPlan, station: number, bindings: RouteBinding[]): (q: ArrivalQuery) => number[] | null {
+    const touched = new Set(bindings.map((b) => b.route));
+    const st: TrainState = { s: 0, v: 0, doors: 0, hide: false, stopIdx: -1 };
+    for (const route of touched) {
+      const next = buildSchedule(route, this.schedules.get(route));
+      this.schedules.set(route, next);
+      for (const t of this.trains) {
+        if (t.route !== route) continue;
+        t.sched = next; t.phase = next.phases[t.index]!;
+        trainState(t.sched, t.phase, this.simTime, st);
+        t.s = st.s; t.v = st.v; t.doors = st.doors; t.hide = st.hide;
+      }
     }
+    return (q: ArrivalQuery) => arrivalsFor(q, plan, station, this.schedules, bindings, this.simTime);
   }
 
-  /** Move every train along its route, slowing and stopping at stations. */
+  /** Move every train along its route on its timetable, slowing and stopping at stations. */
   advance(dt: number, cam: Camera): boolean {
-    if (this.inside && this.r.inside) this.serve(dt);
-    for (const t of this.trains) this.step(t, dt);
+    this.simTime += dt;
+    const st: TrainState = { s: 0, v: 0, doors: 0, hide: false, stopIdx: -1 };
+    for (const t of this.trains) {
+      trainState(t.sched, t.phase, this.simTime, st);
+      t.s = st.s; t.v = st.v; t.doors = st.doors; t.hide = st.hide;
+    }
     // only a train in view keeps the picture moving, and a new one is due once the train that shows it most has gone half a pixel
     const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }, [ex, ey, ez] = cam.eye as unknown as [number, number, number], px = cam.h * Math.min(devicePixelRatio, 2) / (2 * Math.tan(cam.fov / 2)); let seen = false, fast = 0;
     for (const t of this.trains) {
+      if (t.hide) continue;
       if (!this.r.inside && !this.routeAbove(t.route)) continue;
       sample(t.route, t.s, at); if (!at.above && !this.r.inside && !this.out(t)) continue; const x = at.x - ex, y = at.y - ey, z = at.z - ez; if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -90)) continue;
       seen = true; fast = Math.max(fast, t.v * px / Math.max(1, Math.hypot(x, y, z) - 90));
     }
     this.crept += fast * dt; if (this.crept > .5) this.due = true;
-    // escalators and lifts move while someone is down in the station; from the street they wait for the next picture
-    if (this.inside) this.inside.berth(this.trains.flatMap((t) => { if (t.dwell <= 0) return []; sample(t.route, t.s, at); return [[at.x, at.y, at.z, Math.max(0, Math.min(1, (t.dwellFor - t.dwell - .6) / 1.8, (t.dwell - .8) / 1.8))] as const]; }));
-    if (this.inside?.live(dt, cam) && this.r.inside) { this.due = true; return true; }
+    // escalators, lifts, doors and arrival billboards move while someone is in the station
+    const doorsChanged = this.inside ? this.inside.berth(this.trains.flatMap((t) => {
+      if (t.hide || t.doors <= 0) return [];
+      sample(t.route, t.s, at);
+      return [[at.x, at.y, at.z, t.doors] as const];
+    })) : false;
+    const live = this.inside?.live(dt, cam);
+    if (live && (live.moved || live.screen) && this.r.inside) { this.due = true; return true; }
+    if (!this.r.inside && (live?.screen || doorsChanged) && cam.walk && this.foot && this.inside?.plan.owns(cam.eye[0]!, cam.eye[1]!, this.foot.walker.feet)) {
+      this.wake();
+    }
     return seen;
   }
   private routeAbove(route: Route) { let v = this.above.get(route); if (v === undefined) this.above.set(route, v = route.pts.some((p) => p[3] === 1)); return v; }
@@ -392,34 +410,13 @@ export class Rail implements Layer {
   where(t: Train) { const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }; sample(t.route, t.s, at); return at; }
   /** Is any car of a train above ground? */
   private out(t: Train) { const at = { x: 0, y: 0, z: 0, yaw: 0, above: true }; return t.layout.some((c) => { sample(t.route, t.s + c.offset, at); return at.above; }); }
-  private step(t: Train, dt: number) {
-    const L = t.route.len, stops = t.route.stops;
-    if (t.dwell > 0) { t.dwell -= dt; if (t.dwell > 0) return; if (t.finished) { t.finished = false; t.s = 0; t.next = 0; t.v = 0; } }
-    if (!stops.length) { t.s += t.cruise * dt; if (t.s >= L) t.s = t.route.loop ? t.s % L : 0; return; }
-    let stopD: number, isEnd = false;
-    if (t.next >= stops.length) { stopD = L; isEnd = true; } else stopD = stops[t.next]![0];
-    let target = stopD; if (target < t.s - 1e-4) target += L;
-    const dist = Math.max(0, target - t.s);
-    const vmax = Math.min(t.cruise, Math.sqrt(2 * t.brake * Math.max(0, dist - .8)) + .15);
-    t.v = t.v < vmax ? Math.min(vmax, t.v + t.accel * dt) : Math.max(vmax, t.v - t.brake * dt);
-    if (dist < 1 && t.v < 1.2) {
-      t.s = target >= L && t.route.loop ? target - L : Math.min(target, L); t.v = 0; t.dwell = t.dwellFor;
-      if (isEnd) { if (t.route.loop) t.next = 0; else t.finished = true; } else { t.next++; if (t.next >= stops.length) { if (t.route.loop) t.next = 0; else t.finished = true; } }
-      return;
-    }
-    t.s += t.v * dt;
-    if (t.s >= target - .01) {
-      t.s = target >= L && t.route.loop ? target - L : Math.min(target, L); t.v = 0; t.dwell = t.dwellFor;
-      if (isEnd) { if (t.route.loop) t.next = 0; else t.finished = true; }
-      else { t.next++; if (t.next >= stops.length) { if (t.route.loop) t.next = 0; else t.finished = true; } }
-    } else if (t.s >= L) { if (t.route.loop) t.s -= L; else { t.s = L; t.v = 0; t.dwell = t.dwellFor; t.finished = true; } }
-  }
 
   prepare(cam?: Camera) {
     this.due = false; this.crept = 0; if (!this.carPipes) return;
     if (cam) { this.eye = cam.eye; this.look(cam); }
     let nn = 0, nx = 0, np = this.stationPins; const pos = { x: 0, y: 0, z: 0, yaw: 0, above: true };
     for (const t of this.trains) {
+      if (t.hide) continue;
       const route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5];
       for (const c of t.layout) {
         const sh = c.sh; if (!sh) continue;
@@ -451,9 +448,9 @@ export class Rail implements Layer {
     if (this.inside || this.loading || !(cam.walk || cam.cur.dist < 900)) return;
     const si = near(cam.walk ? 320 : 600);
     if (si < 0) return; this.loading = true;
-    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; } }, this.wake)).then((room) => {
+    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; } }, this.wake, (plan, bindings) => this.syncSettled(plan, si, bindings))).then((room) => {
       this.loading = false; if (!room) { this.none.add(si); return; } if (this.gone) { room.destroy(); return; }
-      this.inside = room; this.at = si; this.calls = undefined; foot.walker.space = room.plan; this.r.indoors = (c) => (room.holds(c) ? room : null); this.wake();
+      this.inside = room; this.at = si; foot.walker.space = room.plan; this.r.indoors = (c) => (room.holds(c) ? room : null); this.wake();
     }).catch((e) => { console.error(e); this.none.add(si); this.loading = false; setTimeout(() => this.none.delete(si), 30_000); });
   }
   private leave() {

@@ -67,12 +67,12 @@ Actionable checklist of techniques and details inspired by [zeyu2001/busdriver.s
 
 ## 5. Automated QA & Traffic Soak Testing
 
-- [ ] **Traffic gridlock soak test**
+- [x] **Traffic gridlock soak test**
   - Add a long-running soak script (headless or worker-only) that cruises around the island and, whenever stalled for >45 s, writes a JSONL snapshot of nearby vehicles' blockers, gaps, lanes, and yield timers (`test/tools/`, `src/street/traffic.ts`).
   - Ref: `busdriver.sg/tools/soak.mjs`.
-- [ ] **URL state hooks & one-liner screenshot eval**
+- [x] **URL state hooks & one-liner screenshot eval**
   - Support query parameters (e.g. `?at=...&hour=...&weather=...&view=cockpit`) and a lightweight eval-and-screenshot helper script for rapid visual checks (`src/main.ts`, `test/tools/`).
   - Ref: `busdriver.sg/tools/ev.mjs`.
-- [ ] **Browser test concurrency / RAM gate**
+- [x] **Browser test concurrency / RAM gate**
   - Add a small lock/RAM guard for `test/browser/` scripts so parallel runs don't contend or OOM the machine.
   - Ref: `busdriver.sg/tools/slot.mjs`.

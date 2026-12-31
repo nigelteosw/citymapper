@@ -57,10 +57,16 @@ async function start() {
   const terrain = new Terrain(m, hgt), canvas = $<HTMLCanvasElement>('gl');
   const r = await Renderer.create(canvas, m, terrain.h);
 
+  const qs = new URLSearchParams(location.search);
+  const qAt = qs.get('at')?.split(',').map(Number).filter((v) => Number.isFinite(v));
   const saved = parse(location.hash);
-  const cam = new Camera(saved ? { x: saved[0]!, y: saved[1]!, dist: saved[2]!, yaw: saved[3]!, pitch: saved[4]! } : HOME, (x, y) => terrain.at(x, y));
+  const initPose: Pose = qAt && qAt.length >= 2
+    ? { x: qAt[0]!, y: qAt[1]!, dist: qAt[2] ?? HOME.dist, yaw: qAt[3] ?? HOME.yaw, pitch: qAt[4] ?? HOME.pitch }
+    : saved ? { x: saved[0]!, y: saved[1]!, dist: saved[2]!, yaw: saved[3]!, pitch: saved[4]! } : HOME;
+  const cam = new Camera(initPose, (x, y) => terrain.at(x, y));
   const labels = new Labels($<HTMLCanvasElement>('labels'));
-  let hour = Math.min(24, Math.max(0, saved?.[5] ?? 10)), dirty = true, running = false, last = 0, ticked = 0, resting = true, fading = false, idle = 0, frames = 0, fpsAt = 0, fps = 0;
+  const qHour = qs.has('hour') ? Number(qs.get('hour')) : NaN;
+  let hour = Math.min(24, Math.max(0, Number.isFinite(qHour) ? qHour : (saved?.[5] ?? 10))), dirty = true, running = false, last = 0, ticked = 0, resting = true, fading = false, idle = 0, frames = 0, fpsAt = 0, fps = 0;
   /** A phone starts without smooth edges while moving, to spare its battery, and gets them once it proves to have time to spare. */
   const pace = new Pace(!matchMedia('(pointer: coarse)').matches);
   const day = Math.floor((Date.now() - Date.UTC(new Date().getUTCFullYear(), 0, 1)) / 864e5) + 1;
@@ -359,9 +365,11 @@ async function start() {
   /** URA gives some zones the same colour: list those together. */
   const groups = (z: [string, string][]) => { const by = new Map<string, string[]>(); for (const [n, c] of z) by.set(c, [...by.get(c) ?? [], n]); return [...by].map(([c, n]) => [n.map((s, i) => i ? s[0]!.toLowerCase() + s.slice(1) : s).join(', '), c, n] as const); };
   modeEl.onchange = () => { open(''); r.mode = +modeEl.value; invalidate(); showLegend(); };
+  const qMode = qs.has('mode') ? Number(qs.get('mode')) : NaN;
+  if (Number.isInteger(qMode) && qMode >= 0 && qMode <= 3) { r.mode = qMode; modeEl.value = String(qMode); showLegend(); }
   const rain = new Rain(r, r.weather, invalidate), weatherEl = $<HTMLSelectElement>('weather');
   let rainOn = false, sound: Soundscape | undefined, soundOn = false, walkPrevX = NaN, walkPrevY = NaN;
-  const qWeather = new URLSearchParams(location.search).get('weather') as WeatherKind | null;
+  const qWeather = qs.get('weather') as WeatherKind | null;
   if (qWeather && WEATHER_KINDS.includes(qWeather)) { r.weather.set(qWeather, true); weatherEl.value = qWeather; }
   weatherEl.onchange = () => { open(''); r.weather.set(weatherEl.value as WeatherKind); invalidate(); };
   const soundBtn = $<HTMLButtonElement>('sound');
@@ -468,6 +476,18 @@ async function start() {
     <h3>What is illustrative</h3><p>Vehicles are simulated, not live: they keep to mapped lanes, speed limits, traffic lights and pedestrian crossings. Street lamps and traffic lights stand where LTA records them, or at the nearest edge of the road drawn there; their height and style are typical, and the lights' timings are made up. Where LTA has no lamps, as on Sentosa, in the ports and on private roads, their places are guessed too.</p><p>Ships and boats are illustrative too, and do not follow real vessels. Anchorages, ferry lines, marinas, fish farms and bases are where OpenStreetMap maps them; which vessels are there is made up, and the patrols and tours follow invented courses.</p><p>MRT and LRT routes, stations and station exits come from OpenStreetMap and LTA. Trains are simplified models of each stock, and their timings, stopping times and which stock runs a trip are illustrative, not a timetable. Underground trains are seen from their stations; how deep they run is a guess from the mapped layer, not surveyed.</p><p>Road edges and lane markings are LTA's survey where it has them. Bridge heights and tunnel depths are worked out from what crosses what, not surveyed. Windows and most trees are generated from the data. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
     <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typefaces: Hanken Grotesk and, on the town signs, Alegreya Sans (SIL Open Font License). Stations use code from <a href="https://github.com/satviksinha/sg-mrt" target="_blank" rel="noreferrer">sg-mrt</a>, © 2026 Satvik Sinha (MIT). <a href="${import.meta.env.BASE_URL}licences.txt" target="_blank">All licences</a>.</small></p>`;
   $('about').onclick = () => info.showModal();
+  // Optional URL state hooks for rapid QA & screenshot iteration (?cars=1&ships=1&walk=1&drive=1&view=cockpit)
+  if (qs.get('cars') === '1' && streets) void startCars();
+  if (qs.get('ships') === '1' && m.ships) shipsBtn.click();
+  if (qs.get('drive') === '1' && streets) {
+    driveBtn.click();
+    if (qs.get('view') === 'cockpit') {
+      const waitDrive = setInterval(() => { if (drive) { clearInterval(waitDrive); if (!drive.isInside) drive.turnView(); } }, 100);
+      setTimeout(() => clearInterval(waitDrive), 15000);
+    }
+  } else if (qs.get('walk') === '1') {
+    walkBtn.click();
+  }
 
   addEventListener('resize', resize); new ResizeObserver(() => { if (cover()) invalidate(); }).observe(card); resize(); setSun();
   // Drivers reset now and then. Reload into the same view, but not over and over.

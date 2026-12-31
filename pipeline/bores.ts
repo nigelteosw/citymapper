@@ -6,6 +6,7 @@
  * and leaves alone what is above ground and what lies at a platform. A second run changes next to nothing.
  *
  *   node pipeline/bores.ts [folder] [--dry]
+ *   node pipeline/bores.ts --laid    only says, by its exit code, whether this has been done
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -52,7 +53,7 @@ function unfold(data: RailData) {
 /** A buried line ends 34 m past its last platform: how far the sidings behind it go is not known, and drawn on they would cross other lines. */
 function trim(data: RailData, lines: Map<string, number>) {
   for (const r of data.routes) {
-    if (r.loop) continue; const step = r.len / (r.pts.length - 1), past = (lines.get(r.line) ?? 140) / 2 + 34, a = r.stops[0]!, b = r.stops.at(-1)!;
+    if (r.loop || !r.stops.length) continue; const step = r.len / (r.pts.length - 1), past = (lines.get(r.line) ?? 140) / 2 + 34, a = r.stops[0]!, b = r.stops.at(-1)!;
     const tail = Math.floor((r.len - b[0] - past) / step); if (tail > 0 && r.pts.slice(-tail - 1).every((p) => !p[3])) { r.pts.length -= tail; r.len -= tail * step; }
     const head = Math.floor((a[0] - past) / step); if (head > 0 && r.pts.slice(0, head + 1).every((p) => !p[3])) { r.pts.splice(0, head); r.len -= head * step; for (const s of r.stops) s[0] -= head * step; }
   }
@@ -116,7 +117,7 @@ export function bores(data: RailData, plans: { station: number; plan: StationPla
 
 if (import.meta.main) {
   const args = process.argv.slice(2), dir = args.find((a) => !a.startsWith('--')) ?? new URL('../public/city', import.meta.url).pathname, file = path.join(dir, 'rail.bin'); process.chdir(new URL('..', import.meta.url).pathname);
-  const raw = fs.readFileSync(file), zipped = raw[0] === 31, data = JSON.parse((zipped ? gunzipSync(raw) : raw).toString()) as RailData & { laid?: number }, { load } = await import('../test/tools/stationdata.ts'), { kit, net, facts, ground } = await load();
+  const raw = fs.readFileSync(file), zipped = raw[0] === 31, data = JSON.parse((zipped ? gunzipSync(raw) : raw).toString()) as RailData & { laid?: number }; if (args.includes('--laid')) process.exit(data.laid ? 0 : 1); if (data.laid && !args.includes('--again')) { console.log('nothing to do'); process.exit(0); } const { load } = await import('../test/tools/stationdata.ts'), { kit, net, facts, ground } = await load();
   const plans = Object.keys(net.stations).flatMap((slug) => { const station = data.stations.findIndex((s) => plain(s.name) === plain(slug)); return station < 0 ? [] : [{ station, plan: lay(kit, net, facts, slug, data.routes, ground).plan }]; });
   const cut = unfold(data), done = { ...bores(data, plans, ground), 'services cut to their way out': cut }; data.laid = 1;
   console.log(done);

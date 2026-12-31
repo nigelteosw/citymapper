@@ -10,8 +10,8 @@ type RGBA = [number, number, number, number];
 const col = (hex: string, a = 1): RGBA => { const c = lin(hex); return [c[0], c[1], c[2], a]; };
 
 // Tunnel interior palette (precast concrete linings, cast floors)
-const LINING = col('#8d9094'), BOX = col('#96979a'), BED = col('#6b6a66'), PLINTH = col('#85827b'), WALK = col('#a3a49f'), WALK_SIDE = col('#7d7e7c'), HANDRAIL = col('#c3c8cc'), CABLE = col('#24272b'), BRACKET = col('#8c9298');
-const RAIL_TOP = col('#c5cace'), RAIL_SIDE = col('#6b6259'), COVER = col('#d8cfb4'), WIRE = col('#c79a68'), LAMP = col('#eef6ff', 1), DOOR = col('#5d6a63'), EXIT = col('#2ce86a', 1), CALL = col('#2a8cff', 1), DAY = col('#c4dcf2', 1), BLOCK = col('#c9372c'), DARK = col('#3b3d40');
+const LINING = col('#8d9094', 0), BOX = col('#96979a', 0), BED = col('#6b6a66', 0), PLINTH = col('#85827b', 0), WALK = col('#a3a49f', 0), WALK_SIDE = col('#7d7e7c', 0), HANDRAIL = col('#c3c8cc', 0), CABLE = col('#24272b', 0), BRACKET = col('#8c9298', 0);
+const RAIL_TOP = col('#c5cace', 0), RAIL_SIDE = col('#6b6259', 0), COVER = col('#d8cfb4', 0), WIRE = col('#c79a68', 0), LAMP = col('#eef6ff', 1), DOOR = col('#5d6a63', 0), EXIT = col('#2ce86a', 1), CALL = col('#2a8cff', 1), DAY = col('#c4dcf2', 1), BLOCK = col('#c9372c', 0), DARK = col('#3b3d40', 0);
 
 // Portal exterior palette (reinforced concrete retaining walls, coping, baffle beams, dark throat)
 const CONCRETE = col('#a9adaa');

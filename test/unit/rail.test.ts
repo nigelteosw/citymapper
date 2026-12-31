@@ -8,7 +8,8 @@ import { LINE_STOCK, STOCK, doorCenters, section } from '../../src/rail/fleet.ts
 import { buildCar, buildShapes, carLayout, KINDS, pack, seatColours, TAG_DOOR_LB, TAG_DOOR_LF, TAG_DOOR_RB, TAG_DOOR_RF } from '../../src/rail/model.ts';
 import { TrainSpace, carLocalToWorld, clampInsideCar, probeTrain, worldToCarLocal, type TrainView } from '../../src/rail/train-space.ts';
 import { GAUGE_HALF, bogieHalf, buildTrackGeometry, sampleCarPose, sampleTrack, type CarTrackPose, type TrackSample } from '../../src/rail/track.ts';
-import { buildPortals, buildTunnelWindow } from '../../src/rail/tunnels.ts';
+import { buildPortals, buildTunnelWindow, type Mouth } from '../../src/rail/tunnels.ts';
+import { bores } from '../../pipeline/bores.ts';
 import type { Route } from '../../src/rail/rail.ts';
 import type { Space } from '../../src/view/walk.ts';
 
@@ -228,36 +229,48 @@ test('3D rail track geometry sits on the exact route spline at standard gauge', 
   assert.ok(sawLeftRail && sawRightRail, 'both standard-gauge steel railheads present at z + 0.15');
 });
 
-test('bored tunnel interiors have precast rings, LED lights, and leave gaps at station platforms', () => {
-  const pts: [number, number, number, number][] = [];
-  for (let x = 0; x <= 300; x += 10) pts.push([x, 0, -14, 0]);
-  const route: Route = { id: 'ew-ug', line: 'EW', name: 'EW', from_: 'A', to: 'B', loop: false, len: 300, pts, stops: [[150, 0, 'Lavender']] };
-  const data: RailData = { v: 'SGRL1', lines: { EW: { name: 'EW', colour: '#009645' } }, routes: [route], stations: [] };
-  const verts = buildTunnelWindow(data, 150, 0, 400);
-  assert.ok(verts.length > 0 && verts.length % 30 === 0, 'valid tunnel triangle stream');
-  let sawGlow = false, inStationGap = false;
-  for (let i = 0; i < verts.length; i += 10) {
-    const x = verts[i]!, nx = verts[i + 3]!, ny = verts[i + 4]!, nz = verts[i + 5]!, glow = verts[i + 9]!;
-    assert.ok(Number.isFinite(x) && Number.isFinite(verts[i + 1]!) && Number.isFinite(verts[i + 2]!));
-    near(Math.hypot(nx, ny, nz), 1, 'tunnel normal unit length');
-    if (glow > .5) sawGlow = true;
-    if (x > 100 && x < 200) inStationGap = true;
-  }
-  assert.ok(sawGlow, 'tunnel contains glowing LED luminaires');
-  assert.ok(!inStationGap, 'tunnel leaves a clean gap across the station platform box');
+const bore = (id: string, y: number, over: Partial<Route> = {}): Route => ({ id, line: 'EW', name: id, from_: 'A', to: 'B', loop: false, len: 300, pts: Array.from({ length: 31 }, (_, i): [number, number, number, number] => [i * 10, y, -14, 0]), stops: [], ...over });
+const underground = (...routes: Route[]): RailData => ({ v: 'SGRL1', lines: { EW: { name: 'EW', colour: '#009645' } }, routes, stations: [] });
+/** Corners of the tunnels in a train's way: nearer than 1.55 m to the middle of a track, and between its floor and its roof. */
+const inWay = (v: Float32Array, y: number, x0: number, x1: number) => { let n = 0; for (let i = 0; i < v.length; i += 10) if (v[i]! > x0 && v[i]! < x1 && Math.abs(v[i + 1]! - y) < 1.55 && v[i + 2]! > -13.7 && v[i + 2]! < -10.4) n++; return n; };
 
-  // Shorter-train underground lines (TE 4-car like Bayshore, CC/DT 3-car) match their platform lengths closely
-  assert.equal(stationHalfLength('TE'), 47);
-  assert.equal(stationHalfLength('CC'), 36);
-  assert.equal(stationHalfLength('DT'), 36);
-  const teRoute: Route = { id: 'te-ug', line: 'TE', name: 'TE', from_: 'Bayshore', to: 'Woodlands', loop: false, len: 300, pts, stops: [[150, 0, 'Bayshore']] };
-  const teVerts = buildTunnelWindow({ v: 'SGRL1', lines: { TE: { name: 'TE', colour: '#9D5B25' } }, routes: [teRoute], stations: [] }, 150, 0, 400);
-  let teNearPlatformEnd = false;
-  for (let i = 0; i < teVerts.length; i += 10) {
-    const x = teVerts[i]!;
-    if (x > 200 && x < 215) teNearPlatformEnd = true;
+test('tunnels are lined and lit, clear of the trains, and closed at the ends of a line', () => {
+  const v = buildTunnelWindow(underground(bore('a', 0)), 150, 0, 400); let lamps = 0, lined = 0, ends = 0;
+  assert.ok(v.length > 0 && v.length % 30 === 0);
+  for (let i = 0; i < v.length; i += 10) { near(Math.hypot(v[i + 3]!, v[i + 4]!, v[i + 5]!), 1, 'normal'); if (v[i + 9] === 1) lamps++; if (v[i + 9]! >= 2) { lined++; near(Math.hypot(v[i + 1]!, v[i + 2]! + 14 - 1.7), 2.9, 'radius of the lining'); } if (Math.abs(v[i + 3]!) > .99 && (v[i]! < .1 || v[i]! > 299.9)) ends++; }
+  assert.ok(lamps > 100 && lined > 1000 && ends > 80, `${lamps} ${lined} ${ends}`); assert.equal(inWay(v, 0, 5, 295), 0);
+});
+
+test('two tracks too near for a lining each run in one box, walled between them only where a train fits beside the wall', () => {
+  for (const [gap, wall] of [[5, true], [3.3, false]] as const) {
+    const v = buildTunnelWindow(underground(bore('a', 0), bore('b', gap, { name: 'b' })), 150, 0, 400); assert.equal(inWay(v, 0, 5, 295) + inWay(v, gap, 5, 295), 0, `${gap} m apart`);
+    let between = 0; for (let i = 0; i < v.length; i += 10) if (Math.abs(v[i + 1]! - gap / 2) < .3 && v[i + 2]! > -13.5 && v[i + 2]! < -11 && v[i]! > 5 && v[i]! < 295) between++; assert.equal(between > 0, wall, `${gap} m apart`);
   }
-  assert.ok(teNearPlatformEnd, 'TE tunnel starts right past the 4-car platform end (no void gap at Bayshore)');
+  // the same track mapped twice is built once
+  assert.equal(buildTunnelWindow(underground(bore('a', 0), bore('b', 0)), 150, 0, 400).length, buildTunnelWindow(underground(bore('a', 0)), 150, 0, 400).length);
+});
+
+test('a tunnel ends exactly at the rim of the open station, and nothing is drawn between', () => {
+  const m = (x: number, ox: number): Mouth => ({ x, y: 0, z: -14, ox, oy: 0, left: ox > 0 ? 2.25 : 1.7, right: ox > 0 ? 1.7 : 2.25, top: 4.2 }), v = buildTunnelWindow(underground(bore('a', 0)), 150, 0, 400, [{ line: 'EW', ends: [m(75, -1), m(225, 1)] }]); const rim = new Set<string>();
+  for (let i = 0; i < v.length; i += 10) { assert.ok(v[i]! < 75.3 || v[i]! > 224.7, `drawn at ${v[i]}`); if (Math.abs(v[i]! - 75) < 1e-3 || Math.abs(v[i]! - 225) < 1e-3) rim.add(`${v[i + 1]!.toFixed(2)} ${(v[i + 2]! + 14).toFixed(2)}`); }
+  for (const c of ['2.25 -0.55', '2.25 4.20', '-1.70 -0.55', '-1.70 4.20']) assert.ok(rim.has(c), `no corner at ${c}`);
+});
+
+test('real stations: no way to look out of the tunnels, and settling a station again changes nothing', async (t) => {
+  if (!existsSync(new URL('../../public/city/rail.bin', import.meta.url))) return t.skip('no rail data built');
+  const { load } = await import('../tools/stationdata.ts'), { leaks } = await import('../tools/leaks.ts'), { plan: lay, plain, settle, troughs } = await import('../../src/rail/station/refit.ts'), { kit, net, facts, rail, ground } = await load();
+  for (const slug of ['toa-payoh', 'stevens', 'expo']) {
+    const data = rail(), at = data.stations.findIndex((s) => plain(s.name) === plain(slug)), { plan } = lay(kit, net, facts, slug, data.routes, ground), bound = settle(data, at, plan), boxes = troughs(plan), was = data.routes.map((r) => r.pts.map((p) => [...p]));
+    const under = plan.platforms.filter((p) => !p.up); for (const p of under) for (const track of p.tracks) assert.ok(bound.some((b) => b.track === track), `${slug} ${p.id}: no service at ${track.next}`);
+    const q = leaks(data, boxes, 60, 40); assert.ok(q.looks > 1000 && q.lost <= 2, `${slug}: ${q.lost} of ${q.looks}, ${q.where[0]}`);
+    settle(data, at, plan); data.routes.forEach((r, i) => r.pts.forEach((p, k) => { const o = was[i]![k]!; assert.ok(Math.hypot(p[0] - o[0]!, p[1] - o[1]!, p[2] - o[2]!) < .3, `${slug} ${r.id} ${k}`); }));
+  }
+});
+
+test('tracks that would share a tunnel are moved apart, side by side or one over the other', () => {
+  const back = bore('b', 1, { name: 'back' }); back.pts.reverse(); const across: Route = { ...bore('c', 0), line: 'NE', pts: Array.from({ length: 41 }, (_, i): [number, number, number, number] => [150, i * 10 - 200, -13, 0]), len: 400 };
+  const data = { ...underground(bore('a', 0), back, across) }; bores(data, [], () => 0, 60); const at = (r: Route, x: number, y: number) => r.pts.reduce((a, p) => Math.hypot(p[0] - x, p[1] - y) < Math.hypot(a[0] - x, a[1] - y) ? p : a), a = at(data.routes[0]!, 150, 0), b = at(data.routes[1]!, 150, 0), c = at(data.routes[2]!, 150, 0);
+  assert.ok(Math.hypot(a[1] - b[1], a[2] - b[2]) > 5.7, `${a} and ${b}`); for (const p of [a, b]) assert.ok(Math.abs(p[2] - c[2]) > 5, `${p} and ${c}`);
 });
 
 test('twin-track tunnel portals keep both track clearance envelopes unobstructed', () => {

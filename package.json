@@ -11,7 +11,7 @@
     "data:download": ".venv/bin/python pipeline/overture.py && node pipeline/download.ts",
     "data:export": "cd pipeline && ../.venv/bin/python export.py",
     "data:build": "cd pipeline && for s in terrain osm_extract level ridges masterplan schools footprints heights ground walkways rail surroundings waysin station_exteriors bake split index traffic parking nightlights ships rail; do if [ $s = waysin ]; then (cd .. && node pipeline/$s.ts) || exit 1; else ../.venv/bin/python $s.py || exit 1; fi; done && cd .. && npm run data:finish",
-    "data:finish": "node pipeline/unclip.ts && node pipeline/streetlife.ts"
+    "data:finish": "node pipeline/unclip.ts && node pipeline/streetlife.ts && node pipeline/bores.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

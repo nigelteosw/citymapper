@@ -4,8 +4,8 @@
 set -e
 cd "$(dirname "$0")"
 [ -f public/city/manifest.json ] || { echo 'City data is missing: run npm run data:build first.'; exit 1; }
-# older data still has clipping buildings and no pavements to walk on
-grep -q '"unclipped"' public/city/manifest.json && grep -q '"life"' public/city/manifest.json || npm run data:finish
+# older data still has clipping buildings, no pavements to walk on and tunnels that run through each other
+grep -q '"unclipped"' public/city/manifest.json && grep -q '"life"' public/city/manifest.json && node pipeline/bores.ts --laid || npm run data:finish
 url=$(git remote get-url origin); base=/$(basename "$url" .git)/
 npx tsc --noEmit
 npx vite build --base="$base"

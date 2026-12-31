@@ -35,9 +35,10 @@ export class Car {
   vx = 0; vy = 0; steer = 0;
   /** How fast it is turning (rad/s, clockwise). */
   turning = 0;
-  /** Turn of the wheels (rad), lean into bends and dip under braking, and how hard the last thing was hit (m/s). */
-  spin = 0; roll = 0; dip = 0; hit = 0; braking = false; wet = false;
+  /** Turn of the wheels (rad), lean into bends, dip under braking, vertical suspension heave (m), last hit (m/s), and kerb step impulse. */
+  spin = 0; roll = 0; dip = 0; heave = 0; hit = 0; kerb = 0; braking = false; wet = false;
   private fall = [0, 0]; private safe = { x: 0, y: 0, yaw: 0, front: 0, rear: 0 };
+  private rollV = 0; private dipV = 0; private heaveV = 0; private wasFL = NaN; private wasFR = NaN; private gearWas = 0;
   constructor(kind = 0) { this.kind = kind; }
   get z() { return (this.front + this.rear) / 2; }
   get base() { return KINDS[this.kind]!.base; }
@@ -48,7 +49,9 @@ export class Car {
   get lead() { const K = KINDS[this.kind]!; return K.base / 2 + K.nose - K.long / 2; }
 
   place(x: number, y: number, z: number, yaw: number, w: World) {
-    this.x = x; this.y = y; this.yaw = yaw; this.vx = this.vy = this.steer = this.turning = this.roll = this.dip = this.hit = 0; this.fall = [0, 0]; this.wet = false;
+    this.x = x; this.y = y; this.yaw = yaw; this.vx = this.vy = this.steer = this.turning = this.roll = this.dip = this.heave = this.hit = this.kerb = 0;
+    this.rollV = this.dipV = this.heaveV = 0; this.wasFL = this.wasFR = NaN; this.gearWas = 0;
+    this.fall = [0, 0]; this.wet = false;
     const s = Math.sin(yaw) * this.base / 2, c = Math.cos(yaw) * this.base / 2; this.front = w.floor(x + s, y + c, z).z; this.rear = w.floor(x - s, y - c, z).z; this.keep();
   }
   private keep() { this.safe = { x: this.x, y: this.y, yaw: this.yaw, front: this.front, rear: this.rear }; }
@@ -69,7 +72,20 @@ export class Car {
       const turn = f / this.base * Math.tan(this.steer); l -= this.turning * this.base / 2; this.turning = turn; this.yaw += turn * dt;
       // the rear wheels follow the front ones, so the middle moves a little into the bend; the tyres take off all other sideways speed, little of it with the handbrake on
       const vx = f * s + l * c, vy = f * c - l * s; s = Math.sin(this.yaw); c = Math.cos(this.yaw); f = vx * s + vy * c; l = vx * c - vy * s; const hold = (i.hand ? 4 : 26) * dt; l += turn * this.base / 2 - clamp(l, -hold, hold);
-      this.roll += (clamp(-turn * f * .0065, -.08, .08) - this.roll) * Math.min(1, dt * 6); this.dip += (clamp(a * -.0035, -.03, .04) - this.dip) * Math.min(1, dt * 7);
+      // Spring-damper suspension: roll from cornering G (taller vehicles lean more), dip from accel/braking + gear-shift kicks, vertical heave
+      const kmh = v * 3.6;
+      const gNow = kmh < 18 ? 0 : kmh < 36 ? 1 : kmh < 58 ? 2 : kmh < 84 ? 3 : 4;
+      if (gNow > this.gearWas && i.go > 0.3 && f > 2) this.dipV += 0.14;
+      this.gearWas = gNow;
+      const tall = H.tall > 2.4 ? 1.35 : 1;
+      const targetRoll = clamp(-turn * f * 0.007 * tall, -0.085, 0.085);
+      const targetDip = clamp(a * -0.0038, -0.035, 0.045);
+      this.rollV += ((targetRoll - this.roll) * 32 - this.rollV * 6.2) * dt;
+      this.dipV += ((targetDip - this.dip) * 36 - this.dipV * 7.0) * dt;
+      this.heaveV += (-this.heave * 58 - this.heaveV * 7.2) * dt;
+      this.roll = clamp(this.roll + this.rollV * dt, -0.09, 0.09);
+      this.dip = clamp(this.dip + this.dipV * dt, -0.055, 0.06);
+      this.heave = clamp(this.heave + this.heaveV * dt, -0.12, 0.12);
     }
     this.vx = f * s + l * c; this.vy = f * c - l * s; this.x += this.vx * dt; this.y += this.vy * dt; this.spin = (this.spin + f * dt / .33) % (2 * Math.PI);
     this.bump(w); this.settle(w, dt);
@@ -97,15 +113,38 @@ export class Car {
       }
     }
   }
-  /** Stand each axle on what is under it, or let it fall. */
+  /** Stand all four wheels on what is under them, detect sharp kerb steps, or let the body fall. */
   private settle(w: World, dt: number) {
-    const s = Math.sin(this.yaw) * this.base / 2, c = Math.cos(this.yaw) * this.base / 2, z = [this.front, this.rear], F = [w.floor(this.x + s, this.y + c, this.front), w.floor(this.x - s, this.y - c, this.rear)] as const;
+    const H = HANDLING[this.kind]!;
+    const sn = Math.sin(this.yaw), cs = Math.cos(this.yaw), hb = this.base / 2, hw = H.wide * 0.82;
+    const fx = this.x + sn * hb, fy = this.y + cs * hb, rx = this.x - sn * hb, ry = this.y - cs * hb;
+    // Left vector is (-cs, sn)
+    const flF = w.floor(fx - cs * hw, fy + sn * hw, this.front), frF = w.floor(fx + cs * hw, fy - sn * hw, this.front);
+    const rlF = w.floor(rx - cs * hw, ry + sn * hw, this.rear), rrF = w.floor(rx + cs * hw, ry - sn * hw, this.rear);
+    const F = [
+      { z: (flF.z + frF.z) * 0.5, deck: flF.deck || frF.deck, wet: !!(flF.wet || frF.wet) },
+      { z: (rlF.z + rrF.z) * 0.5, deck: rlF.deck || rrF.deck, wet: !!(rlF.wet || rrF.wet) },
+    ] as const;
+    const z = [this.front, this.rear];
     if (F.some((q, k) => q.wet || q.z > z[k]! + .9)) {      // the sea, or a face too steep to climb
-      this.wet = F.some((q) => q.wet); this.hit = Math.max(this.hit, Math.hypot(this.vx, this.vy)); const b = this.safe; this.x = b.x; this.y = b.y; this.yaw = b.yaw; this.front = b.front; this.rear = b.rear; this.vx *= -.2; this.vy *= -.2; return;
+      this.wet = F.some((q) => q.wet); this.hit = Math.max(this.hit, Math.hypot(this.vx, this.vy)); const b = this.safe; this.x = b.x; this.y = b.y; this.yaw = b.yaw; this.front = b.front; this.rear = b.rear; this.vx *= -.2; this.vy *= -.2; this.wasFL = this.wasFR = NaN; return;
     }
+    // Kerb step detection: a sharp wheel height jump (subtracting normal ramp climb) kicks suspension heave & roll
+    const av = Math.hypot(this.vx, this.vy);
+    if (Number.isFinite(this.wasFL) && av > 1.2) {
+      const kL = Math.abs(flF.z - this.wasFL) - av * dt * 0.25;
+      const kR = Math.abs(frF.z - this.wasFR) - av * dt * 0.25;
+      const step = Math.max(kL, kR);
+      if (step > 0.055 && step < 0.45) {
+        this.heaveV += clamp(av * 0.045, 0.06, 0.35);
+        this.rollV += (flF.z > frF.z ? 1 : -1) * clamp(av * 0.035, 0.05, 0.28);
+        this.kerb = Math.max(this.kerb, clamp(av * 0.22, 0.3, 2.2));
+      }
+    }
+    this.wasFL = flF.z; this.wasFR = frF.z;
     F.forEach((q, k) => {
       const drop = z[k]! - q.z;
-      if (drop > .25 || this.fall[k]! > 0 && drop > 0) { this.fall[k]! += G * dt; z[k] = Math.max(q.z, z[k]! - this.fall[k]! * dt); if (z[k] === q.z) { this.hit = Math.max(this.hit, this.fall[k]! * .4); this.fall[k] = 0; } }
+      if (drop > .25 || this.fall[k]! > 0 && drop > 0) { this.fall[k]! += G * dt; z[k] = Math.max(q.z, z[k]! - this.fall[k]! * dt); if (z[k] === q.z) { this.hit = Math.max(this.hit, this.fall[k]! * .4); this.heaveV -= Math.min(0.6, this.fall[k]! * 0.08); this.fall[k] = 0; } }
       else { this.fall[k] = 0; z[k]! -= drop * Math.min(1, dt * (drop < 0 ? 30 : 22)); }
     });
     [this.front, this.rear] = z as [number, number]; this.keep();

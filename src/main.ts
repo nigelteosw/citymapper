@@ -19,6 +19,7 @@ import type { Moored, Sailing } from './sea/fleet.ts';
 import type { Signals } from './street/signals.ts';
 import type { Vehicles } from './street/vehicles.ts';
 import type { Rail, RailData } from './rail/rail.ts';
+import type { Soundscape } from './audio/audio.ts';
 import { Walker } from './view/walk.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -103,9 +104,23 @@ async function start() {
     drive?.advance(dt); const more = loader.land(), walking = walker.tick(dt);
     const weatherMoving = r.weather.tick(dt), raining = r.weather.mood.rain > 0.004;
     if (raining !== rainOn) { rainOn = raining; movers(); dirty = true; }
-    const railing = !!rail && (inUse(now) || rail.isRiding) && rail.advance(dt, cam);
+    rain.sheltered = !!drive?.isInside || !!rail?.isRiding || r.inside;
+    const railing = !!rail && (inUse(now) || rail.isRiding || soundOn) && rail.advance(dt, cam);
     const moving = cam.update(dt) || walking || !!rail?.carried, must = moving || dirty || (weatherMoving && !raining);
-    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), live = driving || sailing || railing || raining;   // something that moves is in sight, so frames go on while the view rests
+    const nearTrain = soundOn && rail ? rail.nearestAudio(cam.eye, cam.right) : null;
+    if (sound && soundOn) {
+      const wx = cam.cur.x, wy = cam.cur.y;
+      const walkStep = cam.walk && !cam.mount && !rail?.isRiding && Number.isFinite(walkPrevX) ? Math.hypot(wx - walkPrevX, wy - walkPrevY) : 0;
+      walkPrevX = wx; walkPrevY = wy;
+      const alt = Math.max(0, cam.eye[2] - terrain.at(cam.eye[0], cam.eye[1]));
+      sound.update(dt, {
+        ambience: { alt, rain: r.weather.mood.rain, wind: r.weather.mood.wind, storm: r.weather.mood.shelf, sheltered: rain.sheltered, walkStep },
+        train: nearTrain,
+        vehicle: drive ? drive.audio() : null,
+        wet: r.weather.wet,
+      });
+    }
+    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), live = driving || sailing || railing || raining || (soundOn && (!!nearTrain || !!drive || r.weather.mood.rain > 0.004));   // something that moves is in sight, so frames go on while the view rests
     if (must || live && !r.smooth) {
       dirty = false; frames++; let again = more;
       if (cam.walk && !cam.mount) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }
@@ -345,10 +360,25 @@ async function start() {
   const groups = (z: [string, string][]) => { const by = new Map<string, string[]>(); for (const [n, c] of z) by.set(c, [...by.get(c) ?? [], n]); return [...by].map(([c, n]) => [n.map((s, i) => i ? s[0]!.toLowerCase() + s.slice(1) : s).join(', '), c, n] as const); };
   modeEl.onchange = () => { open(''); r.mode = +modeEl.value; invalidate(); showLegend(); };
   const rain = new Rain(r, r.weather, invalidate), weatherEl = $<HTMLSelectElement>('weather');
-  let rainOn = false;
+  let rainOn = false, sound: Soundscape | undefined, soundOn = false, walkPrevX = NaN, walkPrevY = NaN;
   const qWeather = new URLSearchParams(location.search).get('weather') as WeatherKind | null;
   if (qWeather && WEATHER_KINDS.includes(qWeather)) { r.weather.set(qWeather, true); weatherEl.value = qWeather; }
   weatherEl.onchange = () => { open(''); r.weather.set(weatherEl.value as WeatherKind); invalidate(); };
+  const soundBtn = $<HTMLButtonElement>('sound');
+  soundBtn.onclick = async () => {
+    open('');
+    soundOn = !soundOn;
+    soundBtn.setAttribute('aria-pressed', String(soundOn));
+    if (soundOn) {
+      if (!sound) { const { Soundscape } = await import('./audio/audio.ts'); sound = new Soundscape(); }
+      await sound.unlock();
+      sound.setMuted(false);
+      walkPrevX = cam.cur.x; walkPrevY = cam.cur.y;
+      wake();
+    } else {
+      sound?.setMuted(true);
+    }
+  };
   const planBtn = $<HTMLButtonElement>('plan');
   planBtn.onclick = async () => {
     planBtn.disabled = true; open('');

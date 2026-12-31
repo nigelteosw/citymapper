@@ -57,19 +57,59 @@ export function bindControls(el: HTMLElement, cam: Camera, walker: Walker, chang
     if (moved > 4) changed();
   };
 
+  // --- floating left-thumb walk joystick on touch screens
+  const stickEl = document.createElement('div');
+  stickEl.className = 'walk-stick';
+  stickEl.innerHTML = '<i></i>';
+  document.body.append(stickEl);
+  const nubEl = stickEl.firstElementChild as HTMLElement;
+  const STICK_R = 46;
+  let stickId = -1, stickOx = 0, stickOy = 0, stickX = 0, stickY = 0, stickRun = false, stickLast = 0;
+  const stickTick = (now: number) => {
+    if (stickId < 0 || !cam.walk || cam.mount) { stickId = -1; stickEl.removeAttribute('data-on'); return; }
+    const dt = Math.min(.05, (now - stickLast) / 1000); stickLast = now;
+    if (stickX || stickY) {
+      const spd = (stickRun ? 20 : 8.5) * dt;
+      stride(stickY * spd, stickX * spd);
+      changed();
+    }
+    requestAnimationFrame(stickTick);
+  };
+  const updateStick = (x: number, y: number) => {
+    const dx = x - stickOx, dy = y - stickOy, d = Math.hypot(dx, dy), k = d > STICK_R ? STICK_R / d : 1;
+    nubEl.style.transform = `translate(${(dx * k).toFixed(1)}px, ${(dy * k).toFixed(1)}px)`;
+    const active = d >= 7 ? 1 : 0;
+    stickX = (dx * k * active) / STICK_R;
+    stickY = (-dy * k * active) / STICK_R;
+    stickRun = d > STICK_R * 1.25;
+    stickEl.toggleAttribute('data-run', stickRun);
+  };
+
   el.addEventListener('pointerdown', (e) => {
-    cam.interrupt(); walker.stop(); el.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); el.classList.add('mouse'); el.focus({ preventScroll: true });
+    cam.interrupt(); walker.stop(); el.setPointerCapture(e.pointerId);
+    if (e.pointerType === 'touch' && cam.walk && !cam.mount && stickId < 0 && e.clientX < innerWidth * 0.45) {
+      stickId = e.pointerId; stickOx = Math.max(e.clientX, 70); stickOy = Math.min(e.clientY, innerHeight - 70);
+      stickEl.style.left = `${stickOx}px`; stickEl.style.top = `${stickOy}px`;
+      stickEl.dataset.on = '1'; updateStick(e.clientX, e.clientY);
+      stickLast = performance.now(); requestAnimationFrame(stickTick);
+      return;
+    }
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); el.classList.add('mouse'); el.focus({ preventScroll: true });
     if (pts.size === 1) { moved = 0; rotate = e.button === 2 || e.ctrlKey || e.metaKey || e.shiftKey; grab = cam.hit(e.clientX, e.clientY); el.classList.add('drag'); } else moved = 99;
     if (e.pointerType === 'touch') { cam.grip(); down = { x: e.clientX, y: e.clientY }; regrip(); }
   });
   el.addEventListener('pointermove', (e) => {
+    if (e.pointerId === stickId) { updateStick(e.clientX, e.clientY); return; }
     const p = pts.get(e.pointerId); if (!p) return;
     if (e.pointerType === 'touch') { touchMove(e, p); return; }
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     moved += Math.abs(dx) + Math.abs(dy); if (moved > 4) { if (cam.walk) look(dx, dy); else if (rotate) orbit(dx, dy); else pan(dx, dy, e.clientX, e.clientY); }
     p.x = e.clientX; p.y = e.clientY; changed();
   });
-  const end = (e: PointerEvent) => { if (!pts.delete(e.pointerId)) return; if (e.pointerType === 'touch') touchEnd(e); if (!pts.size) { el.classList.remove('drag'); if (e.type === 'pointerup' && moved <= 4 && e.button === 0) click(e.clientX, e.clientY); } };
+  const end = (e: PointerEvent) => {
+    if (e.pointerId === stickId) { stickId = -1; stickX = stickY = 0; stickRun = false; stickEl.removeAttribute('data-on'); stickEl.removeAttribute('data-run'); return; }
+    if (!pts.delete(e.pointerId)) return; if (e.pointerType === 'touch') touchEnd(e); if (!pts.size) { el.classList.remove('drag'); if (e.type === 'pointerup' && moved <= 4 && e.button === 0) click(e.clientX, e.clientY); }
+  };
   el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
   el.addEventListener('contextmenu', (e) => e.preventDefault());
   el.addEventListener('wheel', (e) => { e.preventDefault(); cam.interrupt(); walker.stop(); const px = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY; if (cam.walk) stride(-Math.max(-120, Math.min(120, px)) * .04, 0); else cam.zoom(Math.exp(Math.max(-120, Math.min(120, px)) * (e.ctrlKey ? .01 : .0022)), e.clientX, e.clientY); changed(); }, { passive: false });

@@ -27,14 +27,14 @@ Actionable checklist of techniques and details inspired by [zeyu2001/busdriver.s
 
 ## 2. Driving Feel & Mobile Controls
 
-- [ ] **Round-robin live cockpit mirrors**
+- [x] **Round-robin live cockpit mirrors**
   - In driver's-seat view, update one small mirror render target per frame in turn (left → right → centre, ~128–200 px, shadows off) and map them onto the cab mirrors (`src/drive/drive.ts`, `src/street/bodywork.ts`, `src/engine/renderer.ts`).
   - Ref: `busdriver.sg/src/game/mirrors.ts`.
-- [ ] **Vehicle suspension & kerb feedback**
+- [x] **Vehicle suspension & kerb feedback**
   - Layer a lightweight spring-damper pitch/roll/heave model onto `src/drive/car.ts` driven by longitudinal acceleration, lateral G, gear shifts, and per-frame wheel height steps (`fl - wasL` to distinguish kerbs from ramps).
   - Auto-toggle headlights at dusk/rain (with manual override).
   - Ref: `busdriver.sg/src/game/drive.ts`.
-- [ ] **Mobile touch driving & walking UX**
+- [x] **Mobile touch driving & walking UX**
   - Support rotary steering wheel (switching to horizontal drag near the hub where `atan2` jumps), left/right buttons, and tilt steering (with a ~1.5 s fallback if `deviceorientation` never fires).
   - Use a progressive brake pedal (gentle squeeze first, hard stamp if held) and a floating left-thumb joystick for street-level walking (`src/drive/drive.ts`, `src/view/controls.ts`).
   - Ref: `busdriver.sg/src/ui/touch.ts`.
@@ -43,7 +43,7 @@ Actionable checklist of techniques and details inspired by [zeyu2001/busdriver.s
 
 ## 3. Zero-Asset Procedural Audio
 
-- [ ] **Optional Web Audio soundscape for Drive & Walk modes**
+- [x] **Optional Web Audio soundscape for Drive & Walk modes**
   - Synthesise engine RPM/load/EV whine, street ambience, wind/rain, speed-of-sound-delayed thunder (`dist / 340`), indicator ticks, kerb/bump SFX, and surface footsteps purely in Web Audio with no audio asset bloat.
   - Lazy-load and unlock on user interaction; keep silent and zero-cost in map/orbit mode.
   - Ref: `busdriver.sg/src/audio/` (`audio.ts`, `engine.ts`, `ambience.ts`, `sfx.ts`, `dsp.ts`).

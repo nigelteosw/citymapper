@@ -754,6 +754,13 @@ fn paint(base: Surf, v: V, fw: vec2f) -> Surf {
     if ((stops & 1u) != 0u && theirs) { w = max(w, line(y, 0.5, 0.35, fy)); }
     // tyre-polished tracks along each lane
     s.col *= 1.0 - 0.07 * (1.0 - smoothstep(0.2, 0.9, fa)) * cos(fract(u) * 12.566);
+    // raised concrete kerbstone & dark gutter along urban road edges
+    if (style < 2u && v.mat < 32u) {
+      let kerb = line(abs(a), half - 0.09, 0.18, fa);
+      let gutter = line(abs(a), half - 0.21, 0.07, fa);
+      s.col = mix(s.col, s.col * 0.72, gutter * 0.7);
+      s.col = mix(s.col, hex(0xbebbb4u) * (0.92 + 0.08 * band(run / 1.0, 0.0, 0.92, fy)), kerb * 0.92);
+    }
   }
   s.col = mix(mix(s.col, yellow, ye * 0.85 * guess), white, w * 0.9 * guess);
   if (scene.mode != 0u) { s.col = mix(s.col, vec3f(dot(s.col, vec3f(0.33))), 0.55); }

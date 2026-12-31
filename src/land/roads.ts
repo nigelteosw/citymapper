@@ -34,9 +34,20 @@ export class Roads {
     });
     return left;
   }
-  /** What wheels at height z stand on. Where the map has a stair or a slab on a road, wheels stay on the road under it, if there is one. */
+  /** What wheels at height z stand on. Where the map has a stair or a slab on a road, wheels stay on the road under it, if there is one. Outside a ground carriageway's edge, the roadside kerb steps up 13 cm. */
   floor(at: (x: number, y: number, z: number, up?: number) => { z: number; deck: boolean }, x: number, y: number, z: number): { z: number; deck: boolean } {
-    const f = at(x, y, z); if (!f.deck) return f; const s = this.nearest(x, y, 12, z); if (!s || s.away > this.net.half[s.road]! * .85 || Math.abs(s.z - z) > 1.5 || f.z < s.z + .35) return f;
+    const f = at(x, y, z);
+    const s = this.nearest(x, y, 12, z);
+    if (!f.deck) {
+      if (s && this.net.cls[s.road] !== 2) {
+        const half = this.net.half[s.road]!;
+        if (s.away > half + 0.04 && s.away < half + 2.4 && Math.abs(s.z - f.z) < 0.8) {
+          return { z: f.z + 0.13, deck: false };
+        }
+      }
+      return f;
+    }
+    if (!s || s.away > this.net.half[s.road]! * .85 || Math.abs(s.z - z) > 1.5 || f.z < s.z + .35) return f;
     const low = at(x, y, s.z, .3); return Math.abs(low.z - s.z) < .6 ? low : f;
   }
   private each(x: number, y: number, r: number, f: (k: number) => void) {

@@ -130,3 +130,10 @@ dialog button { background: var(--accent); color: var(--on-accent); margin-top: 
   input, textarea { -webkit-user-select: text; user-select: text; }
   button, a, select { touch-action: manipulation; }
 }
+
+/* Floating left-thumb walk joystick on touch screens */
+.walk-stick { position: fixed; width: 100px; height: 100px; margin: -50px 0 0 -50px; border-radius: 50%; border: 2px solid rgba(255,255,255,.55); background: rgba(18,24,28,.28); display: none; place-items: center; pointer-events: none; z-index: 4; backdrop-filter: blur(4px); }
+.walk-stick[data-on="1"] { display: grid; }
+.walk-stick i { width: 42px; height: 42px; border-radius: 50%; background: rgba(255,255,255,.78); box-shadow: 0 2px 8px rgba(0,0,0,.3); }
+.walk-stick[data-run] { border-color: #ffab2e; }
+.walk-stick[data-run] i { background: #ffab2e; }

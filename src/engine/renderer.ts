@@ -9,8 +9,8 @@ import { Clouds } from './clouds.ts';
 import { AmbientOcclusion } from './ao.ts';
 
 const SHADOW_SIZE = 2048, CASCADES = 3;
-/** Views culled on the GPU: the camera, three shadow cascades, and the pick ray. */
-const VIEWS = 1 + CASCADES + 1, PICK_VIEW = VIEWS - 1;
+/** Views culled on the GPU: the camera, three shadow cascades, the pick ray, and cockpit mirror. */
+const VIEWS = 1 + CASCADES + 2, PICK_VIEW = 1 + CASCADES, MIRROR_VIEW = VIEWS - 1;
 /** Draw kinds: wall, roof/deck, ground, near tree, far tree, close-up tree. */
 const DRAWS = 6;
 /** Vertices (for walls, indices) drawn per cluster. */
@@ -54,6 +54,8 @@ export class Renderer {
   readonly scenery: Layer[] = []; private moving: Layer[] = []; private held?: GPUTexture; private spare?: GPUTexture; private copied = false; private heldBind?: GPUBindGroup; private fresh = false; private blit?: GPURenderPipeline;
   /** Draw moving things in the same pass as the city, even at rest. For when the view itself never rests, as when driving. */
   whole = false;
+  /** Optional post-pass overlay (e.g. round-robin cockpit rear-view mirrors in Drive mode). */
+  mirrors: { update(enc: GPUCommandEncoder): void; draw(enc: GPUCommandEncoder, out: GPUTextureView, w: number, h: number): void } | null = null;
   private shadows: GPUTextureView; private shadowSampler: GPUSampler; private night = 0;
   private clouds: Clouds; private ao: AmbientOcclusion;
 
@@ -364,8 +366,27 @@ export class Renderer {
     for (const l of this.scenery) { l.prepare(cam, this.night); l.draw(p, way); }
     if (!keep) for (const l of this.moving) { l.prepare(cam, this.night); l.draw(p, way); } p.end();
     if (doAo) this.ao.apply(enc, this.depth!, out, cam.fov, cam.w / cam.h, cam.near);
+    if (this.mirrors) {
+      this.mirrors.update(enc);
+      this.mirrors.draw(enc, out, this.canvas.width, this.canvas.height);
+    }
     this.fresh = keep; if (keep) this.over(enc, cam, time);
     this.send(enc, time, true);
+  }
+  /** Render a lightweight 1-sample rear-view mirror (no shadows, no AO, no clouds) into `target`. */
+  renderMirror(enc: GPUCommandEncoder, vp: Mat4, eye: Vec3, fov: number, target: GPUTextureView, depth: GPUTextureView, height: number) {
+    if (!this.quick) return;
+    this.writeView(MIRROR_VIEW, vp, eye, planes(vp), height / (2 * Math.tan(fov / 2)), false, 0.55);
+    this.cull(enc, [MIRROR_VIEW]);
+    const p = enc.beginRenderPass({
+      colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+      depthStencilAttachment: { view: depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+    });
+    const day = this.night === 0 && this.lit === this.plain.lit ? this.day?.quick : undefined;
+    this.drawAll(p, day ?? this.quick.lit, this.litBind, MIRROR_VIEW);
+    p.setPipeline(this.quick.back[0]!); p.draw(12);
+    p.setPipeline(this.quick.back[1]!); p.draw(3);
+    p.end();
   }
   private within(cam: Camera, room: Layer) {
     room.prepare(cam, this.night);

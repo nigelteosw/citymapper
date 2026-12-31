@@ -10,6 +10,7 @@ import { arrivalsFor, buildSchedule, trainState, type ArrivalQuery, type RouteBi
 import type { StationPlan } from '../../vendor/sg-mrt/index.js';
 import type { Walker } from '../view/walk.ts';
 import { TrainSpace, carLocalToWorld, clampInsideCar, DOOR_OPEN, worldToCarLocal, type CarPose, type TrainView } from './train-space.ts';
+import type { TrainFeed } from '../audio/dsp.ts';
 import { bogieHalf, buildTrackGeometry, sampleCarPose, sampleTrack, type CarTrackPose, type TrackSample } from './track.ts';
 import { buildPortals, buildTunnelWindow } from './tunnels.ts';
 
@@ -467,6 +468,48 @@ export class Rail implements Layer {
     const at: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true };
     sample(train.route, train.s + car.offset + lx, at);
     return !at.above;
+  }
+
+  /** Nearest audible train for procedural Web Audio (riding or within 165 m). */
+  nearestAudio(eye: readonly number[], right: readonly number[]): TrainFeed | null {
+    const at: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true };
+    if (this.riding) {
+      const { train, carIdx, lx } = this.riding;
+      const car = train.layout[carIdx] ?? train.layout[0]!;
+      sample(train.route, train.s + car.offset + lx, at);
+      return {
+        dist: 0,
+        pan: 0,
+        speed: train.v,
+        doors: Math.max(train.doorLeft, train.doorRight),
+        riding: true,
+        under: !at.above,
+        lrt: train.stock.lrt,
+      };
+    }
+    const ex = eye[0]!, ey = eye[1]!, ez = eye[2]!;
+    let best: TrainFeed | null = null;
+    let bestD = 165;
+    for (const t of this.trains) {
+      if (t.hide) continue;
+      sample(t.route, t.s, at);
+      const dx = at.x - ex, dy = at.y - ey, dz = at.z - ez;
+      if (Math.abs(dx) > bestD || Math.abs(dy) > bestD) continue;
+      const d = Math.hypot(dx, dy, dz);
+      if (d >= bestD) continue;
+      bestD = d;
+      const pan = d < 0.5 ? 0 : (dx * right[0]! + dy * right[1]!) / d;
+      best = {
+        dist: d,
+        pan,
+        speed: t.v,
+        doors: Math.max(t.doorLeft, t.doorRight),
+        riding: false,
+        under: !at.above,
+        lrt: t.stock.lrt,
+      };
+    }
+    return best;
   }
 
   /** Move every train along its route, slowing and stopping at stations, animating doors and carrying anyone inside. */

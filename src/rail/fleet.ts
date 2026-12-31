@@ -127,7 +127,7 @@ export const LINE_STOCK: Record<string, string[]> = {
   BP: ['C801A', 'C801B'], SK: SKPG, PG: SKPG, SE: SENTOSA.map((s) => s.id),
 };
 
-/** Clear doorway width in metres, matching sg-mrt's platform door openings. */
+/** Clear doorway width in metres. */
 export function doorWidth(s: Stock): number {
   if (s.family === 'metro') return 1.45;
   if (s.family === 'apm') return s.length > 12 ? 1.9 : 1.56;

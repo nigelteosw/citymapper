@@ -21,7 +21,6 @@ Drag to move, right-drag to turn, scroll to zoom, click a building for details. 
     src/street/        traffic, vehicles, street lamps, traffic lights, tunnel exit signs
     src/sea/           ships, boats and fish farms
     src/rail/          MRT/LRT trains, tunnels and stations, always on (docs/rail.md)
-    vendor/sg-mrt/     the code stations are built with, by others (see its README)
     src/drive/         car mode and how the vehicles handle
     pipeline/          scripts that turn public data into the map, run in the order given by data:build
     pipeline/roads/    heights, tunnels, kerbs, decks, markings and signs

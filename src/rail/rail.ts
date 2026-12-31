@@ -4,9 +4,12 @@ import { SIMPLE } from '../engine/simple.ts';
 import { buildShapes, carLayout, lin, type Kind, type Shape, type ShapeTable } from './model.ts';
 import { stationShells, type Piece, type Shell } from './stations.ts';
 import { LINE_STOCK, STOCK, doorWidth, section, type Stock } from './fleet.ts';
-import type { Ground } from './station/open.ts';
-import type { Room } from './station/room.ts';
+import type { Interior } from './station/interior.ts';
+import { layoutStation } from './station/layout.ts';
+import { settle, type Site } from './station/site.ts';
 import type { Walker } from '../view/walk.ts';
+
+export interface Ground { bare(x: number, y: number): number; street(x: number, y: number, z: number): number }
 import { TrainSpace, carLocalToWorld, clampInsideCar, DOOR_OPEN, worldToCarLocal, type CarPose, type TrainView } from './train-space.ts';
 import { bogieHalf, buildTrackGeometry, sampleCarPose, sampleTrack, type CarTrackPose, type TrackSample } from './track.ts';
 import { buildPortals, buildTunnelWindow } from './tunnels.ts';
@@ -154,7 +157,7 @@ function sample(r: Route, s: number, out: TrackSample) {
 interface Train { route: Route; stock: Stock; layout: { offset: number; kind: Kind; sh?: Shape }[]; s: number; v: number; next: number; dwell: number; finished: boolean; cruise: number; accel: number; brake: number; dwellFor: number; doorLeft: number; doorRight: number; sides: [boolean, boolean] }
 
 /** MRT and LRT trains, tunnel mouths and station entrance markers. Trains run at the solved track height, and are illustrative, not
- * live. Those below the ground are drawn only for someone down in a station: see station/room.ts. */
+ * live. Those below the ground are drawn only for someone down in a station: see station/interior.ts. */
 export class Rail implements Layer {
   due = false; drawn = 0; carried = false;
   private r: Renderer; private data: RailData; private table: ShapeTable; private trains: Train[] = []; private above = new WeakMap<Route, boolean>();
@@ -171,7 +174,7 @@ export class Rail implements Layer {
   /** Height the tunnel layer and station markers are built for. */
   private defaultLine = '#708270';
   /** The station whose interior is loaded, if the view has come near one; what of the street markers it replaces. */
-  inside: Room | null = null; private at = -1; private none = new Set<number>(); private loading = false; private gone = false; private hush = false;
+  inside: Interior | null = null; private at = -1; private settled = new Set<string>(); private loading = false; private gone = false; private hush = false;
   private ranges: { station: number; verts: [number, number]; signs: [number, number] }[] = [];
   private foot?: Ground & { walker: Walker };
   private shells: Shell[] = [];
@@ -304,7 +307,7 @@ export class Rail implements Layer {
     return tex;
   }
 
-  /** Platforms, a plain roof and name boards for the Sentosa Express. Every other station's outside is part of the city: see pipeline/shells.ts. */
+  /** Platforms, a plain roof and name boards for the Sentosa Express. Every other station is drawn from inside: see station/interior.ts. */
   private stationShells(p: Pile, signs: SignPile) {
     const concrete = rgba('#b7bab6'), yellow = rgba('#e2b52a'), roofCol = rgba('#d8dde0'), steel = rgba('#8d9497');
     for (const sh of stationShells(this.data)) {
@@ -551,10 +554,8 @@ export class Rail implements Layer {
       sample(t.route, t.s, at); if (!at.above && !this.r.inside && !this.out(t)) continue; const x = at.x - ex, y = at.y - ey, z = at.z - ez; if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -90)) continue;
       seen = true; fast = Math.max(fast, t.v * px / Math.max(1, Math.hypot(x, y, z) - 90));
     }
+    // keep the picture moving while riding or when a train moves half a pixel
     this.crept += fast * dt; if (this.crept > .5 || (doorsMoved && seen)) this.due = true;
-    // escalators, lifts and platform doors move while someone is at the station
-    if (this.inside) this.inside.berth(this.trains.flatMap((t) => { if (t.dwell <= 0) return []; sample(t.route, t.s, at); return [[at.x, at.y, at.z, Math.max(t.doorLeft, t.doorRight)] as const]; }));
-    if (this.inside?.live(dt, cam) && (this.r.inside || cam.walk)) { this.due = true; return true; }
     return seen;
   }
   private routeAbove(route: Route) { let v = this.above.get(route); if (v === undefined) this.above.set(route, v = route.pts.some((p) => p[3] === 1)); return v; }
@@ -615,24 +616,40 @@ export class Rail implements Layer {
   /** Fetch the station nearest to someone on foot, or to the middle of a view from close by. One at a time: the last is let go once the view has moved well away, or to another. */
   private look(cam: Camera) {
     const [ex, ey] = cam.walk ? cam.eye as unknown as [number, number] : [cam.cur.x, cam.cur.y], foot = this.foot; if (!foot) return;
-    const origin = this.inside?.plan.m.origin, held = origin ? Math.hypot(ex - origin[0], ey - origin[1]) : 0;
+    const origin = this.inside?.plan.site.origin, held = origin ? Math.hypot(ex - origin[0], ey - origin[1]) : 0;
     this.hush = !!this.inside && cam.walk && held < 260;
-    const near = (most: number) => { let si = -1, best = most * most; for (let i = 0; i < this.data.stations.length; i++) { const s = this.data.stations[i]!; if (!s.lines.length || this.none.has(i)) continue; const dx = ex - s.x, dy = ey - s.y, d2 = dx * dx + dy * dy; if (d2 < best) { best = d2; si = i; } } return si; };
+    const near = (most: number): { si: number; site: Site } | null => {
+      let best: { si: number; site: Site } | null = null, bd = most;
+      for (let i = 0; i < this.data.stations.length; i++) {
+        const s = this.data.stations[i]!; if (!s.lines.length || !s.exits.length) continue;
+        const d = Math.hypot(ex - s.x, ey - s.y); if (d >= bd) continue;
+        const lr = layoutStation(this.data, i); if (!lr.site) continue;
+        best = { si: i, site: lr.site }; bd = d;
+      }
+      return best;
+    };
     const under = this.ridingUnder();
-    const next = this.inside && (!cam.walk && cam.cur.dist < 900 || !!this.riding) && held > 120 ? near(held * .6) : -1;   // clearly nearer, so that two do not take turns
+    const next = this.inside && (!cam.walk && cam.cur.dist < 900 || !!this.riding) && held > 120 ? near(held * .6) : null;
     // While riding underground, keep the current room alive until the next station finishes loading so the train never vanishes between stations.
-    if (this.inside && !under && (!this.r.inside || !!this.riding && next >= 0 && next !== this.at) && (held > (cam.walk ? 420 : 900) || next >= 0 && next !== this.at) && !this.inside.plan.owns(cam.goal.x, cam.goal.y, foot.walker.feet)) this.leave();
+    if (this.inside && !under && (!this.r.inside || !!this.riding && next && next.si !== this.at) && (held > (cam.walk ? 420 : 900) || next && next.si !== this.at) && !this.inside.plan.owns(cam.goal.x, cam.goal.y, foot.walker.feet)) this.leave();
     if (this.loading || !(cam.walk || cam.cur.dist < 900)) return;
-    const si = this.inside ? (under && next >= 0 && next !== this.at ? next : -1) : near(cam.walk ? 320 : 600);
-    if (si < 0) return; this.loading = true;
-    void import('./station/open.ts').then(({ openStation }) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; }, tunnels: (x, y) => this.tunnels(x, y), inTunnel: () => this.ridingUnder() }, this.wake)).then((room) => {
-      this.loading = false; if (!room) { this.none.add(si); return; } if (this.gone) { room.destroy(); return; }
+    const pick = this.inside ? (under && next && next.si !== this.at ? next : null) : near(cam.walk ? 320 : 600);
+    if (!pick) return;
+    const { si, site } = pick, st = this.data.stations[si]!;
+    if (!this.settled.has(site.name)) {
+      settle(this.data, [site]); this.settled.add(site.name); this.calls = undefined;
+      this.rebuildTracks();
+    }
+    this.loading = true;
+    void import('./station/interior.ts').then(({ Interior }) => {
+      this.loading = false; if (this.gone) return;
+      const colours = Object.fromEntries(Object.entries(this.data.lines).map(([k, v]) => [k, v.colour]));
+      const room = new Interior(this.r, site, st.exits, foot.bare, colours, { shapesBuf: this.shapesBuf, maxVerts: this.table.maxVerts, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; }, tunnels: (x, y) => this.tunnels(x, y), inTunnel: () => this.ridingUnder() }, this.wake);
       const old = this.inside;
       this.inside = room; this.at = si; this.calls = undefined; this.trainSpace.base = room.plan; this.r.indoors = (c) => (room.holds(c) || this.ridingUnder() ? room : null);
-      this.rebuildTracks();
       if (old) setTimeout(() => old.destroy(), 1200);
       this.wake();
-    }).catch((e) => { console.error(e); this.none.add(si); this.loading = false; setTimeout(() => this.none.delete(si), 30_000); });
+    }).catch((e) => { console.error(e); this.loading = false; });
   }
   private leave() {
     const old = this.inside; if (!old) return; this.inside = null; this.at = -1; this.hush = false; this.r.indoors = null; this.r.inside = false; this.r.away = 0; this.trainSpace.base = null; this.wake();
@@ -663,7 +680,7 @@ export class Rail implements Layer {
     if (this.trackVerts) { p.setVertexBuffer(0, this.trackBuf); p.draw(this.trackVerts, 1, 0, 0); }
     if (this.portalVerts) { p.setVertexBuffer(0, this.portalBuf); p.draw(this.portalVerts, 1, 0, 0); }
     if (this.signVerts && this.signPipes) { p.setBindGroup(0, this.signBaseBind); p.setBindGroup(1, this.signOwnBind); p.setVertexBuffer(0, this.signBuf); p.setPipeline(this.signPipes[way]!); shown(this.signVerts, skip.map((q) => q.signs)); }
-    this.inside?.drawStreet(p, way, this.eye);
+    this.inside?.drawStreet(p, way);
   }
 
   destroy() {

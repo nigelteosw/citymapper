@@ -129,7 +129,7 @@ const RING_PTS: [number, number][] = Array.from({ length: 11 }, (_, i) => {
   return [Math.cos(a) * RING_R, RING_CZ + Math.sin(a) * RING_R];
 });
 
-/** Exact half-length of an underground station platform box per line (metres), matching sg-mrt's train lengths. */
+/** Exact half-length of an underground station platform box per line (metres). */
 export function stationHalfLength(line: string): number {
   if (line === 'TE') return 47;                                  // 4-car TEL trains (e.g. Bayshore)
   if (line === 'CC' || line === 'DT') return 36;                 // 3-car CCL / DTL trains

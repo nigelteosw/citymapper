@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import type { Facts } from '../../vendor/sg-mrt/index.js';
 import { fakePage } from '../tools/bench-canvas.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -12,7 +13,7 @@ test('sg-mrt buildShell builds far exteriors for both above-ground and undergrou
   fakePage();
   const kit = await import('../../vendor/sg-mrt/index.js');
   const net = JSON.parse(fs.readFileSync(`${root}public/sg-mrt/data/network.json`, 'utf8'));
-  const facts: Record<string, unknown> = {};
+  const facts: Facts = {};
   for (const l of ['NS', 'EW', 'NE', 'CC', 'DT', 'TE', 'LRT']) {
     facts[l] = JSON.parse(fs.readFileSync(`${root}public/sg-mrt/data/facts/${l}.json`, 'utf8'));
   }

@@ -23,7 +23,7 @@ import exits as doors
 import pandas
 
 MAGIC = 'SGRL1'
-STEP = 12.                              # metres between samples along a route
+STEP = 6.                               # metres between samples along a route
 RAIL = f'{OUT}/rail.bin'
 
 LINES = {

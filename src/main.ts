@@ -98,8 +98,10 @@ async function start() {
     pace.tick(now - ticked); ticked = now;
     if (r.inflight > 1) { requestAnimationFrame(frame); return; }   // the GPU is behind: queueing more would only add lag
     const gap = now - last, dt = Math.max(0, Math.min(.1, gap / 1000)); last = now;
-    drive?.advance(dt); const more = loader.land(), walking = walker.tick(dt), moving = cam.update(dt) || walking, must = moving || dirty;
-    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), railing = !!rail && inUse(now) && rail.advance(dt, cam), live = driving || sailing || railing;   // something that moves is in sight, so frames go on while the view rests
+    drive?.advance(dt); const more = loader.land(), walking = walker.tick(dt);
+    const railing = !!rail && (inUse(now) || rail.isRiding) && rail.advance(dt, cam);
+    const moving = cam.update(dt) || walking || !!rail?.carried, must = moving || dirty;
+    const driving = !!cars && cars.advance(now, eye(), drive?.you()), sailing = !!ships && ships.advance(Date.now() / 1000, cam), live = driving || sailing || railing;   // something that moves is in sight, so frames go on while the view rests
     if (must || live && !r.smooth) {
       dirty = false; frames++; let again = more;
       if (cam.walk && !cam.mount) { const here = loader.ready(cam.goal.x, cam.goal.y); if (here && !clear) { walker.settle(); again = true; } clear = here; }

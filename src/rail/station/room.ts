@@ -125,9 +125,12 @@ struct F { @builtin(position) pos: vec4f, @location(0) col: vec3f }
   else if (tag == 2u) { px -= car.shape.z; }
   else if (tag == 3u) { px += car.shape.w; }
   else if (tag == 4u) { px -= car.shape.w; }
+  let cp = cos(car.extra.y); let sp = sin(car.extra.y);
+  let rx = cp * px - sp * p0.z; let rz = sp * px + cp * p0.z;
   let cy = cos(car.at.w); let sy = sin(car.at.w);
-  let w = vec3f(car.at.x + cy * px - sy * p0.y, car.at.y + sy * px + cy * p0.y, car.at.z + p0.z);
-  let light = 0.62 + 0.28 * max(n.z, 0.0) + 0.14 * max(-n.z, 0.0) + 0.1 * abs(sy * n.x + cy * n.y);
+  let w = vec3f(car.at.x + cy * rx - sy * p0.y, car.at.y + sy * rx + cy * p0.y, car.at.z + rz);
+  let nxp = cp * n.x - sp * n.z; let nzp = sp * n.x + cp * n.z;
+  let light = 0.62 + 0.28 * max(nzp, 0.0) + 0.14 * max(-nzp, 0.0) + 0.1 * abs(sy * nxp + cy * n.y);
   let srgb = pow(clamp(c.rgb, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
   return F(view.vp * vec4f(w - eye(), 1.0), mix(srgb * light, srgb * (1.0 + 0.2 * c.a), min(c.a, 1.0)));
 }

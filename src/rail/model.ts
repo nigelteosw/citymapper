@@ -357,9 +357,26 @@ function shell(m: Mesh, s: Stock, x0: number, x1: number) {
   m.box(mid - L * .3, mid + L * .3, r * .7, t.roof, t.top, '#9da3a6');
   if (s.family === 'mono') {
     for (const k of [-1, 1]) { const y = k * (w - .08); m.quad([x0 + .6, y, -.7], [x1 - .6, y, -.7], [x1 - .3, y, t.bottom], [x0 + .3, y, t.bottom], '#2c3766', [mid, 0, -.2]); }
+  } else if (s.family === 'metro') {
+    const at = s.length * .33, half = 1.6;
+    for (const k of [-1, 1]) {
+      const bx = mid + k * at;
+      m.box(bx - half, bx + half, w * .76, .28, t.bottom, '#232628');
+      // Two steel wheelsets per bogie, resting directly on the standard-gauge railheads at y = ±0.7175, z = 0.15
+      for (const ax of [-1.05, 1.05]) for (const wy of [-.7175, .7175]) {
+        m.block(bx + ax - .36, bx + ax + .36, wy - .06, wy + .06, .15, .56, '#3a3e42', false);
+      }
+    }
   } else {
-    const at = L * (s.family === 'metro' ? .33 : .26), half = (s.family === 'metro' ? 3.2 : 2) / 2;
-    for (const k of [-1, 1]) m.box(mid + k * at - half, mid + k * at + half, w * .82, s.family === 'metro' ? .15 : .1, t.bottom, '#232628');
+    const at = s.length * .26, half = 1.0;
+    for (const k of [-1, 1]) {
+      const bx = mid + k * at;
+      m.box(bx - half, bx + half, w * .72, .20, t.bottom, '#232628');
+      // Rubber tyres resting on the APM running pads at y = ±0.82, z = 0.04
+      for (const ax of [-.6, .6]) for (const wy of [-.82, .82]) {
+        m.block(bx + ax - .32, bx + ax + .32, wy - .12, wy + .12, .04, .46, '#1c1e20', false);
+      }
+    }
   }
 }
 

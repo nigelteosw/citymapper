@@ -6,7 +6,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LINE_STOCK, STOCK, doorCenters, section } from '../../src/rail/fleet.ts';
 import { buildCar, buildShapes, carLayout, KINDS, TAG_DOOR_LB, TAG_DOOR_LF, TAG_DOOR_RB, TAG_DOOR_RF } from '../../src/rail/model.ts';
-import { TrainSpace, probeTrain, type TrainView } from '../../src/rail/train-space.ts';
+import { TrainSpace, carLocalToWorld, clampInsideCar, probeTrain, worldToCarLocal, type TrainView } from '../../src/rail/train-space.ts';
+import { GAUGE_HALF, bogieHalf, buildTrackGeometry, sampleCarPose, sampleTrack, type CarTrackPose, type TrackSample } from '../../src/rail/track.ts';
+import type { Route } from '../../src/rail/rail.ts';
 import type { Space } from '../../src/view/walk.ts';
 
 /** Published figures, as cited in docs/trains.md: car without cab, car with cab, width, height, doors a side, cars. */
@@ -138,6 +140,74 @@ test('walking into a train requires open doors, allows walking between metro car
 
   // When doors reopen, can walk back out onto the platform
   near(open.tread(doorX, 0, doorX, 2.0, t.floor)!, t.floor, 'exit train through open door');
+
+  // While train is moving (locked), cannot clip out through walls, ends, or even an open doorway
+  const movingTrain = makeTrain(1);
+  movingTrain.moving = true;
+  const locked = new TrainSpace(plat, () => [movingTrain], () => movingTrain);
+  assert.ok(Number.isNaN(locked.tread(doorX, 0, doorX, 2.0, t.floor)), 'cannot exit a moving train');
+  assert.ok(Number.isNaN(locked.tread(midCar.offset, 0, midCar.offset, 3.0, t.floor)), 'cannot clip through side wall');
+  assert.ok(locked.owns(midCar.offset, 5.0, t.floor), 'locked train owns walker so street settle cannot eject them');
+  near(locked.floor(midCar.offset, 5.0, t.floor), t.floor, 'locked train keeps train floor even for trailing eye');
+});
+
+test('two-bogie car pose rides directly on the smoothed rail spline with pitch and continuous yaw', () => {
+  // Curved climbing track (quarter circle radius 100 m rising 4 m)
+  const R = 100, pts: [number, number, number, number][] = [];
+  const N = 16;
+  for (let i = 0; i <= N; i++) {
+    const a = (i / N) * (Math.PI / 2);
+    pts.push([R * Math.sin(a), R * (1 - Math.cos(a)), 10 + (i / N) * 4, 1]);
+  }
+  const route: Route = { id: 'test', line: 'EW', name: 'Test', from_: 'A', to: 'B', loop: false, len: R * Math.PI / 2, pts, stops: [] };
+  const s = STOCK.R151!, b = bogieHalf(s);
+  const pose: CarTrackPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true, fx: 0, fy: 0, fz: 0, rx: 0, ry: 0, rz: 0 };
+  const bogieF: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true };
+  const bogieR: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true };
+
+  let prevYaw = NaN;
+  for (let d = 20; d <= 120; d += 2) {
+    sampleCarPose(route, d, b, pose);
+    sampleTrack(route, d + b, bogieF);
+    sampleTrack(route, d - b, bogieR);
+    // Front and rear bogies lie exactly on the rail spline
+    near(pose.fx, bogieF.x, 'front bogie x'); near(pose.fy, bogieF.y, 'front bogie y'); near(pose.fz, bogieF.z, 'front bogie z');
+    near(pose.rx, bogieR.x, 'rear bogie x'); near(pose.ry, bogieR.y, 'rear bogie y'); near(pose.rz, bogieR.z, 'rear bogie z');
+    // Positive climb pitch
+    assert.ok(pose.pitch > .015 && pose.pitch < .04, `unexpected pitch ${pose.pitch}`);
+    // Smooth continuous yaw (no 12m kinks)
+    if (!Number.isNaN(prevYaw)) assert.ok(Math.abs(pose.yaw - prevYaw) < .04, `yaw jumped from ${prevYaw} to ${pose.yaw}`);
+    prevYaw = pose.yaw;
+  }
+
+  // Roundtrip rigid local <-> world transform with yaw and pitch
+  const carPose = { x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch, kind: 'mid' as const, offset: 0 };
+  const fl = section(s).floor;
+  const [wx, wy] = carLocalToWorld(carPose, 3.2, -0.5, fl);
+  const [lx, ly] = worldToCarLocal(carPose, wx, wy, fl);
+  near(lx, 3.2, 'roundtrip lx'); near(ly, -0.5, 'roundtrip ly');
+  const [clx, cly] = clampInsideCar(s, 'mid', 0, 5.0);
+  assert.ok(Math.abs(cly) < section(s).half - section(s).wall, `clamped ly ${cly} stays inside car`);
+  near(clx, 0, 'clamped lx');
+});
+
+test('3D rail track geometry sits on the exact route spline at standard gauge', () => {
+  const route: Route = {
+    id: 'ew1', line: 'EW', name: 'EW', from_: 'A', to: 'B', loop: false, len: 60,
+    pts: [[0, 0, 10, 1], [15, 0, 10, 1], [30, 0, 10, 1], [45, 0, 10, 1], [60, 0, 10, 1]], stops: [],
+  };
+  const data: RailData = { v: 'SGRL1', lines: { EW: { name: 'EW', colour: '#009645' } }, routes: [route], stations: [] };
+  const verts = buildTrackGeometry(data);
+  assert.ok(verts.length > 0 && verts.length % 30 === 0, 'valid triangle vertex stream');
+  let sawLeftRail = false, sawRightRail = false;
+  for (let i = 0; i < verts.length; i += 10) {
+    const y = verts[i + 1]!, z = verts[i + 2]!, nx = verts[i + 3]!, ny = verts[i + 4]!, nz = verts[i + 5]!;
+    assert.ok(Number.isFinite(y) && Number.isFinite(z));
+    near(Math.hypot(nx, ny, nz), 1, 'track normal unit length');
+    if (Math.abs(z - 10.15) < .005 && Math.abs(y - GAUGE_HALF) < .06) sawLeftRail = true;
+    if (Math.abs(z - 10.15) < .005 && Math.abs(y + GAUGE_HALF) < .06) sawRightRail = true;
+  }
+  assert.ok(sawLeftRail && sawRightRail, 'both standard-gauge steel railheads present at z + 0.15');
 });
 
 test('no platform at any station comes into a train\'s way', (t) => {

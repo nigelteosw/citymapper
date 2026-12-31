@@ -3,6 +3,7 @@
 import type { Facts, Net, NetPath, NetStation, P3, PlanPlatform, PlanTrack, StationPlan } from '../../../vendor/sg-mrt/index.js';
 import type { RailData, Route } from '../rail.ts';
 import type { RouteBinding } from '../schedule.ts';
+import type { Mouth, TrackBox } from '../tunnels.ts';
 
 /** sg-mrt counts metres east and south from 103.8198 E, 1.3521 N; this is that point in SVY21. */
 export const EAST = 26495.5, NORTH = 37133.9;
@@ -74,6 +75,22 @@ export const mapOf = (plan: StationPlan) => {
     in: (x: number, y: number): [number, number] => [c * (x - ox) - n * (y - oy), -n * (x - ox) - c * (y - oy)] };
 };
 
+/** The troughs of the tracks at the buried platforms, as the kit draws them (`track` in its build.js): 6 m longer than the platform at both ends. */
+export function troughs(plan: StationPlan): TrackBox[] {
+  const m = mapOf(plan), out: TrackBox[] = [];
+  for (const p of plan.platforms) {
+    if (p.up) continue; const c = Math.cos(p.yaw), k = Math.sin(p.yaw), top = Math.min(p.h + 1.1, 4.6);
+    for (const t of p.spare && !p.spare.middle ? [...p.tracks, p.spare] : p.tracks) {
+      const at = (u: number): Vec => { const e = t.edge; let i = 1; while (i < e.length - 1 && e[i]![0] < u) i++; const a = e[i - 1]!, b = e[i]!, f = (u - a[0]) / (b[0] - a[0] || 1); return [a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]; };
+      const world = (u: number, v: number) => m.out(p.s + c * u - k * v, p.t + k * u + c * v), h = p.length / 2 + 6;
+      const end = (way: number): Mouth => { const [v, y] = at(way * h), [x, yy] = world(way * h, v), [bx, by] = world(way * h + way, v), ox = bx - x, oy = by - yy, side = (d: number) => { const [px, py] = world(way * h, v + d); return -oy * (px - x) + ox * (py - yy); }, l = [side(t.side * 2.25), side(-t.side * p.edge)].sort((a, b) => a - b); return { x, y: yy, z: y + m.ground, ox, oy, left: l[1]!, right: -l[0]!, top }; };
+      out.push({ line: LINE[t.path] ?? p.line, ends: [end(-1), end(1)] });
+    }
+  }
+  return out;
+}
+type Vec = [number, number];
+
 /** Bends our tracks onto the platforms of a planned station, eases them back over a distance that keeps the added slope under 4%, and moves the
  * stops to the platforms' stopping points. Changes `data` in place. */
 export function settle(data: RailData, station: number, plan: StationPlan): RouteBinding[] {
@@ -93,8 +110,8 @@ export function settle(data: RailData, station: number, plan: StationPlan): Rout
       for (const t of tracks) {
         if (LINE[t.path] !== r.line || !t.edge?.length) continue;
         const [u, v] = local(p, P[0], P[1]), [off, y] = across(t.edge, u);
-        // prefer a track whose next stop matches this route's next stop when two tracks are close
-        const dirPenalty = nextPlain && t.next ? (plain(t.next) === nextPlain ? 0 : 12) : 0;
+        // prefer a track whose next stop matches this route's next stop when two tracks are close; where they lie one above the other only that tells which is which
+        const dirPenalty = nextPlain && t.next ? (plain(t.next) === nextPlain ? 0 : plan.platforms.some((o) => o !== p && o.line === p.line && Math.abs(o.y - p.y) > 4) ? 45 : 12) : 0;
         const score = Math.abs(v - off) * 4 + Math.abs(y - height) + Math.abs(u) * .1 + dirPenalty;
         if (score < best) { best = score; pick = { p, track: t, edge: t.edge, stop: t.stop }; }
       }
@@ -106,10 +123,13 @@ export function settle(data: RailData, station: number, plan: StationPlan): Rout
     const end = (way: number) => { for (let j = 0; ; j += way) { const i = wrap(mid + j), q = r.pts[i]; if (!q || Math.abs(j) > 60) return across(edge, 0)[1] + m.ground - P[2]; const u = local(p, q[0], q[1])[0]; if (Math.abs(u) >= flat) return across(edge, Math.sign(u) * p.length / 2)[1] + m.ground - q[2]; } };
     const back = end(-1), on = end(1), easing = (lift: number) => Math.max(220, 45 * Math.abs(lift)), span = Math.min(n - 1, Math.ceil((flat + Math.max(easing(back), easing(on))) / step) + 3), first = local(p, r.pts[Math.min(n - 1, wrap(mid - 2 < 0 && !r.loop ? 0 : mid - 2))]![0], r.pts[Math.min(n - 1, wrap(mid - 2 < 0 && !r.loop ? 0 : mid - 2))]![1])[0], last = local(p, r.pts[Math.min(n - 1, wrap(mid + 2))]![0], r.pts[Math.min(n - 1, wrap(mid + 2))]![1])[0];
     const at = local(p, P[0], P[1])[0], dir = last > first ? 1 : -1;
+    // past the platform a track keeps its own line, moved by what was amiss in place and heading at the platform's end; so a settled track stays as it is
+    const amiss = (way: number): [number, number] => { const near = (u0: number) => { let d = 9e9, at: [number, number] = [0, 0]; for (let j = -60; j <= 60; j++) { const i = wrap(mid + j), q = r.pts[i], o = r.pts[wrap(mid + j + 1)]; if (!q || !o) continue; const [ua, va] = local(p, q[0], q[1]), [ub, vb] = local(p, o[0], o[1]); if (Math.abs(ub - ua) < 1e-6 || Math.abs(va) > 60) continue; const k = (u0 - ua) / (ub - ua), e = k < 0 ? -k : k > 1 ? k - 1 : 0; if (e < d) { d = e; const f = Math.max(-1, Math.min(2, k)); at = [va + (vb - va) * f, e]; } } return at[1] > 1.01 ? NaN : at[0]; }; const a = near(way * (flat - 24)), b = near(way * flat), oa = across(edge, way * (p.length / 2))[0], ob = across(edge, way * (p.length / 2 + 15))[0], dv = across(edge, way * flat)[0] - b, m = (ob - oa) / 15 - (b - a) / 24; return Number.isNaN(b) ? [0, 0] : [dv, Number.isNaN(a) ? 0 : m]; };
+    const ends = [amiss(-1), amiss(1)] as const;
     for (let j = -span; j <= span; j++) {
       const i = wrap(mid + j); if (i < 0 || i >= n || done.has(i)) continue; done.add(i); const q = r.pts[i]!, [u, v] = local(p, q[0], q[1]), far = Math.abs(j * step + dir * at);
-      const w = smooth((flat + 160 - Math.abs(u)) / 160) * (far < flat + 200 ? 1 : 0), lift = j < 0 ? back : on, ease = easing(lift), wz = smooth((flat + ease - far) / ease), [off, y] = across(edge, Math.max(-p.length / 2 - 40, Math.min(p.length / 2 + 40, u)));
-      if (w > 0 && Math.abs(v - off) < 12) { const nv = v + (off - v) * w, s = p.s + c * u - k * nv, t = p.t + k * u + c * nv; [q[0], q[1]] = m.out(s, t); }
+      const past = Math.abs(u) - flat, w = smooth((160 - past) / 160) * (far < flat + 200 ? 1 : 0), lift = j < 0 ? back : on, ease = easing(lift), wz = smooth((flat + ease - far) / ease), [off, y] = across(edge, Math.max(-p.length / 2 - 40, Math.min(p.length / 2 + 40, u))), [dv, dm] = ends[u < 0 ? 0 : 1];
+      if (w > 0 && Math.abs(v - off) < (past > 0 ? 60 : 12)) { const nv = past <= 0 ? off : v + (dv + dm * past) * w, s = p.s + c * u - k * nv, t = p.t + k * u + c * nv; [q[0], q[1]] = m.out(s, t); }
       q[2] += (Math.abs(u) < flat ? y + m.ground - q[2] : lift) * wz;
     }
     if (r.loop && r.pts[0] && r.pts[n - 1]) { const a = r.pts[0]!, b = r.pts[n - 1]!; if (done.has(0)) { b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; } }

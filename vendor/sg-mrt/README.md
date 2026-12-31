@@ -19,3 +19,4 @@ Changed in theirs:
 - `js/parts/exits.js`, `js/parts/exit-info.js`: the Bayshore entrance style (raking dark roof, timber soffit, leaning fins).
 - `js/station/ways-out.js`, `js/station/known.js`: the option `subSet` says which escalators and stairs lead from an underpass up to the hall (Tanah Merah: three escalators and stairs).
 - `js/parts/sign-core.js`, `js/parts/sign-maps.js`: fonts and data come from `base.js`, so that they are found wherever the map is published.
+- `js/station/build.js`: the wall under a platform's edge reaches the platform, so that the sky does not show in a line under the doors.

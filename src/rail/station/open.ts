@@ -4,8 +4,9 @@ import { buildStationSliced, LINES, planStation, setArrivals, useLines, type Fac
 import { BASE } from '../../../vendor/sg-mrt/base.js';
 import type { Renderer } from '../../engine/renderer.ts';
 import type { RailData } from '../rail.ts';
+import type { TrackBox } from '../tunnels.ts';
 import type { ArrivalQuery, RouteBinding } from '../schedule.ts';
-import { mapOf, plan as lay, plain, settle, slugs } from './refit.ts';
+import { mapOf, plan as lay, plain, settle, slugs, troughs } from './refit.ts';
 import { Room, type Fleet } from './room.ts';
 import { Rooms } from './space.ts';
 
@@ -26,12 +27,12 @@ export async function openStation(
   ground: Ground,
   fleet: Fleet,
   wake: () => void,
-  onSettled?: (plan: StationPlan, bindings: RouteBinding[]) => ((q: ArrivalQuery) => number[] | null),
+  onSettled?: (plan: StationPlan, bindings: RouteBinding[], boxes: TrackBox[]) => ((q: ArrivalQuery) => number[] | null),
 ): Promise<Room | null> {
   const { net, facts } = await files(), slug = slugs(net).get(plain(data.stations[station]!.name)); if (!slug) return null;
   let p = plans.get(slug); if (!p) { p = lay({ planStation }, net, facts, slug, data.routes, ground.bare); plans.set(slug, p); }
   const bindings = settle(data, station, p.plan);
-  if (onSettled) setArrivals(onSettled(p.plan, bindings));
+  if (onSettled) setArrivals(onSettled(p.plan, bindings, troughs(p.plan)));
   // built in slices, so the picture keeps moving; the fonts for the signs are fetched on the way
   const away = await ground.marked(`mrt:${slug}`, ...mapOf(p.plan).origin).catch(() => 0), built = await buildStationSliced(p.plan, { network: p.net, facts });
   return new Room(r, built, new Rooms(p.plan, built.kit, ground.street, ground.bare), ground.bare, fleet, away, wake);

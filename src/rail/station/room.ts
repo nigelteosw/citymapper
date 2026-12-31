@@ -129,18 +129,22 @@ struct F { @builtin(position) pos: vec4f, @location(0) col: vec3f }
 `;
 const TUNNEL = HEAD + /* wgsl */`
 struct TIn { @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) col: vec4f }
-struct TF { @builtin(position) pos: vec4f, @location(0) col: vec3f }
+struct TF { @builtin(position) pos: vec4f, @location(0) col: vec3f, @location(1) lining: f32, @location(2) @interpolate(flat) kind: f32 }
 @vertex fn vs(v: TIn) -> TF {
   let rel = v.pos - eye();
   let d = length(rel);
   let fog = smoothstep(35.0, 240.0, d);
-  let light = 0.50 + 0.28 * max(v.nor.z, 0.0) + 0.16 * max(-v.nor.z, 0.0) + 0.10 * abs(v.nor.x);
+  let glow = select(0.0, 1.0, v.col.a > 0.5 && v.col.a < 1.5); let light = 0.68 + 0.2 * max(v.nor.z, 0.0) + 0.16 * max(-v.nor.z, 0.0) + 0.10 * abs(v.nor.x);
   let srgb = pow(clamp(v.col.rgb, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
-  let lit = mix(srgb * light, srgb * 1.15, v.col.a);
-  let far = mix(vec3f(0.04, 0.045, 0.055), srgb * 0.45, v.col.a * 0.65);
-  return TF(view.vp * vec4f(rel, 1.0), mix(lit, far, fog));
+  let lit = mix(srgb * light, srgb * 1.15, glow);
+  let far = mix(vec3f(0.04, 0.045, 0.055), srgb * 0.45, glow * 0.65);
+  return TF(view.vp * vec4f(rel, 1.0), mix(lit, far, fog), (v.col.a - 2.0) / 1.4, step(1.9, v.col.a));
 }
-@fragment fn fsTunnel(v: TF) -> @location(0) vec4f { return vec4f(v.col, 1.0); }
+// the joints between the rings of the lining, 1.4 m apart, until they are too near each other to tell
+@fragment fn fsTunnel(v: TF) -> @location(0) vec4f {
+  let w = max(fwidth(v.lining), 1e-4); let d = abs(fract(v.lining) - 0.5); let joint = smoothstep(0.5 - 0.014 - w, 0.5 - 0.014 + w, d) * (1.0 - smoothstep(0.12, 0.4, w));
+  return vec4f(v.col * (1.0 - 0.4 * joint * v.kind), 1.0);
+}
 `;
 
 /** What the station takes from the rail layer: the car shapes, underground cars this frame, and bored tunnel geometry. */

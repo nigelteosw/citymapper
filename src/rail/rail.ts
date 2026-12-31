@@ -12,7 +12,7 @@ import type { Walker } from '../view/walk.ts';
 import { TrainSpace, carLocalToWorld, clampInsideCar, DOOR_OPEN, worldToCarLocal, type CarPose, type TrainView } from './train-space.ts';
 import type { TrainFeed } from '../audio/dsp.ts';
 import { bogieHalf, buildTrackRuns, RUN, sampleCarPose, sampleTrack, TRACK_BARS, type CarTrackPose, type TrackCell, type TrackSample } from './track.ts';
-import { buildPortals, buildTunnelWindow } from './tunnels.ts';
+import { buildPortals, buildTunnelWindow, type TrackBox } from './tunnels.ts';
 
 export interface Route { id: string; line: string; name: string; from_: string; to: string; loop: boolean; len: number; pts: [number, number, number, number][]; stops: [number, number, string][] }
 export interface Station { name: string; codes: string[]; lines: string[]; x: number; y: number; exits: [string, number, number, number, number?][]; roofed?: string[]; viaduct?: { z: number; outline: [number, number][]; columns: [number, number][] } }
@@ -383,6 +383,8 @@ export class Rail implements Layer {
   }
 
   /** Rebuild schedules for routes whose track/stops were adjusted by settle(), and return the live arrival lookup for this station's boards. */
+  /** Where the open station draws the track itself. */
+  private troughs: TrackBox[] = [];
   private syncSettled(plan: StationPlan, station: number, bindings: RouteBinding[]): (q: ArrivalQuery) => number[] | null {
     const touched = new Set(bindings.map((b) => b.route));
     const st: TrainState = { s: 0, v: 0, doors: 0, hide: false, stopIdx: -1 };
@@ -441,7 +443,7 @@ export class Rail implements Layer {
   private tunnels(ex: number, ey: number): { buf: GPUBuffer; verts: number } | null {
     if (!this.tunnelBuf || Number.isNaN(this.tunnelAt[0]) || Math.hypot(ex - this.tunnelAt[0], ey - this.tunnelAt[1]) > 180) {
       this.tunnelAt = [ex, ey];
-      const geom = buildTunnelWindow(this.data, ex, ey, 450);
+      const geom = buildTunnelWindow(this.data, ex, ey, 450, this.troughs);
       this.tunnelVerts = geom.length / 10;
       const need = Math.max(40, geom.byteLength);
       if (!this.tunnelBuf || this.tunnelBuf.size < need) {
@@ -688,18 +690,18 @@ export class Rail implements Layer {
     if (this.inside && !under && (!this.r.inside || !!this.riding && next >= 0 && next !== this.at) && (held > (cam.walk ? 420 : 900) || next >= 0 && next !== this.at) && !this.inside.plan.owns(cam.goal.x, cam.goal.y, foot.walker.feet)) this.leave();
     if (this.loading || !(cam.walk || cam.cur.dist < 900)) return;
     const si = this.inside ? (under && next >= 0 && next !== this.at ? next : -1) : near(cam.walk ? 320 : 600);
-    if (si < 0) return; this.loading = true;
-    void Promise.all([import('./station/open.ts'), this.detailed]).then(([{ openStation }]) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; }, tunnels: (x, y) => this.tunnels(x, y), inTunnel: () => this.ridingUnder() }, this.wake, (plan, bindings) => this.syncSettled(plan, si, bindings))).then((room) => {
+    if (si < 0) return; this.loading = true; let opened: TrackBox[] = [];
+    void Promise.all([import('./station/open.ts'), this.detailed]).then(([{ openStation }]) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, cars: () => { this.prepare(); return { data: this.belowData, count: this.belowCount }; }, tunnels: (x, y) => this.tunnels(x, y), inTunnel: () => this.ridingUnder() }, this.wake, (plan, bindings, boxes) => { opened = boxes; return this.syncSettled(plan, si, bindings); })).then((room) => {
       this.loading = false; if (!room) { this.none.add(si); return; } if (this.gone) { room.destroy(); return; }
       const old = this.inside;
-      this.inside = room; this.at = si; this.trainSpace.base = room.plan; this.r.indoors = (c) => (room.holds(c) || this.ridingUnder() ? room : null);
+      this.inside = room; this.troughs = opened; this.at = si; this.trainSpace.base = room.plan; this.r.indoors = (c) => (room.holds(c) || this.ridingUnder() ? room : null);
       setTimeout(() => { if (!this.gone) { this.rebuildTracks(); this.wake(); } }, 60);      // in a frame of its own: together the two would hold up the picture
       if (old) setTimeout(() => old.destroy(), 1200);
       this.wake();
     }).catch((e) => { console.error(e); this.none.add(si); this.loading = false; setTimeout(() => this.none.delete(si), 30_000); });
   }
   private leave() {
-    const old = this.inside; if (!old) return; this.inside = null; this.at = -1; this.hush = false; this.r.indoors = null; this.r.inside = false; this.r.away = 0; this.trainSpace.base = null; this.wake();
+    const old = this.inside; if (!old) return; this.inside = null; this.troughs = []; this.at = -1; this.hush = false; this.r.indoors = null; this.r.inside = false; this.r.away = 0; this.trainSpace.base = null; this.wake();
     if (this.gone) old.destroy(); else setTimeout(() => old.destroy(), 1200);   // let the last frames using its buffers finish first
   }
 

@@ -8,7 +8,7 @@ import { LINE_STOCK, STOCK, doorCenters, section } from '../../src/rail/fleet.ts
 import { buildCar, buildShapes, carLayout, KINDS, pack, seatColours, TAG_DOOR_LB, TAG_DOOR_LF, TAG_DOOR_RB, TAG_DOOR_RF } from '../../src/rail/model.ts';
 import { TrainSpace, carLocalToWorld, clampInsideCar, probeTrain, worldToCarLocal, type TrainView } from '../../src/rail/train-space.ts';
 import { GAUGE_HALF, bogieHalf, buildTrackGeometry, sampleCarPose, sampleTrack, type CarTrackPose, type TrackSample } from '../../src/rail/track.ts';
-import { buildPortals, buildTunnelWindow, stationHalfLength } from '../../src/rail/tunnels.ts';
+import { buildPortals, buildTunnelWindow } from '../../src/rail/tunnels.ts';
 import type { Route } from '../../src/rail/rail.ts';
 import type { Space } from '../../src/view/walk.ts';
 

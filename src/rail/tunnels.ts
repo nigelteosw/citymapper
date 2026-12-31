@@ -9,28 +9,9 @@ import { GAUGE_HALF, sampleTrack, type TrackSample } from './track.ts';
 type RGBA = [number, number, number, number];
 const col = (hex: string, a = 1): RGBA => { const c = lin(hex); return [c[0], c[1], c[2], a]; };
 
-// Tunnel interior palette (based on SMRT / LTA TBM precast segmental concrete tunnels)
-const RING_A = col('#5d6166', 0);
-const RING_B = col('#51555a', 0);
-const JOINT = col('#2d3034', 0);
-const INVERT = col('#43464a', 0);
-const WALKWAY_TOP = col('#787b7f', 0);
-const WALKWAY_SIDE = col('#56595d', 0);
-const HANDRAIL = col('#9ea4aa', 0);
-const CABLE = col('#202327', 0);
-const BRACKET = col('#7e848a', 0);
-const RAIL_TOP = col('#8f959b', 0);
-const RAIL_SIDE = col('#4a4e52', 0);
-const SLEEPER = col('#64686c', 0);
-const THIRD_TOP = col('#cfa02c', 0);
-const THIRD_SIDE = col('#4b4e52', 0);
-const OCS_BAR = col('#b8895a', 0);
-const OCS_CLAMP = col('#7d8389', 0);
-const LED_GLOW = col('#eef6ff', 1);
-const EXIT_DOOR = col('#474c52', 0);
-const EXIT_SIGN = col('#2ce86a', 1);
-const CALL_BLUE = col('#2a8cff', 1);
-const FAN_BODY = col('#2a2e33', 0);
+// Tunnel interior palette (precast concrete linings, cast floors)
+const LINING = col('#8d9094'), BOX = col('#96979a'), BED = col('#6b6a66'), PLINTH = col('#85827b'), WALK = col('#a3a49f'), WALK_SIDE = col('#7d7e7c'), HANDRAIL = col('#c3c8cc'), CABLE = col('#24272b'), BRACKET = col('#8c9298');
+const RAIL_TOP = col('#c5cace'), RAIL_SIDE = col('#6b6259'), COVER = col('#d8cfb4'), WIRE = col('#c79a68'), LAMP = col('#eef6ff', 1), DOOR = col('#5d6a63'), EXIT = col('#2ce86a', 1), CALL = col('#2a8cff', 1), DAY = col('#c4dcf2', 1), BLOCK = col('#c9372c'), DARK = col('#3b3d40');
 
 // Portal exterior palette (reinforced concrete retaining walls, coping, baffle beams, dark throat)
 const CONCRETE = col('#a9adaa');
@@ -122,136 +103,131 @@ function localBox(out: number[], f: Frame, u0: number, u1: number, v0: number, v
   pushQuad(out, ...a100, ...a000, ...a010, ...a110, 0, 0, -1, c);
 }
 
-/** Circular bored-tunnel wall profile (angle from lower-right -32° around crown to lower-left 212°). */
-const RING_R = 2.95, RING_CZ = 2.30;
-const RING_PTS: [number, number][] = Array.from({ length: 11 }, (_, i) => {
-  const a = (-32 + i * (244 / 10)) * Math.PI / 180;
-  return [Math.cos(a) * RING_R, RING_CZ + Math.sin(a) * RING_R];
-});
+/** One end of the track's trough at a platform, as a station draws it: the middle of the rails there, the way out of the station, how far the walls stand
+ * to the left and right of someone who looks out, and the ceiling over the rails. */
+export interface Mouth { x: number; y: number; z: number; ox: number; oy: number; left: number; right: number; top: number }
+export interface TrackBox { line: string; ends: [Mouth, Mouth] }
 
-/** Exact half-length of an underground station platform box per line (metres), matching sg-mrt's train lengths. */
-export function stationHalfLength(line: string): number {
-  if (line === 'TE') return 47;                                  // 4-car TEL trains (e.g. Bayshore)
-  if (line === 'CC' || line === 'DT') return 36;                 // 3-car CCL / DTL trains
-  if (line === 'BP' || line === 'SK' || line === 'PG' || line === 'SE') return 26;
-  return 69;                                                     // 6-car EWL / NSL / NEL trains
-}
+/** Radius of the lining, its middle over the rails, and the bed under them: 5.8 m across, as bored for the lines here. */
+const R = 2.9, MID = 1.7, FLOOR = -.55, SIDE = 2.25, TOP = 4.6, SLAB = -.2;
+/** Points of a cross-section, from the foot of the right wall up, over and down to the foot of the left one: each for the round lining and for the box. */
+const N = 15, A0 = Math.asin((FLOOR - MID) / R), ROUND = Array.from({ length: N }, (_, i) => { const a = A0 + (Math.PI - 2 * A0) * i / (N - 1); return [-Math.cos(a) * R, MID + Math.sin(a) * R] as const; });
+const CORNER_R = 5, CORNER_L = 9;
+const step01 = (a: number, b: number, v: number) => { const k = Math.min(1, Math.max(0, (v - a) / (b - a))); return k * k * (3 - 2 * k); };
 
-/** Check whether distance `s` along `route` lies inside an underground station platform box. */
-function inStationBox(route: Route, s: number): boolean {
-  const half = stationHalfLength(route.line);
-  const L = route.len;
-  for (const [stopS] of route.stops) {
-    let d = Math.abs(s - stopS);
-    if (route.loop) d = Math.min(d, L - d);
-    if (d < half) return true;
+/** A cross-section: where it is, and the points of its wall. `w`: 0 round, 1 a box. `gapL`, `gapR`: no wall there, for the next track shares the room. */
+interface Section { s: number; k: number; f: Frame; w: number; wall: [number, number][]; left: number; right: number; gapL: boolean; gapR: boolean; light: number }
+
+/** Corners for the graphics card, in an array that grows. */
+class Corners {
+  a = new Float32Array(1 << 18); n = 0;
+  put(x: number, y: number, z: number, nx: number, ny: number, nz: number, c: RGBA, k: number, m = c[3]) {
+    if (this.n + 10 > this.a.length) { const b = new Float32Array(this.a.length * 2); b.set(this.a); this.a = b; }
+    const q = this.a; let n = this.n; q[n++] = x; q[n++] = y; q[n++] = z; q[n++] = nx; q[n++] = ny; q[n++] = nz; q[n++] = c[0] * k; q[n++] = c[1] * k; q[n++] = c[2] * k; q[n++] = m; this.n = n;
   }
-  return false;
+  /** A strip along the track from one section to the next, between two of their points, facing `n` (sideways, up) or, with two, turning from one to the other. */
+  strip(a: Section, b: Section, a0: readonly [number, number], a1: readonly [number, number], b0: readonly [number, number], b1: readonly [number, number], n0: readonly [number, number], n1: readonly [number, number], c: RGBA, m0 = c[3], m1 = c[3]) {
+    const P = (q: Section, p: readonly [number, number], n: readonly [number, number], m: number) => this.put(q.f.x + q.f.lx * p[0], q.f.y + q.f.ly * p[0], q.f.z + p[1], q.f.lx * n[0], q.f.ly * n[0], n[1], c, c[3] === 1 ? 1 : q.light, m);
+    P(a, a0, n0, m0); P(b, b0, n0, m1); P(b, b1, n1, m1); P(a, a0, n0, m0); P(b, b1, n1, m1); P(a, a1, n1, m0);
+  }
+  /** A bar along the track: its top, and its sides down to z0; with `under` its underside too. */
+  bar(a: Section, b: Section, l: number, half: number, z0: number, z1: number, top: RGBA, side: RGBA, under = false) {
+    const q = [[l - half, z0], [l - half, z1], [l + half, z1], [l + half, z0]] as const;
+    this.strip(a, b, q[1], q[2], q[1], q[2], [0, 1], [0, 1], top); this.strip(a, b, q[0], q[1], q[0], q[1], [-1, 0], [-1, 0], side); this.strip(a, b, q[2], q[3], q[2], q[3], [1, 0], [1, 0], side); if (under) this.strip(a, b, q[0], q[3], q[0], q[3], [0, -1], [0, -1], side);
+  }
+  box(f: Frame, u0: number, u1: number, v0: number, v1: number, z0: number, z1: number, c: RGBA) { const l: number[] = []; localBox(l, f, u0, u1, v0, v1, z0, z1, c); for (let i = 0; i < l.length; i += 10) this.put(l[i]!, l[i + 1]!, l[i + 2]!, l[i + 3]!, l[i + 4]!, l[i + 5]!, c, .8); }
+  /** A wall across a section that faces along the track, `way` 1 on or -1 back. */
+  across(q: Section, way: number, c: RGBA) {
+    const p = q.wall, o = [0, 1.7] as const, put = (v: readonly [number, number]) => this.put(q.f.x + q.f.lx * v[0], q.f.y + q.f.ly * v[0], q.f.z + v[1], q.f.fx * way, q.f.fy * way, 0, c, .75);
+    for (let i = 0; i < N; i++) { put(o); put(p[i]!); put(p[(i + 1) % N]!); }
+  }
 }
 
-/** Build detailed Singapore MRT bored tunnel interior geometry within `radius` m of `(cx, cy)`.
- * Output format: 10 floats/vertex [x, y, z, nx, ny, nz, r, g, b, glow]. */
-export function buildTunnelWindow(data: RailData, cx: number, cy: number, radius = 450): Float32Array {
-  const out: number[] = [];
-  const R2 = (radius + 20) * (radius + 20);
-  const STEP = 6;
-  const tmpA: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true };
-  const tmpB: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true };
-  const tmpJ: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true };
+/** Where a route passes the mouths of the open station's troughs, and the stretches between, where the station draws the track. */
+function cuts(route: Route, boxes: TrackBox[], used: Set<Mouth>): { from: number; to: number; a?: Mouth; b?: Mouth }[] {
+  const out: { from: number; to: number; a?: Mouth; b?: Mouth }[] = [], t: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true };
+  for (const box of boxes) {
+    if (box.line !== route.line) continue; const hit = box.ends.map((m) => {
+      let best = 3, at = NaN, way = 0; const along = (s: number) => { sampleTrack(route, s, t); return (t.x - m.x) * m.ox + (t.y - m.y) * m.oy; };
+      const h = route.len / (route.pts.length - 1); for (let i = 0; i < route.pts.length - 1; i++) { const p = route.pts[i]!; if (Math.abs(p[0] - m.x) + Math.abs(p[1] - m.y) > 60) continue; let s0 = i * h, s1 = s0 + h, u0 = along(s0); const u1 = along(s1); if (u0 < 0 === u1 < 0) continue; const w = u1 > u0 ? 1 : -1; for (let k = 0; k < 24; k++) { const sm = (s0 + s1) / 2, u = along(sm); if (u < 0 === u0 < 0) { s0 = sm; u0 = u; } else s1 = sm; } const d = Math.hypot(t.x - m.x, t.y - m.y, t.z - m.z); if (d < best) { best = d; at = (s0 + s1) / 2; way = w; } }
+      if (way) used.add(m); return { m, at, way };
+    });
+    const go = hit.find((q) => q.way > 0), come = hit.find((q) => q.way < 0); if (!go && !come) continue;   // a mouth is passed outward where the way out runs with the route
+    out.push({ from: come ? come.at : route.loop ? go!.at - 200 : -1e9, to: go ? go.at : route.loop ? come!.at + 200 : 1e9, ...(come ? { a: come.m } : {}), ...(go ? { b: go.m } : {}) });
+    const q = out.at(-1)!; if (q.to < q.from) q.to += route.len;
+  }
+  return out;
+}
 
-  for (const route of data.routes) {
-    if (!route.pts.some((p) => p[3] === 0)) continue;
-    // Quick bounding-box reject via route points
-    if (!route.pts.some((p) => p[3] === 0 && (p[0] - cx) * (p[0] - cx) + (p[1] - cy) * (p[1] - cy) < (radius + 80) * (radius + 80))) continue;
+/** The tunnels within `radius` m of a point, and the walls that close them where a track ends. The station that is open draws the track at its own
+ * platforms (`boxes`); each tunnel there widens into the shape of the station's trough and ends exactly at its rim, so that nothing shows between them.
+ * Where the next track is too near for a lining each, both run in one box, with a wall between them if a train fits beside it.
+ * Output: 10 floats a corner [x, y, z, nx, ny, nz, r, g, b, m]; m: 0 plain, 1 a light, from 2 on a place along the lining, for its joints. */
+export function buildTunnelWindow(data: RailData, cx: number, cy: number, radius = 450, boxes: TrackBox[] = []): Float32Array {
+  const out = new Corners(), STEP = 4, used = new Set<Mouth>(), t: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true }, NEAR = 260;
+  const routes = data.routes.filter((r) => r.pts.some((p) => p[3] === 0 && Math.hypot(p[0] - cx, p[1] - cy) < radius + 60));
+  // samples of every route in the window, to find what runs beside what
+  const lay = routes.map((r) => { const n = Math.max(1, Math.round(r.len / STEP)), ds = r.len / n, q: { s: number; k: number; f: Frame; above: boolean }[] = []; for (let i = 0; i <= n; i++) { sampleTrack(r, i * ds, t); if (Math.hypot(t.x - cx, t.y - cy) < radius + 30) q.push({ s: i * ds, k: i, f: makeFrame(t), above: t.above }); } return q; });
+  const cell = (x: number, y: number) => Math.floor(x / 12) * 65536 + Math.floor(y / 12), grid = new Map<number, [number, Frame][]>(); lay.forEach((q, r) => { for (const p of q) if (!p.above) { const c = cell(p.f.x, p.f.y); let l = grid.get(c); if (!l) grid.set(c, l = []); l.push([r, p.f]); } });
+  /** The nearest track on either side of a place, and whether an earlier route runs on this very one. */
+  const beside = (f: Frame, own: number) => { let l = 99, r = 99, same = false; const lz = [0, 0]; for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const [k, g] of grid.get(cell(f.x + i * 12, f.y + j * 12)) ?? []) { if (k === own || Math.abs(g.z - f.z) > 2.5 || Math.abs(g.fx * f.fx + g.fy * f.fy) < .9) continue; const dx = f.x - g.x, dy = f.y - g.y; if (Math.abs(dx * g.fx + dy * g.fy) > STEP) continue; const v = dx * g.lx + dy * g.ly, on = v * (g.fx * f.fx + g.fy * f.fy) > 0 ? -1 : 1, d = Math.abs(v); if (d < .15) { if (k < own) same = true; continue; } if (on > 0) { if (d < l) { l = d; lz[0] = g.z - f.z; } } else if (d < r) { r = d; lz[1] = g.z - f.z; } } return { l, r, same, lz }; };
+  const make = (s: number, k: number, f: Frame, own: number, m?: Mouth, out = 1): Section & { same: boolean } => {
+    const q = beside(f, own), gapL = q.l < 3.7, gapR = q.r < 3.7, left0 = Math.min(SIDE, q.l / 2 + (gapL ? .06 : 0)), right0 = Math.min(SIDE, q.r / 2 + (gapR ? .06 : 0)); let w = 1 - step01(5.95, 6.7, Math.min(q.l, q.r)), left = left0, right = right0, top = TOP;
+    // up to 12 m from the station the section turns into that of the trough
+    const near = m ? 1 - step01(0, 12, Math.hypot(f.x - m.x, f.y - m.y)) : 0; if (m && near > 0) { w = Math.max(w, near); const [ml, mr] = out > 0 ? [m.left, m.right] : [m.right, m.left]; left += (ml - left) * near; right += (mr - right) * near; top += (m.top - top) * near; }
+    const wall = ROUND.map(([x, z], i): [number, number] => { const bx = i <= CORNER_R ? -right : i >= CORNER_L ? left : -right + (left + right) * (i - CORNER_R) / (CORNER_L - CORNER_R), bz = i <= CORNER_R ? FLOOR + (top - FLOOR) * i / CORNER_R : i >= CORNER_L ? FLOOR + (top - FLOOR) * (N - 1 - i) / (N - 1 - CORNER_L) : top; return [x + (bx - x) * w, z + (bz - z) * w]; });
+    // a lamp every 12 m, at every third section, lights the lining round it
+    return { s, k, f, w, wall, left, right, gapL, gapR, light: k < 0 ? .45 : k % 3 === 0 ? 1 : .24, same: q.same };
+  };
+  const wall = (n: Section, i: number): [number, number] => { const a = n.wall[Math.max(0, i - 1)]!, b = n.wall[Math.min(N - 1, i + 1)]!, l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [(b[1] - a[1]) / l, -(b[0] - a[0]) / l]; };
 
-    const L = route.len;
-    const n = Math.max(2, Math.ceil(L / STEP));
-    const ds = L / n;
-
-    for (let k = 0; k < n; k++) {
-      const s0 = k * ds, s1 = (k + 1) * ds, sm = (s0 + s1) * .5;
-      sampleTrack(route, sm, tmpA);
-      if (tmpA.above) continue;
-      const dx = tmpA.x - cx, dy = tmpA.y - cy;
-      if (dx * dx + dy * dy > R2) continue;
-      if (inStationBox(route, sm)) continue;
-
-      sampleTrack(route, s0, tmpA);
-      sampleTrack(route, s1, tmpB);
-      const fa = makeFrame(tmpA), fb = makeFrame(tmpB);
-      const ringCol = (k & 1) === 0 ? RING_A : RING_B;
-
-      // 1. Precast concrete segmental circular tunnel arch (10 segments)
-      for (let j = 0; j + 1 < RING_PTS.length; j++) {
-        const p0 = RING_PTS[j]!, p1 = RING_PTS[j + 1]!;
-        strip(out, fa, fb, p0[0], p0[1], p1[0], p1[1], ringCol, 1);
-      }
-
-      // 2. Dark circumferential precast ring joint band at the start of every ring (0.32 m wide, slightly inset)
-      sampleTrack(route, s0 + .32, tmpJ);
-      const fj = makeFrame(tmpJ);
-      for (let j = 0; j + 1 < RING_PTS.length; j++) {
-        const p0 = RING_PTS[j]!, p1 = RING_PTS[j + 1]!;
-        strip(out, fa, fj, p0[0] * .985, RING_CZ + (p0[1] - RING_CZ) * .985, p1[0] * .985, RING_CZ + (p1[1] - RING_CZ) * .985, JOINT, 1);
-      }
-
-      // 3. Concrete invert / track plinth floor + concrete sleeper plinth blocks every 2 m
-      strip(out, fa, fb, -2.5, 0, 2.5, 0, INVERT, 1);
-      for (const uOff of [1.0, 3.0, 5.0]) {
-        localBox(out, fa, uOff - .22, uOff + .22, -1.08, 1.08, 0, .04, SLEEPER);
-      }
-
-      // 4. Underground 3D standard-gauge steel running rails + line-appropriate power collection
-      //    (NEL uses overhead rigid catenary at the crown; TEL/DTL/CCL/NSL/EWL use 750V third rail)
-      bar(out, fa, fb, -GAUGE_HALF, .045, .01, .15, RAIL_TOP, RAIL_SIDE);
-      bar(out, fa, fb, GAUGE_HALF, .045, .01, .15, RAIL_TOP, RAIL_SIDE);
-      if (route.line === 'NE') {
-        bar(out, fa, fb, 0, .06, 4.30, 4.42, OCS_BAR, OCS_CLAMP);
-        localBox(out, fa, -.06, .06, -.10, .10, 4.42, 5.18, OCS_CLAMP);
-      } else {
-        bar(out, fa, fb, 1.08, .06, .02, .24, THIRD_TOP, THIRD_SIDE);
-      }
-
-      // 5. Elevated concrete emergency evacuation walkway on the left wall + galvanized steel handrail
-      bar(out, fa, fb, -2.14, .42, 0, 1.05, WALKWAY_TOP, WALKWAY_SIDE);
-      bar(out, fa, fb, -1.78, .03, 1.98, 2.04, HANDRAIL, HANDRAIL);
-      // Handrail stanchion post every ring
-      localBox(out, fa, -.04, .04, -1.81, -1.75, 1.05, 2.04, HANDRAIL);
-
-      // 6. 3-tier power & signalling cable trays along the right wall + support bracket every ring
-      for (const [cyLat, cz] of [[2.58, 1.55], [2.72, 2.05], [2.74, 2.55]] as const) {
-        bar(out, fa, fb, cyLat, .07, cz - .05, cz + .05, CABLE, CABLE);
-      }
-      localBox(out, fa, -.05, .05, 2.48, 2.86, 1.40, 2.70, BRACKET);
-
-      // 7. Linear LED tunnel luminaires every 12 m (every 2nd ring) on the upper shoulder
-      if ((k & 1) === 0) {
-        const sL0 = s0 + 1.8, sL1 = s0 + 4.2;
-        sampleTrack(route, sL0, tmpA);
-        sampleTrack(route, sL1, tmpB);
-        const fl0 = makeFrame(tmpA), fl1 = makeFrame(tmpB);
-        bar(out, fl0, fl1, -1.82, .08, 4.22, 4.30, LED_GLOW, LED_GLOW);
-      }
-
-      // 8. Emergency cross-passage fire door + glowing green EXIT sign every 180 m (30 rings)
-      if (k % 30 === 15) {
-        localBox(out, fa, 2.2, 3.6, -2.88, -2.56, 1.05, 3.15, EXIT_DOOR);
-        localBox(out, fa, 2.45, 3.35, -2.62, -2.48, 3.22, 3.52, EXIT_SIGN);
-      }
-
-      // 9. Emergency telephone blue-light beacon every 90 m (15 rings) along the walkway
-      if (k % 15 === 7) {
-        localBox(out, fa, 2.85, 3.15, -2.72, -2.52, 2.25, 2.55, CALL_BLUE);
-      }
-
-      // 10. Overhead tunnel ventilation jet fan housing every 120 m (20 rings)
-      if (k % 20 === 10 && route.line !== 'NE') {
-        localBox(out, fa, 1.4, 4.4, -.55, .55, 4.55, 5.05, FAN_BODY);
-      }
+  routes.forEach((route, own) => {
+    const gaps = cuts(route, boxes, used), inGap = (s: number) => gaps.find((g) => s > g.from - .01 && s < g.to + .01 || route.loop && (s + route.len > g.from && s + route.len < g.to || s - route.len > g.from && s - route.len < g.to));
+    const frameOf = (m: Mouth, way: number): Frame => ({ x: m.x, y: m.y, z: m.z, fx: m.ox * way, fy: m.oy * way, lx: -m.oy * way, ly: m.ox * way });
+    const mouthNear = (s: number): [Mouth, number] | undefined => { let best = 13, hit: [Mouth, number] | undefined; for (const g of gaps) for (const [m, at, way] of [[g.a, g.from, -1], [g.b, g.to, 1]] as const) if (m) { let d = Math.abs(s - at); if (route.loop) d = Math.min(d, Math.abs(route.len - d)); if (d < best) { best = d; hit = [m, way]; } } return hit; };
+    // runs of sections, cut at the station and at the open air
+    let run: (Section & { same: boolean })[] = [], last: { s: number; f: Frame; above: boolean } | undefined, walk = false; const wire = route.line === 'NE', small = 'BPSKPGSE'.includes(route.line);
+    const add = (q: Section & { same: boolean }) => {
+      const p = run.at(-1); run.push(q); if (!p || p.same && q.same) { if (p) walk = false; return; }
+      const lined = p.w < .5 && q.w < .5, u0 = lined ? 2 + p.s % 1.4 : 0, u1 = lined ? u0 + q.s - p.s : 0, c = lined ? LINING : BOX;
+      for (let i = 0; i + 1 < N; i++) { if (i >= CORNER_L && p.gapL && q.gapL || i < CORNER_R && p.gapR && q.gapR) continue; out.strip(p, q, p.wall[i]!, p.wall[i + 1]!, q.wall[i]!, q.wall[i + 1]!, wall(q, i), wall(q, i + 1), c, u0, u1); }
+      // where two tracks share their room but not quite their height, a sill closes the step
+      if (p.gapL && q.gapL) for (const [z0, z1] of [[-1.6, FLOOR], [p.wall[7]![1], p.wall[7]![1] + 1]] as const) out.strip(p, q, [p.left, z0], [p.left, z1], [q.left, z0], [q.left, z1], [-1, 0], [-1, 0], BOX);
+      if (p.gapR && q.gapR) for (const [z0, z1] of [[-1.6, FLOOR], [p.wall[7]![1], p.wall[7]![1] + 1]] as const) out.strip(p, q, [-p.right, z0], [-p.right, z1], [-q.right, z0], [-q.right, z1], [1, 0], [1, 0], BOX);
+      const up = [0, 1] as const; out.strip(p, q, p.wall[0]!, p.wall[N - 1]!, q.wall[0]!, q.wall[N - 1]!, up, up, BED);
+      if (!small) out.bar(p, q, 0, 1.25, FLOOR, SLAB, PLINTH, PLINTH); for (const e of small ? [] : [-GAUGE_HALF, GAUGE_HALF]) out.bar(p, q, e, .036, SLAB, 0, RAIL_TOP, RAIL_SIDE); if (small) for (const e of [-.8, .8]) out.bar(p, q, e, .22, FLOOR, 0, PLINTH, PLINTH);
+      const near = Math.hypot(q.f.x - cx, q.f.y - cy) < NEAR; if (wire) out.bar(p, q, 0, .04, 4.28, 4.38, WIRE, WIRE, true); else if (!small && !p.gapL && !q.gapL) { out.bar(p, q, 1.44, .11, .06, .22, COVER, COVER); if (near) out.bar(p, q, 1.44, .03, FLOOR, .06, DARK, DARK); }
+      // the walkway along the right wall, out of the train's way, with its rail; cables along the left one
+      if (lined) {
+        const y = 1, at = (n: Section): [number, number] => { let i = 0; while (n.wall[i + 1]![1] < y) i++; const a = n.wall[i]!, b = n.wall[i + 1]!, k = (y - a[1]) / (b[1] - a[1]); return [a[0] + (b[0] - a[0]) * k, y]; };
+        out.strip(p, q, at(p), [-1.8, y], at(q), [-1.8, y], up, up, WALK); out.strip(p, q, [-1.8, FLOOR], [-1.8, y], [-1.8, FLOOR], [-1.8, y], [1, 0], [1, 0], WALK_SIDE); if (!walk) out.box(p.f, -.05, 0, -2.75, -1.8, FLOOR, y, WALK_SIDE);
+        if (near) { out.bar(p, q, -2.62, .02, 1.96, 2, HANDRAIL, HANDRAIL); for (const [l, z] of [[2.62, 1.5], [2.66, 1.8], [2.62, 2.1]] as const) out.bar(p, q, l, .05, z - .05, z + .05, CABLE, CABLE); out.box(q.f, -.03, .03, 2.55, 2.85, 1.4, 2.2, BRACKET); }
+      } else if (walk) out.box(p.f, 0, .05, -2.75, -1.8, FLOOR, 1, WALK_SIDE);
+      walk = lined; const k = q.k;
+      if (k > 0 && k % 3 === 0) { const f = q.f, l = q.w < .5 ? [-2.0, 3.55] as const : [-(q.right - .16), q.wall[7]![1] - .35] as const; if (!q.gapR || q.w < .5) out.box(f, -.7, .7, l[0] - .06, l[0] + .06, l[1], l[1] + .09, LAMP); else out.box(f, -.7, .7, -.06, .06, q.wall[7]![1] - .1, q.wall[7]![1] - .02, LAMP); }
+      if (near && lined && k % 45 === 20) { out.box(q.f, .3, 1.6, -2.95, -2.62, 1, 3, DOOR); out.box(q.f, .6, 1.3, -2.6, -2.5, 3.08, 3.32, EXIT); }
+      if (near && lined && k % 23 === 9) out.box(q.f, .2, .42, -2.76, -2.64, 2.2, 2.42, CALL);
+    };
+    const close = (way: number, c: RGBA) => { const q = way < 0 ? run.at(-1) : run[0]; if (q && !q.same) out.across(q, way, c); };
+    const finish = () => { run = []; walk = false; };
+    for (const p of lay[own]!) {
+      if (last && p.s - last.s > STEP * 1.5) { finish(); last = undefined; }                 // left the window and came back
+      const under = !p.above, was = last && !last.above, g = inGap(p.s), h = last && inGap(last.s);
+      if (under && g) {
+        if (last && was && !h && run.length && g.a) add(make(g.from < 0 ? g.from + route.len : g.from, -1, frameOf(g.a, -1), own, g.a, -1)); finish();
+      } else if (under) {
+        if (h && h.b) add(make(h.to % route.len, -1, frameOf(h.b, 1), own, h.b, 1));
+        const m = mouthNear(p.s); add(make(p.s, p.k, p.f, own, m?.[0], m?.[1])); if (last && last.above) close(1, DAY); if (!last && !route.loop && p.s < .01) { close(1, BOX); out.box(p.f, .3, .9, -1.1, 1.1, SLAB, .95, BLOCK); }
+      } else { if (was && run.length) close(-1, DAY); finish(); }
+      last = p;
     }
+    if (last && run.length && !route.loop && last.s > route.len - .01) { close(-1, BOX); out.box(last.f, -.9, -.3, -1.1, 1.1, SLAB, .95, BLOCK); }
+  });
+  // a trough that no track of ours leaves ends at a wall, with a buffer before it
+  for (const b of boxes) for (const m of b.ends) if (!used.has(m) && Math.hypot(m.x - cx, m.y - cy) < radius) {
+    const f: Frame = { x: m.x, y: m.y, z: m.z, fx: m.ox, fy: m.oy, lx: -m.oy, ly: m.ox }; out.box(f, 0, .3, -m.right - .1, m.left + .1, FLOOR - .1, m.top + .1, BOX); out.box(f, -1.2, -.6, -1.1, 1.1, SLAB, .95, BLOCK);
   }
-
-  return new Float32Array(out);
+  return out.a.slice(0, out.n);
 }
 
 interface PortalSite {

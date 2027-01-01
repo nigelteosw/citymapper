@@ -726,20 +726,22 @@ def build_entrance_pavilion(mb, x, y, gz, yaw, family, palette):
 
 
 def build_stadium_station(mb, st, T):
-    """Stadium MRT (CC6, WOHA Architects): double-flared dark ribbed metal concourse pavilion
-    with splayed pale stone wing walls at both mouths, central skylight canyon slot, covered
-    linkways, and wide flared dark-metal horn portals at Exits A and B."""
+    """Stadium MRT (CC6, WOHA Architects): one continuous ~225 m long monolithic station
+    stretching directly between Exit A (west mouth) and Exit B (east mouth), with massive
+    battered dark-charcoal horizontally-ribbed flank walls, a soaring cantilevered roof slab
+    flaring upward at both wide-open mouths with pale aluminium trim and narrow side daylight
+    slots, a central canyon skylight, and deep open-air flared plazas leading to the concourses."""
     exits = [ex for ex in st.get('exits', []) if not (len(ex) > 4 and bool(ex[4]))]
     ox, oy = float(st['x']), float(st['y'])
     if len(exits) >= 2:
-        # Align the pavilion along the axis between the two main mouths (Exit A -> Exit B)
         exits_sorted = sorted(exits, key=lambda e: float(e[1]))
         ax, ay = float(exits_sorted[0][1]), float(exits_sorted[0][2])
         bx, by = float(exits_sorted[-1][1]), float(exits_sorted[-1][2])
         cx, cy = (ax + bx) * 0.5, (ay + by) * 0.5
         yaw = math.atan2(by - ay, bx - ax)
+        span = math.hypot(bx - ax, by - ay)
     else:
-        cx, cy, yaw = ox, oy, 0.446
+        cx, cy, yaw, span = ox, oy, 0.446, 224.0
 
     gz = float(T(cx, cy))
     ca, sa = math.cos(yaw), math.sin(yaw)
@@ -748,126 +750,140 @@ def build_stadium_station(mb, st, T):
     def P(u, v, z):
         return (cx + ca * u + lx * v, cy + sa * u + ly * v, z)
 
-    wall_c = weather(0x5b5f63, 0.14)
-    rib_c = weather(0x4b4e52, 0.12)
-    roof_c = weather(0x72767a, 0.14)
-    edge_c = weather(0xc8cac8, 0.12)
-    under_c = weather(0x505356, 0.12)
-    wing_c = weather(0xc3beb2, 0.16)
-    floor_c = weather(0xb5b1a6, 0.14)
-    inner_c = weather(0xc9bfab, 0.14)
-    sky_c = 0xdbe6ea
-    link_roof = weather(0x8c9498, 0.14)
-    post_c = 0xd8dad8
+    # Palette from real Stadium MRT photos (WOHA / Land Transport Guru / Exit A)
+    flank_c = weather(0x505256, 0.12)   # dark charcoal horizontally-ribbed stone/metal flank walls
+    rib_c = weather(0x3e4044, 0.10)     # darker horizontal reveal / shadow lines
+    roof_c = weather(0x707478, 0.14)    # silver-grey metal roof deck
+    edge_c = weather(0xd4d6d4, 0.10)    # crisp pale aluminium roof leading edge
+    soffit_c = weather(0x56595d, 0.12)  # panelled dark grey soffit
+    floor_c = weather(0xb6b3aa, 0.14)   # pale granite concourse plaza floor
+    band_c = weather(0x4a4c50, 0.12)    # dark granite floor bands
+    glass_c = weather(0x6e848a, 0.18)   # recessed glass concourse screen
+    sky_c = 0xdde8ec                    # bright central canyon skylight
 
-    # 1. Main concourse pavilion: ~104 m long x 21 m wide, double-flared horn roofline
-    hl, hw = 52.0, 10.5
-    base_z = gz - 0.6
-    top_base = gz + 8.9
+    hl = max(96.0, span * 0.5 + 2.0)    # ~118 m half-length (~236 m total, Exit A to Exit B)
+    base_z = gz - 1.8                   # grounded below terrain slope at both Exit A and Exit B
+    mid_h = gz + 7.6                    # lower central roof over the canyon
+    end_h = gz + 11.4                   # soaring open mouths at Exit A and Exit B
+    thick = 0.42
 
     def roof_z(u):
+        # Smooth upward flare over the outer 65% toward both Exit A and Exit B
+        t = max(0.0, (abs(u) - hl * 0.28) / (hl * 0.72))
+        return mid_h + (end_h - mid_h) * (t ** 1.6)
+
+    def inner_hw(u):
+        # Interior plaza width flares outward toward both open mouths (~8.5 m -> ~12.2 m half-width)
         t = max(0.0, (abs(u) - hl * 0.35) / (hl * 0.65))
-        return top_base + 5.2 * (t ** 1.5)
+        return 8.6 + 3.6 * (t ** 1.4)
 
-    # Granite concourse floor slab
-    mb.box(cx, cy, base_z, gz + 0.12, hl * 2.0 + 1.0, hw * 2.0 + 0.6, yaw, floor_c, floor_c)
-
-    # Curved double-flared roof, pale silver fascia trim, dark soffit, and ribbed side walls
-    N = 16
-    ov_u, ov_v, thick = 0.5, 0.5, 0.42
+    # 1. Continuous grounded granite plinth from Exit A to Exit B + transverse dark granite bands
+    N = 24
     for i in range(N):
-        u0 = -(hl + ov_u) + (2.0 * (hl + ov_u)) * i / N
-        u1 = -(hl + ov_u) + (2.0 * (hl + ov_u)) * (i + 1) / N
-        z0, z1 = roof_z(u0), roof_z(u1)
-        # Roof top and dark soffit underside
-        mb.quad(P(u0, -(hw + ov_v), z0 + thick), P(u1, -(hw + ov_v), z1 + thick),
-                P(u1, (hw + ov_v), z1 + thick), P(u0, (hw + ov_v), z0 + thick), roof_c)
-        mb.quad(P(u0, (hw + ov_v), z0), P(u1, (hw + ov_v), z1),
-                P(u1, -(hw + ov_v), z1), P(u0, -(hw + ov_v), z0), under_c)
-        # Pale silver roof edge fascia on both flanks
-        mb.quad(P(u0, -(hw + ov_v), z0), P(u1, -(hw + ov_v), z1),
-                P(u1, -(hw + ov_v), z1 + thick), P(u0, -(hw + ov_v), z0 + thick), edge_c)
-        mb.quad(P(u1, (hw + ov_v), z1), P(u0, (hw + ov_v), z0),
-                P(u0, (hw + ov_v), z0 + thick), P(u1, (hw + ov_v), z1 + thick), edge_c)
-
-        # Side walls along the concourse (clamped to [-hl, +hl])
-        wu0, wu1 = max(-hl, u0), min(hl, u1)
-        if wu1 > wu0:
-            wz0, wz1 = roof_z(wu0), roof_z(wu1)
-            mb.quad(P(wu0, -hw, base_z), P(wu1, -hw, base_z), P(wu1, -hw, wz1), P(wu0, -hw, wz0), wall_c)
-            mb.quad(P(wu1, hw, base_z), P(wu0, hw, base_z), P(wu0, hw, wz0), P(wu1, hw, wz1), wall_c)
-            # Subtle dark vertical rib fins every segment
-            um = (wu0 + wu1) * 0.5
-            zm = roof_z(um)
-            for s in (-1.0, 1.0):
-                rx, ry, _ = P(um, s * (hw + 0.08), 0.0)
-                mb.box(rx, ry, gz, zm, 0.24, 0.16, yaw, rib_c)
-
-    # Pale fascia along both flared end mouths
-    for s in (-1.0, 1.0):
-        ue = s * (hl + ov_u)
-        ze = roof_z(ue)
-        if s > 0:
-            mb.quad(P(ue, -(hw + ov_v), ze), P(ue, (hw + ov_v), ze),
-                    P(ue, (hw + ov_v), ze + thick), P(ue, -(hw + ov_v), ze + thick), edge_c)
-        else:
-            mb.quad(P(ue, (hw + ov_v), ze), P(ue, -(hw + ov_v), ze),
-                    P(ue, -(hw + ov_v), ze + thick), P(ue, (hw + ov_v), ze + thick), edge_c)
-
-    # Central canyon skylight slot along the ridge
-    mb.box(cx, cy, top_base + thick, top_base + thick + 0.28, 56.0, 2.6, yaw, rib_c, sky_c)
-
-    # Open monumental mouths at both ends: side piers, upper spandrel, and recessed concourse lobby
-    open_hw, open_h = 7.4, gz + 6.8
+        u0 = -hl + (2.0 * hl) * i / N
+        u1 = -hl + (2.0 * hl) * (i + 1) / N
+        w0, w1 = inner_hw(u0) + 3.2, inner_hw(u1) + 3.2
+        mb.quad(P(u0, -w0, gz + 0.08), P(u1, -w1, gz + 0.08),
+                P(u1, w1, gz + 0.08), P(u0, w0, gz + 0.08), floor_c)
+        if i % 3 == 1:
+            um = (u0 + u1) * 0.5
+            wm = (w0 + w1) * 0.5 - 1.5
+            mb.box(*P(um, 0.0, 0.0)[:2], gz + 0.08, gz + 0.11, 1.4, wm * 2.0, yaw, band_c, band_c)
     for s in (-1.0, 1.0):
         ue = s * hl
-        ze = roof_z(ue)
-        # Upper spandrel above the open mouth
-        if s > 0:
-            mb.quad(P(ue, -hw, open_h), P(ue, hw, open_h), P(ue, hw, ze), P(ue, -hw, ze), wall_c)
-        else:
-            mb.quad(P(ue, hw, open_h), P(ue, -hw, open_h), P(ue, -hw, ze), P(ue, hw, ze), wall_c)
-        # Flanking end piers beside the mouth
-        for side in (-1.0, 1.0):
-            v_in, v_out = side * open_hw, side * hw
-            v0, v1 = (v_in, v_out) if (s * side > 0) else (v_out, v_in)
-            mb.quad(P(ue, v0, base_z), P(ue, v1, base_z), P(ue, v1, open_h), P(ue, v0, open_h), wall_c)
-        # Recessed cream-stone lobby back wall & dark ceiling visible inside the mouth
-        ub = ue - s * 10.0
-        if s > 0:
-            mb.quad(P(ub, -open_hw, gz), P(ub, open_hw, gz), P(ub, open_hw, open_h), P(ub, -open_hw, open_h), inner_c)
-        else:
-            mb.quad(P(ub, open_hw, gz), P(ub, -open_hw, gz), P(ub, -open_hw, open_h), P(ub, open_hw, open_h), inner_c)
-        for side in (-1.0, 1.0):
-            if s * side > 0:
-                mb.quad(P(ub, side * open_hw, gz), P(ue, side * open_hw, gz),
-                        P(ue, side * open_hw, open_h), P(ub, side * open_hw, open_h), inner_c)
-            else:
-                mb.quad(P(ue, side * open_hw, gz), P(ub, side * open_hw, gz),
-                        P(ub, side * open_hw, open_h), P(ue, side * open_hw, open_h), inner_c)
-        mb.quad(P(min(ub, ue), -open_hw, open_h), P(max(ub, ue), -open_hw, open_h),
-                P(max(ub, ue), open_hw, open_h), P(min(ub, ue), open_hw, open_h), under_c, two_sided=True)
+        we = inner_hw(ue) + 3.2
+        mb.quad(P(ue, -we, base_z), P(ue, we, base_z), P(ue, we, gz + 0.08), P(ue, -we, gz + 0.08), band_c, two_sided=True)
 
-    # 2. Four splayed pale stone wing walls at both mouths (WOHA signature flared buttresses)
-    z_top = roof_z(hl) + thick
-    z_low = roof_z(hl - 15.0) + 0.15
+    # 2. Continuous cantilevered roof slab (narrow 0.5 m daylight gap inside the battered flank walls)
+    for i in range(N):
+        u0 = -(hl + 0.8) + (2.0 * (hl + 0.8)) * i / N
+        u1 = -(hl + 0.8) + (2.0 * (hl + 0.8)) * (i + 1) / N
+        z0, z1 = roof_z(u0), roof_z(u1)
+        rw0, rw1 = inner_hw(u0) - 0.35, inner_hw(u1) - 0.35
+        # Roof top and panelled soffit underside
+        mb.quad(P(u0, -rw0, z0 + thick), P(u1, -rw1, z1 + thick),
+                P(u1, rw1, z1 + thick), P(u0, rw0, z0 + thick), roof_c)
+        mb.quad(P(u0, rw0, z0), P(u1, rw1, z1),
+                P(u1, -rw1, z1), P(u0, -rw0, z0), soffit_c)
+        # Pale aluminium side edges of the floating roof slab
+        mb.quad(P(u0, -rw0, z0), P(u1, -rw1, z1),
+                P(u1, -rw1, z1 + thick), P(u0, -rw0, z0 + thick), edge_c)
+        mb.quad(P(u1, rw1, z1), P(u0, rw0, z0),
+                P(u0, rw0, z0 + thick), P(u1, rw1, z1 + thick), edge_c)
+
+    # Crisp pale aluminium leading edges across both wide-open mouths (Exit A and Exit B)
     for s in (-1.0, 1.0):
-        u_front = s * (hl + 0.5)
-        u_back = u_front - s * 15.0
-        for side in (-1.0, 1.0):
-            v_wall = side * (hw + 0.35)
-            f0 = P(u_front, v_wall, base_z)
-            f1 = P(u_front, v_wall + side * 4.6, base_z)
-            f2 = P(u_front, v_wall + side * 0.5, z_top)
-            f3 = P(u_front, v_wall, z_top)
-            b0 = P(u_back, v_wall + side * 0.5, base_z)
-            b1 = P(u_back, v_wall + side * 0.35, z_low)
-            b2 = P(u_back, v_wall, z_low)
-            mb.quad(f0, f1, f2, f3, wing_c, two_sided=True)
-            mb.quad(f1, b0, b1, f2, wing_c, two_sided=True)
-            mb.quad(f3, f2, b1, b2, wing_c, two_sided=True)
+        ue = s * (hl + 0.8)
+        ze = roof_z(ue)
+        rwe = inner_hw(ue) - 0.35
+        if s > 0:
+            mb.quad(P(ue, -rwe, ze), P(ue, rwe, ze), P(ue, rwe, ze + thick), P(ue, -rwe, ze + thick), edge_c)
+        else:
+            mb.quad(P(ue, rwe, ze), P(ue, -rwe, ze), P(ue, -rwe, ze + thick), P(ue, rwe, ze + thick), edge_c)
 
-    # 3. Flared dark-metal horn portals at Exits A & B + covered linkways to the pavilion mouths
+    # Central canyon skylight slot along the middle roof ridge
+    mb.box(cx, cy, mid_h + thick, mid_h + thick + 0.25, 64.0, 2.8, yaw, rib_c, sky_c)
+
+    # 3. Massive battered dark-charcoal flank walls along both sides (wider at base, tapering inward at top)
+    for i in range(N):
+        u0 = -hl + (2.0 * hl) * i / N
+        u1 = -hl + (2.0 * hl) * (i + 1) / N
+        z0, z1 = roof_z(u0) + 0.25, roof_z(u1) + 0.25
+        in0, in1 = inner_hw(u0), inner_hw(u1)
+        # Wall thickness: ~3.2 m at base, battering inward to ~1.3 m at the top
+        out_b0, out_b1 = in0 + 3.2, in1 + 3.2
+        out_t0, out_t1 = in0 + 1.3, in1 + 1.3
+        for side in (-1.0, 1.0):
+            # Inner vertical face (facing the open concourse / mouth)
+            mb.quad(P(u0, side * in0, base_z), P(u1, side * in1, base_z),
+                    P(u1, side * in1, z1), P(u0, side * in0, z0), flank_c, two_sided=True)
+            # Outer battered (inward-leaning) face
+            mb.quad(P(u0, side * out_b0, base_z), P(u1, side * out_b1, base_z),
+                    P(u1, side * out_t1, z1), P(u0, side * out_t0, z0), flank_c, two_sided=True)
+            # Top coping of the flank wall
+            mb.quad(P(u0, side * in0, z0), P(u1, side * in1, z1),
+                    P(u1, side * out_t1, z1), P(u0, side * out_t0, z0), roof_c, two_sided=True)
+
+    # End faces of the battered flank walls at Exit A and Exit B (the signature slanted stone monoliths!)
+    for s in (-1.0, 1.0):
+        ue = s * hl
+        ze = roof_z(ue) + 0.25
+        ine = inner_hw(ue)
+        out_b, out_t = ine + 3.2, ine + 1.3
+        for side in (-1.0, 1.0):
+            mb.quad(P(ue, side * ine, base_z), P(ue, side * out_b, base_z),
+                    P(ue, side * out_t, ze), P(ue, side * ine, ze), flank_c, two_sided=True)
+            # Subtle warm-grey architectural trim cap at the mouth corners
+            mb.quad(P(ue, side * (ine - 0.05), ze - 0.25), P(ue, side * out_t, ze - 0.25),
+                    P(ue, side * out_t, ze + 0.05), P(ue, side * (ine - 0.05), ze + 0.05), edge_c, two_sided=True)
+
+    # 4. Recessed concourse portal with faregate gantries, Passenger Service Centre & escalator well
+    gate_body = weather(0x8e9296, 0.10)
+    gate_flap = 0xc82824
+    psc_glass = weather(0x7ca6a8, 0.16)
+    for s in (-1.0, 1.0):
+        ug = s * (hl - 24.0)
+        hwg = inner_hw(ug)
+        # Sleek silver-capped overhead portal fascia beam
+        mb.box(*P(ug, 0.0, 0.0)[:2], gz + 3.55, gz + 4.10, 0.55, hwg * 2.0, yaw, edge_c, edge_c)
+        # Glass-walled Passenger Service Centre on the north side of the concourse
+        mb.box(*P(ug - s * 1.4, hwg - 2.6, 0.0)[:2], gz + 0.08, gz + 3.55, 3.6, 4.4, yaw, psc_glass, edge_c)
+        # Row of 7 stainless-steel faregate gantries with red wing flaps across the concourse
+        for g_i in range(-4, 3):
+            gv = g_i * 1.45 - 0.6
+            mb.box(*P(ug, gv, 0.0)[:2], gz + 0.08, gz + 1.15, 1.55, 0.28, yaw, gate_body, edge_c)
+            if g_i < 2:
+                mb.box(*P(ug, gv + 0.72, 0.0)[:2], gz + 0.35, gz + 0.95, 0.08, 0.95, yaw, gate_flap, gate_flap)
+        # Escalator balustrade banks descending beyond the gantries toward the central canyon
+        ue_s = ug - s * 8.0
+        for ev in (-2.4, 0.0, 2.4):
+            mb.box(*P(ue_s, ev, 0.0)[:2], gz - 0.4, gz + 1.05, 8.0, 0.22, yaw, edge_c, edge_c)
+        # Entry bollards across the open mouth plaza
+        ub = s * (hl - 1.5)
+        for j in range(-4, 5):
+            bx, by, _ = P(ub, j * 2.2, 0.0)
+            mb.cylinder(bx, by, gz + 0.08, gz + 0.95, 0.13, 0.13, edge_c, n=8)
+
     exits_out = []
     for ex in st.get('exits', []):
         code, ex_x, ex_y, ex_z = ex[0], float(ex[1]), float(ex[2]), float(ex[3])
@@ -875,60 +891,13 @@ def build_stadium_station(mb, st, T):
             exits_out.append([code, 'door', ex_x, ex_y, ex_z, None])
             continue
         egz = float(T(ex_x, ex_y))
-        # Orient the flared horn mouth outward along the station axis away from the concourse
         du = (ex_x - cx) * ca + (ex_y - cy) * sa
         sign = 1.0 if du >= 0.0 else -1.0
-        eyaw = yaw if sign > 0.0 else yaw + math.pi
-        eca, esa = math.cos(eyaw), math.sin(eyaw)
-        elx, ely = -esa, eca
-
-        def E(u, v, z):
-            return (ex_x + eca * u + elx * v, ex_y + esa * u + ely * v, z)
-
-        L_h, w0, w1, h0, h1, lean, wt = 20.0, 5.0, 9.2, 5.2, 8.5, 0.85, 0.65
-        # Floor plinth under the horn portal
-        mb.quad(E(-L_h, -w0, egz + 0.08), E(0.0, -w1, egz + 0.08),
-                E(0.0, w1, egz + 0.08), E(-L_h, w0, egz + 0.08), floor_c)
-        # Leaning flared side walls (outer, inner, front/back thickness caps)
-        for side in (-1.0, 1.0):
-            def pt_h(u_f, v_f, o):
-                w = w0 + (w1 - w0) * u_f + (lean * 0.4 + lean * 0.6 * u_f) * v_f + o
-                h = egz - 0.35 + (h0 + (h1 - h0) * u_f + 0.35) * v_f
-                return E(-L_h + L_h * u_f, side * w, h)
-            mb.quad(pt_h(0, 0, 0), pt_h(1, 0, 0), pt_h(1, 1, 0), pt_h(0, 1, 0), wall_c, two_sided=True)
-            mb.quad(pt_h(0, 0, wt), pt_h(1, 0, wt), pt_h(1, 1, wt), pt_h(0, 1, wt), wall_c, two_sided=True)
-            mb.quad(pt_h(1, 0, 0), pt_h(1, 0, wt), pt_h(1, 1, wt), pt_h(1, 1, 0), edge_c, two_sided=True)
-            mb.quad(pt_h(0, 0, 0), pt_h(0, 0, wt), pt_h(0, 1, wt), pt_h(0, 1, 0), wall_c, two_sided=True)
-        # Sloped flared horn roof, dark soffit, and pale fascia rim
-        W0, W1 = w0 + lean * 0.4 + wt, w1 + lean + wt
-        mb.quad(E(-L_h, -W0, egz + h0), E(0.0, -W1, egz + h1), E(0.0, W1, egz + h1), E(-L_h, W0, egz + h0), under_c, two_sided=True)
-        mb.quad(E(-L_h, W0, egz + h0 + 0.55), E(0.0, W1, egz + h1 + 0.55), E(0.0, -W1, egz + h1 + 0.55), E(-L_h, -W0, egz + h0 + 0.55), roof_c)
-        mb.quad(E(0.0, -W1, egz + h1), E(0.0, W1, egz + h1), E(0.0, W1, egz + h1 + 0.55), E(0.0, -W1, egz + h1 + 0.55), edge_c, two_sided=True)
-        for side in (-1.0, 1.0):
-            mb.quad(E(-L_h, side * W0, egz + h0), E(0.0, side * W1, egz + h1),
-                    E(0.0, side * W1, egz + h1 + 0.55), E(-L_h, side * W0, egz + h0 + 0.55), edge_c, two_sided=True)
-
-        # Covered linkway connecting this horn's back to the nearest pavilion mouth
-        bx0, by0, _ = E(-L_h, 0.0, 0.0)
-        mx0, my0, _ = P(sign * hl, 0.0, 0.0)
-        ldx, ldy = mx0 - bx0, my0 - by0
-        l_len = math.hypot(ldx, ldy)
-        if l_len > 3.0:
-            lyaw = math.atan2(ldy, ldx)
-            lmx, lmy = (bx0 + mx0) * 0.5, (by0 + my0) * 0.5
-            lgz = (egz + gz) * 0.5
-            mb.box(lmx, lmy, lgz + 2.95, lgz + 3.25, l_len, 4.6, lyaw, post_c, link_roof)
-            n_posts = max(2, int(round(l_len / 6.5)))
-            lca, lsa = math.cos(lyaw), math.sin(lyaw)
-            for k_i in range(n_posts + 1):
-                f = k_i / n_posts
-                px, py = bx0 + ldx * f, by0 + ldy * f
-                pgz = float(T(px, py))
-                for side in (-1.0, 1.0):
-                    mb.box(px - lsa * side * 2.0, py + lca * side * 2.0, pgz - 0.1, lgz + 3.0, 0.18, 0.18, lyaw, post_c)
-
+        ue = sign * hl
+        w_m = inner_hw(ue) + 3.5
         mouth_poly = [[round(p[0], 2), round(p[1], 2)]
-                      for p in (E(1.0, -W1, 0), E(1.0, W1, 0), E(-L_h - 1.0, W0, 0), E(-L_h - 1.0, -W0, 0))]
+                      for p in (P(ue + sign * 3.0, -w_m, 0), P(ue + sign * 3.0, w_m, 0),
+                                P(ue - sign * 24.0, w_m, 0), P(ue - sign * 24.0, -w_m, 0))]
         exits_out.append([code, 'underground', ex_x, ex_y, egz, mouth_poly])
 
     return exits_out

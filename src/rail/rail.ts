@@ -6,6 +6,9 @@ import { stationShells, type Piece, type Shell } from './stations.ts';
 import { LINE_STOCK, STOCK, doorWidth, section, type Stock } from './fleet.ts';
 import type { Ground } from './station/open.ts';
 import type { Room } from './station/room.ts';
+import { bookFile, type Book } from './station/book.ts';
+import type { Folk } from './station/folk.ts';
+import type { Crowd } from '../street/crowd.ts';
 import { arrivalsFor, buildSchedule, trainState, type ArrivalQuery, type RouteBinding, type RouteSchedule, type TrainState } from './schedule.ts';
 import type { StationPlan } from '../../vendor/sg-mrt/index.js';
 import type { Walker } from '../view/walk.ts';
@@ -175,6 +178,11 @@ function sample(r: Route, s: number, out: TrackSample) {
 
 interface Train { route: Route; sched: RouteSchedule; phase: number; index: number; stock: Stock; layout: { offset: number; kind: Kind; key: string; seats: [number, number]; sh?: Shape }[]; s: number; v: number; doors: number; hide: boolean; doorLeft: number; doorRight: number; sides: [boolean, boolean] }
 
+/** What the rail layer is told of the rest of the map: the ground, whoever walks there, and the lives of the people on it. */
+export interface Around extends Ground {
+  walker: Walker; /** the lines people follow in a station; null where there are none */ book(file: string): Promise<Book | null>; /** are people to be shown, and those on the pavements, if they are */ peopled(): boolean; crowd(): Crowd | null; /** 0 to 24, and how wet it is */ mood(): { hour: number; rain: number }; touch: boolean;
+}
+
 /** MRT and LRT trains, tunnel mouths and station entrance markers. Trains run at the solved track height, and are illustrative, not
  * live. Those below the ground are drawn only for someone down in a station: see station/room.ts. */
 export class Rail implements Layer {
@@ -196,7 +204,7 @@ export class Rail implements Layer {
   /** The station whose interior is loaded, if the view has come near one; what of the street markers it replaces. */
   inside: Room | null = null; private at = -1; private none = new Set<number>(); private loading = false; private gone = false; private hush = false;
   private ranges: { station: number; verts: [number, number]; signs: [number, number] }[] = [];
-  private foot?: Ground & { walker: Walker };
+  private foot?: Around; /** the people at the stations and aboard, once a station has been near */ folk: Folk | null = null; private peopling = 0;
   private shells: Shell[] = [];
   readonly trainSpace: TrainSpace;
   /** Settled once the trains have their cabins. */
@@ -204,7 +212,7 @@ export class Rail implements Layer {
   private riding: { train: Train; carIdx: number; lx: number; ly: number; lastYaw: number } | null = null;
   get isRiding(): boolean { return !!this.riding; }
 
-  constructor(r: Renderer, data: RailData, wake: () => void, foot?: Ground & { walker: Walker }) {
+  constructor(r: Renderer, data: RailData, wake: () => void, foot?: Around) {
     this.r = r; this.data = data; this.table = buildShapes(true); this.foot = foot; this.wake = wake;
     this.shells = stationShells(data);
     this.trainSpace = new TrainSpace(null, () => this.nearbyTrains(), () => this.lockedTrainView());
@@ -632,6 +640,7 @@ export class Rail implements Layer {
       sample(t.route, t.s, at); if (!at.above && !this.r.inside && !this.out(t)) continue; const x = at.x - ex, y = at.y - ey, z = at.z - ez; if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -90)) continue;
       seen = true; fast = Math.max(fast, t.v * px / Math.max(1, Math.hypot(x, y, z) - 90));
     }
+    if (this.folk) { const foot = this.foot!; if ((cam.walk || cam.cur.dist < 900) && this.folk.advance(this.simTime, cam, this.r.inside, foot.mood(), foot.crowd(), this.riding?.train)) { seen = true; this.due = true; } }
     this.crept += fast * dt; if (this.crept > .5 || (doorsMoved && seen)) this.due = true;
     // escalators, lifts, doors and arrival billboards move while someone is in the station
     const doorsChanged = this.inside ? this.inside.berth(this.trains.flatMap((t) => {
@@ -654,6 +663,7 @@ export class Rail implements Layer {
   prepare(cam?: Camera) {
     this.due = false; this.crept = 0; if (!this.carPipes) return;
     if (cam) { this.eye = cam.eye; this.planes = cam.planes; this.lens = lensOf(cam); this.look(cam); }
+    this.folk?.prepare();
     let nx = 0, np = this.stationPins; const [ex, ey, ez] = this.eye as [number, number, number], bins = this.bins, planes = this.planes, far2 = (this.lens * 2.5) ** 2, near2 = PLAIN * PLAIN; for (const l of bins.values()) l.length = 0;
     const pos: CarTrackPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true, fx: 0, fy: 0, fz: 0, rx: 0, ry: 0, rz: 0 }, mine = this.riding?.train;
     for (const t of this.trains) {
@@ -694,33 +704,43 @@ export class Rail implements Layer {
     if (this.inside && !under && (!this.r.inside || !!this.riding && next >= 0 && next !== this.at) && (held > (cam.walk ? 420 : 900) || next >= 0 && next !== this.at) && !this.inside.plan.owns(cam.goal.x, cam.goal.y, foot.walker.feet)) this.leave();
     if (this.loading || !(cam.walk || cam.cur.dist < 900)) return;
     const si = this.inside ? (under && next >= 0 && next !== this.at ? next : -1) : near(cam.walk ? 320 : 600);
-    if (si < 0) return; this.loading = true; let opened: TrackBox[] = [];
-    void Promise.all([import('./station/open.ts'), this.detailed]).then(([{ openStation }]) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, cars: (c) => { this.prepare(c); return { data: this.belowData, count: this.belowCount }; }, tunnels: (x, y) => this.tunnels(x, y), inTunnel: () => this.ridingUnder() }, this.wake, (plan, bindings, boxes) => { opened = boxes; return this.syncSettled(plan, si, bindings); })).then((room) => {
+    if (si < 0) return; this.loading = true; let opened: TrackBox[] = [], bound: RouteBinding[] = [], slug = '';
+    void Promise.all([import('./station/open.ts'), this.detailed]).then(([{ openStation }]) => openStation(this.r, this.data, si, foot, { shapesBuf: this.shapesBuf, cars: (c) => { this.prepare(c); return { data: this.belowData, count: this.belowCount }; }, tunnels: (x, y) => this.tunnels(x, y), inTunnel: () => this.ridingUnder(), folk: (p, way) => this.folk?.draw(p, way, true) }, this.wake, (plan, bindings, boxes) => { opened = boxes; bound = bindings; slug = plan.slug; return this.syncSettled(plan, si, bindings); })).then((room) => {
       this.loading = false; if (!room) { this.none.add(si); return; } if (this.gone) { room.destroy(); return; }
       const old = this.inside;
       this.inside = room; this.troughs = opened; this.tunnelAt = [NaN, NaN]; this.at = si; this.trainSpace.base = room.plan; this.r.indoors = (c) => (room.holds(c) || this.ridingUnder() ? room : null);
       setTimeout(() => { if (!this.gone) { this.rebuildTracks(); this.wake(); } }, 60);      // in a frame of its own: together the two would hold up the picture
       if (old) setTimeout(() => old.destroy(), 1200);
-      this.wake();
+      void this.populate(room, si, slug, bound); this.wake();
     }).catch((e) => { console.error(e); this.none.add(si); this.loading = false; setTimeout(() => this.none.delete(si), 30_000); });
   }
+  /** Fill a station that has opened, and the trains that call there, with people. */
+  private async populate(room: Room, si: number, slug: string, bound: RouteBinding[]) {
+    this.settledAt = { room, si, slug, list: bound }; const foot = this.foot!, turn = ++this.peopling; this.folk?.enter(null); if (!foot.peopled()) return;
+    const [book, { Folk }] = await Promise.all([foot.book(bookFile(slug.replace(/[^a-z0-9]/g, ''))), import('./station/folk.ts')]); if (turn !== this.peopling || this.inside !== room || this.gone || !foot.peopled()) return;
+    this.folk ??= new Folk(this.r, this.trains, foot.bare, foot.touch, this.wake); if (book) this.folk.enter(room, book, bound, this.data.stations[si]!.lines.length, (x, y) => foot.street(x, y, foot.bare(x, y) + 1)); this.wake();
+  }
+  private settledAt: { room: Room; si: number; slug: string; list: RouteBinding[] } | null = null;
+  /** People were switched on or off. */
+  people(on: boolean) { if (!on) { this.peopling++; this.folk?.destroy(); this.folk = null; this.wake(); } else if (this.inside && this.settledAt) { const q = this.settledAt; if (q.room === this.inside) void this.populate(q.room, q.si, q.slug, q.list); } }
   private leave() {
-    const old = this.inside; if (!old) return; this.inside = null; this.troughs = []; this.at = -1; this.hush = false; this.r.indoors = null; this.r.inside = false; this.r.away = 0; this.trainSpace.base = null; this.wake();
+    const old = this.inside; if (!old) return; this.peopling++; this.folk?.enter(null); this.inside = null; this.troughs = []; this.at = -1; this.hush = false; this.r.indoors = null; this.r.inside = false; this.r.away = 0; this.trainSpace.base = null; this.wake();
     if (this.gone) old.destroy(); else setTimeout(() => old.destroy(), 1200);   // let the last frames using its buffers finish first
   }
 
   draw(p: GPURenderPassEncoder, way: Way) {
     const pipes = this.carPipes; if (!pipes) return;
     // above-ground trains, hidden by what stands in front of them. Over the kept picture they write depth to hide their own far side, then put the city's depth back.
+    if (this.normalCount) { p.setBindGroup(0, this.normalBind); p.setPipeline(pipes.normal[way === 'over' ? 'smooth' : way]![0]!); for (const [v, n, at] of this.runs) p.draw(v, n, 0, at); }
+    this.folk?.draw(p, way); if (way === 'over') this.folk?.mend(p);
     if (this.normalCount) {
-      p.setBindGroup(0, this.normalBind); p.setPipeline(pipes.normal[way === 'over' ? 'smooth' : way]![0]!); for (const [v, n, at] of this.runs) p.draw(v, n, 0, at);
-      if (way === 'over') { this.r.mend(p, this.mendCars!); for (const [v, n, at] of this.runs) p.draw(v, n, 0, at); }
+      if (way === 'over') { p.setBindGroup(0, this.normalBind); this.r.mend(p, this.mendCars!); for (const [v, n, at] of this.runs) p.draw(v, n, 0, at); }
     }
     if (this.hush) return;   // on foot at a station the dots would lie over the stairs
     if (this.pinCount) { p.setBindGroup(0, this.pinBind); p.setPipeline(pipes.pins[way]!); p.draw(6, this.pinCount, 0, 0); }
   }
 
-  get deep() { return this.normalCount > 0 && !!this.mendCars; }
+  get deep() { return (this.normalCount > 0 || !!this.folk?.ready) && !!this.mendCars; }
 
   /** Stations, entrances, signs, portals and 3D rail tracks. They never move, so they are drawn with the city and hide one another as it does. */
   private drawStill(p: GPURenderPassEncoder, way: Way) {
@@ -743,7 +763,7 @@ export class Rail implements Layer {
   }
 
   destroy() {
-    this.gone = true; this.leave();
+    this.gone = true; this.leave(); this.folk?.destroy();
     for (const b of [this.shapesBuf, this.normalBuf, this.staticBuf, this.trackBuf, this.portalBuf, this.tunnelBuf, this.pinBuf, this.signBuf]) b?.destroy();
     this.trains = [];
   }

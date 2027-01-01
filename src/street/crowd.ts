@@ -30,6 +30,9 @@ export function bustle(hour: number): number {
 /** People per metre of pavement. */
 export const crowding = (busy: number) => .24 * (busy / 255) ** .7;
 
+/** Someone on their way from the pavement into a station, or back: where they are to be seen, and who they are. */
+export interface Walker { x: number; y: number; z: number; turn: number; stride: number; look: number; speed: number }
+
 export class Crowd {
   count = 0; time = 0; /** 0 to 1: rain puts umbrellas up and keeps some at home. */ rain = 0; hour = 12;
   readonly most: number; readonly life: Life; private ground: (x: number, y: number) => number; private seed: number;
@@ -153,9 +156,24 @@ export class Crowd {
     const to = w.to[pick]!, e = w.end[pick]! ? w.long[to]! : 0; this.at(to, e, this.side[i]! * (w.end[pick] ? -1 : 1)); this.gx[i] = this.p[0]!; this.gy[i] = this.p[1]!; this.link[i] = pick; this.state[i] = w.kind[pick]! > 1 ? HELD : BETWEEN;
   }
 
+  // --- to and from the stations (src/rail/station/passengers.ts)
+  /** How far into the present step the picture is, 0 to 1; whether someone came or went since `write`. */
+  shown = 1; changed = false;
+  /** Someone who walks past this point of a pavement just now leaves the crowd; null if nobody does. */
+  take(run: number, s: number): Walker | null {
+    let best = 1.2, i = -1; if (!this.active.has(run)) return null; for (let k = 0; k < this.most; k++) if (this.state[k] === WALKING && this.run[k] === run && this.age[k]! > 2 && this.age[k]! < 251) { const d = Math.abs(this.s[k]! - s); if (d < best) { best = d; i = k; } } if (i < 0) return null;
+    const o = i * 5, at = (k: number, to: number) => this.was[o + k]! + (to - this.was[o + k]!) * this.shown, who = { x: at(0, this.x[i]!), y: at(1, this.y[i]!), z: at(2, this.z[i]!), turn: at(3, this.turn[i]!), stride: at(4, this.stride[i]!), look: this.look[i]!, speed: this.speed[i]! }; this.remove(i); this.changed = true; return who;
+  }
+  /** Someone joins the crowd at this point of a pavement, walking as they were. */
+  give(run: number, s: number, who: Walker) {
+    if (!this.active.has(run)) return; const way = (this.at(run, s, 0), Math.cos(who.turn - this.p[2]!) < 0 ? -1 : 1), t = this.p[2]!, side = -(who.x - this.p[0]!) * Math.sin(t) + (who.y - this.p[1]!) * Math.cos(t), i = this.add(WALKING, who.x, who.y); if (i < 0) return;
+    this.run[i] = run; this.s[i] = s; this.way[i] = way; this.side[i] = Math.max(-.9, Math.min(.9, side)) * way; this.look[i] = who.look; this.speed[i] = who.speed; this.turn[i] = who.turn; this.stride[i] = who.stride; this.age[i] = 2; this.changed = true;
+    const o = i * 5, v = who.speed * PACE, f = this.shown, dx = Math.cos(who.turn) * v, dy = Math.sin(who.turn) * v; this.was.set([who.x - dx * f, who.y - dy * f, who.z, who.turn, who.stride - v * 4.5 * f], o); this.x[i] = who.x + dx * (1 - f); this.y[i] = who.y + dy * (1 - f); this.z[i] = who.z; this.stride[i] = who.stride + v * 4.5 * (1 - f);
+  }
+
   /** Write what the GPU needs, farthest first in three bands: beyond `mid` metres, beyond `close`, and nearer. Returns how many in all, and how many are in the last two and the last. */
   write(out: Float32Array, eye: Watcher, close: number, mid = close): [number, number, number] {
-    const bits = new Uint32Array(out.buffer, out.byteOffset, out.length); let n = 0; const put = (i: number) => {
+    this.changed = false; const bits = new Uint32Array(out.buffer, out.byteOffset, out.length); let n = 0; const put = (i: number) => {
       const o = n++ * PERSON, k = i * 5, fresh = this.age[i]! <= 1; if (fresh) out.set([this.x[i]!, this.y[i]!, this.z[i]!, this.turn[i]!, this.stride[i]!], o); else for (let c = 0; c < 5; c++) out[o + c] = this.was[k + c]!;
       out[o + 5] = this.x[i]!; out[o + 6] = this.y[i]!; out[o + 7] = this.z[i]!; out[o + 8] = this.turn[i]!; out[o + 9] = this.stride[i]!; bits[o + 10] = this.look[i]!; bits[o + 11] = this.pose[i]! | (fresh ? 1 : this.age[i] === 255 ? 2 : 0) << 2 | (this.rain > .15 ? 16 : 0);
     };

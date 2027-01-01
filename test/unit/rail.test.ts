@@ -80,11 +80,11 @@ test('the paint of a nose is made of convex pieces, each counter-clockwise', () 
   }
 });
 
-test('cars are laid out back to front, touching and centred', () => {
+test('cars are laid out back to front, touching and centred; one by itself stops in the front half', () => {
   for (const s of Object.values(STOCK)) {
     const cars = carLayout(s), len = (i: number) => (cars[i]!.kind === 'mid' ? s.length : s.endLength);
     assert.equal(cars.length, s.cars);
-    near(cars[0]!.offset - len(0) / 2, -(cars.at(-1)!.offset + len(cars.length - 1) / 2), `${s.id} centre`);
+    if (s.cars > 1) near(cars[0]!.offset - len(0) / 2, -(cars.at(-1)!.offset + len(cars.length - 1) / 2), `${s.id} centre`); else near(cars[0]!.offset, s.length / 2, `${s.id} front half`);
     for (let i = 1; i < cars.length; i++) near(cars[i]!.offset - len(i) / 2, cars[i - 1]!.offset + len(i - 1) / 2, `${s.id} coupling`);
     assert.deepEqual([cars[0]!.kind, cars.at(-1)!.kind], s.cars === 1 ? ['both', 'both'] : ['back', 'front']);
   }

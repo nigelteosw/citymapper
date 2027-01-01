@@ -37,6 +37,8 @@ export interface Manifest {
   parked?: string;
   /** Checksum of life.bin, if pipeline/streetlife.ts has run: pavements and bus stops. */
   life?: string;
+  /** The lines people follow in the stations (pipeline/footways.ts), one file each, named in src/rail/station/book.ts; and what they were worked out from. */
+  ways?: string; waysOf?: string;
   /** Left by pipeline/unclip.ts: a checksum of the tiles as it wrote them. */
   unclipped?: string;
 }

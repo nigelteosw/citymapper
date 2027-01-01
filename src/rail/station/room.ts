@@ -148,7 +148,7 @@ struct TF { @builtin(position) pos: vec4f, @location(0) col: vec3f, @location(1)
 `;
 
 /** What the station takes from the rail layer: the car shapes, underground cars this frame, and bored tunnel geometry. */
-export interface Fleet { shapesBuf: GPUBuffer; cars(cam: Camera): { data: Float32Array; count: number }; tunnels?(ex: number, ey: number): { buf: GPUBuffer; verts: number } | null; inTunnel?(): boolean }
+export interface Fleet { shapesBuf: GPUBuffer; cars(cam: Camera): { data: Float32Array; count: number }; tunnels?(ex: number, ey: number): { buf: GPUBuffer; verts: number } | null; inTunnel?(): boolean; /** draws the people, in the light of a station */ folk?(p: GPURenderPassEncoder, way: Way): void }
 type Sort = 'solid' | 'sign' | 'glass';
 interface Draw { sort: Sort; first: number; count: number; base: number; inst: number; n: number; bind: GPUBindGroup; x: number; y: number; z: number; r: number; street: boolean; down: boolean }
 /** Bytes in a corner: place, facing, pattern coordinates, colour, material, joint spacing. */
@@ -164,6 +164,8 @@ export class Room implements Layer {
   readonly plan: Rooms;
   /** The city's own drawing of the station, as `Renderer.away` takes it. */
   readonly away: number;
+  /** Where the street is open over the stairs, eight numbers each: middle, height, -, half length and width, and which way it runs. */
+  readonly openings: Float32Array;
   /** Parts that move by themselves: escalator steps, lifts, gates, doors. Each has a run of `placed`, twelve numbers a copy, which `live` keeps up to date. */
   private movers: { o: Object3D; group: Object3D; first: number; count: number }[] = []; private placed = new Float32Array(0); private clock = 0;
   /** Sign canvases that may redraw themselves (arrival billboards, departure screens), tracked by their Three.js texture version. */
@@ -188,7 +190,7 @@ export class Room implements Layer {
       // the highest pavement round the opening, so that no edge of the ground stands over the stairs
       const z = Math.max(...P.map((q) => bare(q[0], q[1]))) + .05; table.set([mx, my, z, 0, w / 2 + .05, h / 2 + .05, (b[0] - a[0]) / w, (b[1] - a[1]) / w], 8 + 8 * i); return [mx, my, z, Math.hypot(w, h) / 2] as const;
     });
-    this.st = buffer('station', table, U.UNIFORM);
+    this.openings = table.slice(8, 8 + 8 * cuts.length); this.st = buffer('station', table, U.UNIFORM);
     // --- meshes
     const texLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: uni }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: {} }] });
     const smp = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 }), white = this.flat(new Uint8Array([255, 255, 255, 255]), 1, 1, 'rgba8unorm', 4), pages = new Map<unknown, GPUTexture>(), lights = new Map<unknown, { buf: GPUBuffer; tex: GPUTexture }>(), binds = new Map<string, GPUBindGroup>(), ids = new Map<unknown, number>(), id = (o: unknown) => { if (!ids.has(o)) ids.set(o, ids.size); return ids.get(o)!; };
@@ -297,6 +299,8 @@ export class Room implements Layer {
     }
     return { moved, screen };
   }
+  /** Someone walks up to a lane of a row of gates, from the side where fares are paid or the other, and it opens. */
+  gate(row: number, lane: number, paid: boolean) { this.built.kit.gateLines?.[row]?.open(lane, { from: paid ? 'paid' : 'free' }); }
   get ready(): boolean { return !!this.pipes; }
   /** Is the view from below the street, where only the station can be seen? */
   holds(cam: Camera): boolean { return !!this.pipes && cam.walk && this.plan.under(cam.eye[0]!, cam.eye[1]!, cam.eye[2]! - 1.7); }
@@ -321,14 +325,14 @@ export class Room implements Layer {
       p.setPipeline(q.tunnel); p.setVertexBuffer(0, this.tunnel.buf); p.draw(this.tunnel.verts, 1, 0, 0);
     }
     p.setVertexBuffer(0, this.corners); p.setVertexBuffer(1, this.insts); p.setIndexBuffer(this.index, 'uint32');
-    let carsDue = !street && this.cars > 0;
+    let carsDue = !street;
     for (const d of this.draws) {
       if (street && !d.street) continue; const far = Math.hypot(d.x - ex, d.y - ey, d.z - ez); if (far > d.r && d.r / far < .006) continue;
-      if (carsDue && d.sort === 'glass') { carsDue = false; p.setBindGroup(0, this.carBind); p.setPipeline(q.cars); for (const [v, k, at] of this.runs) p.draw(v, k, 0, at); p.setBindGroup(0, this.bind); pipe = undefined; }
+      if (carsDue && d.sort === 'glass') { carsDue = false; if (this.cars) { p.setBindGroup(0, this.carBind); p.setPipeline(q.cars); for (const [v, k, at] of this.runs) p.draw(v, k, 0, at); } this.fleet.folk?.(p, way); p.setBindGroup(0, this.bind); pipe = undefined; bind = undefined; }
       const use = street && d.down && d.sort !== 'glass' ? d.sort === 'sign' ? q.downSign : q.down : q[d.sort]; if (use !== pipe) p.setPipeline(pipe = use); if (d.bind !== bind) p.setBindGroup(1, bind = d.bind);
       p.drawIndexed(d.count, d.n, d.first, d.base, d.inst);
     }
-    if (carsDue) { p.setBindGroup(0, this.carBind); p.setPipeline(q.cars); for (const [v, k, at] of this.runs) p.draw(v, k, 0, at); }
+    if (carsDue) { if (this.cars) { p.setBindGroup(0, this.carBind); p.setPipeline(q.cars); for (const [v, k, at] of this.runs) p.draw(v, k, 0, at); } this.fleet.folk?.(p, way); }
   }
   /** Everything, for the view from inside. */
   draw(p: GPURenderPassEncoder, way: Way) { this.run(p, way, false); }

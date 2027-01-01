@@ -20,6 +20,7 @@ import type { Signals } from './street/signals.ts';
 import type { People } from './street/people.ts';
 import type { Vehicles } from './street/vehicles.ts';
 import type { Rail, RailData } from './rail/rail.ts';
+import type { Book } from './rail/station/book.ts';
 import type { Soundscape } from './audio/audio.ts';
 import { Walker } from './view/walk.ts';
 
@@ -430,7 +431,7 @@ async function start() {
     } catch (e) { console.error(e); setTimeout(() => { folkAsked = false; }, 30_000); return; } folkAsked = false;
   };
   peopleBtn.onclick = () => {
-    open(''); peopled = !peopled; peopleBtn.setAttribute('aria-pressed', String(peopled)); if (!peopled) { people?.destroy(); people = undefined; movers(); } else { void folk(); if (cam.cur.dist > 900) say('Zoom in to see people on the streets'); } invalidate();
+    open(''); peopled = !peopled; peopleBtn.setAttribute('aria-pressed', String(peopled)); rail?.people(peopled); if (!peopled) { people?.destroy(); people = undefined; movers(); } else { void folk(); if (cam.cur.dist > 900) say('Zoom in to see people on the streets'); } invalidate();
   };
   /** What moves, in the order it is painted. The traffic lights' lamps come first, so that vehicles in front of them cover them; people before vehicles, which may pass behind them. */
   const movers = () => { if (signals) signals.apart = !!cars; r.setMoving(...[cars && signals?.lamps, ships, people, cars, rail, rainOn && rain].filter((l) => !!l)); };
@@ -461,7 +462,8 @@ async function start() {
     if (railAsked || !m.rail || !loader.settled) return; railAsked = true;
     try {
       const [{ Rail: Layer }, data] = await Promise.all([import('./rail/rail.ts'), fetchGzJson<RailData>(cityUrl('rail.bin', m.rail))]);
-      rail = new Layer(r, data, invalidate, { walker, bare: (x, y) => terrain.at(x, y), street: (x, y, z) => surfaces.at(x, y, z, 1).z, marked: (mark, x, y) => loader.marked(mark, x, y) }); r.scenery.push(rail.still); movers(); invalidate();
+      rail = new Layer(r, data, invalidate, { walker, bare: (x, y) => terrain.at(x, y), street: (x, y, z) => surfaces.at(x, y, z, 1).z, marked: (mark, x, y) => loader.marked(mark, x, y),
+        book: (file) => m.ways ? fetchGzJson<Book>(cityUrl(file, m.ways)).catch(() => null) : Promise.resolve(null), peopled: () => peopled, crowd: () => people?.crowd ?? null, mood: () => ({ hour, rain: r.weather.mood.rain }), touch }); r.scenery.push(rail.still); movers(); invalidate();
     } catch (e) { console.error(e); setTimeout(() => { railAsked = false; invalidate(); }, 30_000); }
   };
   const shipsBtn = $<HTMLButtonElement>('ships'); shipsBtn.hidden = !m.ships; let sea: ReturnType<typeof openSea> | undefined, farmsAsked = false;

@@ -31,22 +31,29 @@ export class Rooms implements Space {
     return !Number.isNaN(g) && g <= y + UP && g >= y - DOWN ? { y: g, f: null } : null;
   }
   private door(s: number, t: number, near: number) { return this.doors.some((e) => Math.hypot(e.top.s - s, e.top.t - t) < near); }
+  /** How deep a shoulder is in something solid (m). */
+  tight(s: number, t: number, y: number) { return this.squeeze(s, t, y); }
+  /** The nearest point where nothing solid is touched. */
+  clear(s: number, t: number, y: number): [number, number] { const [a, b] = this.w.push(s, t, y); return [a, b]; }
   private squeeze(s: number, t: number, y: number) { const [a, b] = this.w.push(s, t, y); return Math.hypot(a - s, b - t); }
 
-  tread(ax: number, ay: number, bx: number, by: number, z: number): number | undefined {
+  /** `brush` is how far a shoulder may go into what it passes. */
+  tread(ax: number, ay: number, bx: number, by: number, z: number, brush = BRUSH): number | undefined {
     const [as, at] = this.m.in(ax, ay), [bs, bt] = this.m.in(bx, by), n = Math.ceil(Math.hypot(bs - as, bt - at) / .1) || 1; let y = z - this.m.ground;
     const own = (s: number, t: number, h: number) => { const q = this.w.floorAt(s, t, h, this.door(s, t, 9) ? KERB : UP); return !!q && q.y >= h - DOWN; };
     let mine = own(as, at, y), tight = this.squeeze(as, at, y);
     for (let i = 1; i <= n; i++) {
       const s = as + (bs - as) * i / n, t = at + (bt - at) * i / n;
-      if (!mine && !own(s, t, y) && !this.cut(s, t)) { if (this.squeeze(s, t, y) > Math.max(BRUSH, tight)) return NaN; continue; }
+      if (!mine && !own(s, t, y) && !this.cut(s, t)) { if (this.squeeze(s, t, y) > Math.max(brush, tight)) return NaN; continue; }
       mine = true; const q = this.stand(s, t, y); if (!q) return NaN;
       if (this.w.low(s, t, q.y) && !this.w.low(as, at, y)) return NaN;
-      const p = this.squeeze(s, t, q.y); if (p > Math.max(BRUSH, tight + 1e-6)) return NaN; tight = p; y = q.y;
+      const p = this.squeeze(s, t, q.y); if (p > Math.max(brush, tight + 1e-6)) return NaN; tight = p; y = q.y;
     }
     return mine ? y + this.m.ground : undefined;
   }
   floor(x: number, y: number, z: number): number { const [s, t] = this.m.in(x, y), h = z - this.m.ground, q = this.w.floorAt(s, t, h, UP); return q && q.y >= h - DOWN ? q.y + this.m.ground : NaN; }
+  /** Height of the station's own steps and floor by a way in, for someone who comes from the pavement at height z; NaN where there are none. */
+  stoop(x: number, y: number, z: number): number { const [s, t] = this.m.in(x, y), h = z - this.m.ground; if (!this.door(s, t, 9)) return NaN; const q = this.w.floorAt(s, t, h, KERB); return q && q.y >= h - .3 ? q.y + this.m.ground : NaN; }
   under(x: number, y: number, z: number): boolean { const f = this.floor(x, y, z); return !Number.isNaN(f) && f < this.bare(x, y) - SUNK; }
   /** On the station's floors, or at one of its doors: the walls of the building it stands in do not count. */
   owns(x: number, y: number, z: number): boolean { if (!Number.isNaN(this.floor(x, y, z))) return true; const [s, t] = this.m.in(x, y), h = z - this.m.ground; return this.doors.some((e) => Math.abs(e.top.y - h) < 2 && Math.hypot(e.top.s - s, e.top.t - t) < 5); }

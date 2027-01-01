@@ -4,6 +4,7 @@
  * normal (xyz), finish (0 paint, 1 inside the car, 2 glass and gloss), linear rgb, glow.
  * A glow below zero is no light but a seat: its colour comes with the car, see `SEAT`. The graphics card gets them packed: see `pack`. */
 import { STOCK, doorCenters, doorWidth, halfAt, section, type Paint, type Stock } from './fleet.ts';
+import { baysOf, GAP } from './train-space.ts';
 
 export type Kind = 'mid' | 'front' | 'back' | 'both';
 /** Where a car's corners lie in the table. `turned`: it is the car at the front of the train seen from behind, so it stands the other way round. */
@@ -24,7 +25,7 @@ export function lin(hex: string): [number, number, number] {
 const known = new Map<string, [number, number, number]>();
 
 /** Space between neighbouring bodies; the published car length is over the couplers, so the gangway fills it. */
-const GAP = .6;
+
 type V = [number, number, number];
 const cross = (a: V, b: V): V => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const minus = (a: V, b: V): V => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -267,7 +268,7 @@ function interior(m: Mesh, s: Stock, kind: Kind, x0: number, x1: number) {
   const hung = metro ? [x0 + (x1 - x0) * .25, x0 + (x1 - x0) * .75] : [mid]; for (const x of hung) { m.block(x - .05, x + .05, -.42, .42, top - .2, top - .03, '#d8dadb'); for (const e of [-1, 1]) { const X = x + e * .052, f: V = [x, 0, top]; m.quad([X, -.38, top - .17], [X, .38, top - .17], [X, .38, top - .06], [X, -.38, top - .06], '#0d0f10', f); let y = -.3; for (const w of [.05, .13, .03, .1, .07, .12]) { m.quad([X + e * .002, e * y, top - .14], [X + e * .002, e * (y + w), top - .14], [X + e * .002, e * (y + w), top - .095], [X + e * .002, e * y, top - .095], I.led, f, .9); y += w + .025; } } }
 
   // --- benches between the doors, with a rail and a screen at each end
-  const seat = Wi - .5, bays: [number, number][] = []; if (doors.length) { const f = doors[0]! - hw - .3, l = doors[doors.length - 1]! + hw + .3; if (f - x0 > .5) bays.push([x0 + .1, f]); for (let i = 0; i + 1 < doors.length; i++) bays.push([doors[i]! + hw + .3, doors[i + 1]! - hw - .3]); if (x1 - l > .5) bays.push([l, x1 - .1]); }
+  const seat = Wi - .5, bays = baysOf(doors, hw, x0, x1);
   bays.forEach(([a, b], i) => { for (const k of [-1, 1]) {
     // one place in the middle of the train is left free for a wheelchair, with a rail to hold
     if (metro && kind === 'mid' && i === 1 && k > 0 && s.doors === 4) { m.tube([[a + .1, k * Wi, F + .95], [a + .1, k * (Wi - .07), F + .95], [b - .1, k * (Wi - .07), F + .95], [b - .1, k * Wi, F + .95]], .016, I.pole, 5); wallAt((a + b) / 2 - .14, (a + b) / 2 + .14, k, .45, .75, '#1f4fa8'); wallAt((a + b) / 2 - .06, (a + b) / 2 + .06, k, .52, .68, '#f2f4f7', .006); continue; }
@@ -507,5 +508,7 @@ export function carLayout(s: Stock): { offset: number; kind: Kind }[] {
   const kinds: Kind[] = Array.from({ length: s.cars }, (_, i) => (s.cars === 1 ? 'both' : i === 0 ? 'back' : i === s.cars - 1 ? 'front' : 'mid'));
   const lengths = kinds.map((k) => (k === 'mid' ? s.length : s.endLength));
   let at = -lengths.reduce((a, b) => a + b, 0) / 2;
+  // a car by itself stops in the front half of a platform made for two
+  if (s.family === 'apm' && s.cars === 1 && s.lrt) at += s.length / 2;
   return kinds.map((kind, i) => { const offset = at + lengths[i]! / 2; at += lengths[i]!; return { offset, kind }; });
 }

@@ -64,6 +64,8 @@ export function plan(kit: Pick<typeof import('../../../vendor/sg-mrt/index.js'),
     if (next.exits.some((e) => { const was = made.exits.find((q) => q.id === e.id); return was && (was.style !== e.style || !was.lost && e.lost); })) break;   // steep ground: a bridge would turn into a tunnel, or no way be found
     made = next;
   }
+  // where the planner sank a platform to make room for the hall over it, its tracks go down with it
+  for (const p of made.platforms) for (const t of p.tracks) { const q = t.edge[t.edge.length >> 1], off = q ? p.y - 1.1 - q[2] : 0; if (Math.abs(off) > .5) for (const e of t.edge) e[2] += off; }
   return { net: fit, plan: made };
 }
 

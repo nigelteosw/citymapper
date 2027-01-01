@@ -38,6 +38,13 @@ The rail layer is always on, and is fetched once the first view is complete. It 
 
 `shells.ts` needs `rail.bin` and `terrain.bin`, and comes before `bake.py`: after a change to the tracks' heights run `rail`, `surroundings`, `waysin`, `shells`, `bake`, `split`. On a first build there is no `rail.bin` yet, so build twice. `python pipeline/stations.py` lists the tiles that stations change.
 
+### People in the stations and trains
+
+- **Where they walk** is worked out beforehand, by `node pipeline/footways.ts`, and is 2 MB for all 187 stations, a few kB for the one that is open (`public/city/ways`, read as `book.ts` says). It searches sg-mrt's own floor grid for ways from each entrance through a row of gates to both files at every train door, back out, and from line to line. Each line is then walked by the rule the walker on foot obeys (`space.ts`), on both sides of its middle where there is room, and eased round what it grazes; one that still does not pass is left out. From an entrance a path goes on over open ground to the nearest pavement. Run it again after any change to the pavements, the tracks or the planner (`--check` tells).
+- **`passengers.ts`** moves them, five steps a second on the trains' clock, with no drawing: in from the pavement (taken out of the crowd there when you could see it, so nobody appears from nowhere), one at a time through a gate that opens for them, standing on escalators, to the door with the shorter file. When the doors are open those who get off come first, then those who wait, while there is time to get in before the doors shut. Aboard they have a seat or a place to stand and belong to their car; at the next station some get off, and at a terminus all do. `berths.ts` says where the trains will be one step on. How many there are goes by the hour and the number of lines: a typical picture, not real counts.
+- **`folk.ts`** picks those in view and draws them with the street's figures (`src/street/figures.ts`), in the station's light or the day's; through a stairwell they get the depth of the opening, as the station does.
+- **Checks:** `node test/tools/commute.ts 4 every=1` runs every station without a browser and counts who boards, who gets off, and whoever jumps, leaves the floor, or passes through a wall or a shut door.
+
 **Kept clear of the ways in:** trees, street lamps, traffic lights and walkway posts (`mouths()` in `pipeline/stations.py`).
 
 `test/unit/station[1-4].test.ts` walks every station from every way in to every platform; `node test/tools/stationwalk.ts` does the same quickly and lists what fails. `node test/browser/stations.ts "Toa Payoh"` opens stations and saves pictures.

@@ -146,7 +146,9 @@ The Drive button puts you in a vehicle in the nearest left lane, with a view fro
 
 **Simulation.** `src/street/crowd.ts` is like the traffic: no drawing, five steps a second, only near the eye (420 m) and in view, at most 900 people, or 400 on touch screens. It takes 0.1 to 0.3 ms a step. People go on at each corner by chance, busier pavements being likelier; wait for the cars' red, by the same clock as the lamps; and come out of doors and go in again, so that no street empties. At a stop with a roof six can sit. When a bus calls, those who can reach the front door in time get on, and a few get off in the middle. The hour sets how many are about, and rain thins them and puts umbrellas up.
 
-**Drawing.** `src/street/people.ts` builds three figures, of 988, 472 and 92 triangles, for people within 32 m, within 110 m and beyond. One figure serves everyone: each corner says which limb it belongs to and what it is made of, and the vertex shader bends the limbs, picks colours from the person's own bits and folds away the hair, bags and clothes that this person does not have. People write depth, so they stand behind trees and one another; vehicles are painted after them and may pass behind, so the city's depth is put back only at the end (`Layer.after`).
+**Stations.** People turn off the pavement into the MRT and come out again; [rail.md](rail.md) tells how.
+
+**Drawing.** `src/street/figures.ts` builds three figures, of 988, 472 and 92 triangles, for people within 32 m, within 110 m and beyond. One figure serves everyone: each corner says which limb it belongs to and what it is made of, and the vertex shader bends the limbs, picks colours from the person's own bits and folds away the hair, bags and clothes that this person does not have. People write depth, so they stand behind trees and one another; vehicles are painted after them and may pass behind, so the city's depth is put back only at the end (`Layer.after`).
 
 They pause after two minutes in which the map has not been touched, and traffic that came with them does too.
 

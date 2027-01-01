@@ -119,6 +119,30 @@ export function probeTrain(train: TrainView, x: number, y: number, z: number, al
   return best;
 }
 
+/** Between the bodies of two cars. */
+export const GAP = .6;
+/** Stretches of bench between the doors of a car whose body runs from x0 to x1. */
+export function baysOf(doors: readonly number[], hw: number, x0: number, x1: number): [number, number][] {
+  const bays: [number, number][] = []; if (!doors.length) return bays; const f = doors[0]! - hw - .3, l = doors[doors.length - 1]! + hw + .3;
+  if (f - x0 > .5) bays.push([x0 + .1, f]); for (let i = 0; i + 1 < doors.length; i++) bays.push([doors[i]! + hw + .3, doors[i + 1]! - hw - .3]); if (x1 - l > .5) bays.push([l, x1 - .1]); return bays;
+}
+/** Where someone can be in a car, along it and to the left, and which way they face. Seats are those of the benches that model.ts draws; the rest stand. */
+export interface Place { x: number; y: number; turn: number; sit: boolean }
+const placed = new Map<string, Place[]>();
+export const doorsOf = (s: Stock, kind: Kind) => carLimits(s, kind).doors;
+export function places(s: Stock, kind: Kind): readonly Place[] {
+  const key = `${s.id}:${kind}`; let out = placed.get(key); if (out) return out; out = []; const { Wi, hw, half, ahead, behind, doors, minX, maxX } = carLimits(s, kind), nl = s.look.face.length, x0 = behind ? -half + nl : -half + GAP / 2, x1 = ahead ? half - nl : half - GAP / 2, metro = s.family === 'metro';
+  const bays = baysOf(doors, hw, x0, x1); bays.forEach(([a, b], i) => { for (const k of [-1, 1]) {
+    if (metro && kind === 'mid' && i === 1 && k > 0 && s.doors === 4) continue;   // kept for a wheelchair
+    const n = Math.max(1, Math.round((b - a) / .46)), w = (b - a) / n; for (let j = 0; j < n; j++) out!.push({ x: a + (j + .5) * w, y: k * (Wi - .3), turn: -k * Math.PI / 2, sit: true });
+  }
+    // in the aisle by the straps, one side and the other in turn, and clear of the doors
+    for (let j = 0, x = a + .5; x < b - .3; j++, x += .95) out!.push({ x, y: (j % 2 ? 1 : -1) * Math.min(.34, Wi - 1.05), turn: (j % 2 ? 1 : -1) * Math.PI / 2, sit: false });
+  });
+  for (const d of doors) for (const [dx, dy, t] of [[-hw + .12, .3, 0], [hw - .12, -.3, Math.PI]] as const) out.push({ x: d + dx, y: dy, turn: t, sit: false });
+  out = out.filter((q) => q.x > minX + .2 && q.x < maxX - .2); placed.set(key, out); return out;
+}
+
 /** Composite walkable space combining a station (if loaded) and all nearby trains. */
 export class TrainSpace implements Space {
   base: Space | null;

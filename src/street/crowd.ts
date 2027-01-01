@@ -54,7 +54,7 @@ export class Crowd {
   // --- people
   private add(state: number, x: number, y: number): number {
     const i = this.free.pop(); if (i === undefined) return -1; this.state[i] = state; this.x[i] = x; this.y[i] = y; this.z[i] = this.ground(x, y) + .06; this.stride[i] = this.random() * 6.28; this.age[i] = 0; this.pose[i] = WALK; this.link[i] = this.stop[i] = -1; this.slot[i] = -1; this.wait[i] = 0;
-    const [look, speed] = someone(() => this.random()); this.look[i] = look; this.speed[i] = speed; this.side[i] = (this.random() - .5) * 1.1; this.turn[i] = this.random() * 6.28; this.count++; return i;
+    const [look, speed] = someone(() => this.random()); this.look[i] = look; this.speed[i] = speed; this.side[i] = (this.random() - .5) * .9; this.turn[i] = this.random() * 6.28; this.count++; return i;
   }
   private remove(i: number) { if (this.slot[i]! >= 0) { const s = this.nearStops.get(this.stop[i]!); if (s) s[this.slot[i]!] = -1; } this.state[i] = FREE; this.count--; this.free.push(i); }
   private p = [0, 0, 0];
@@ -67,12 +67,12 @@ export class Crowd {
 
   // --- at a stop
   /** Places to wait at a stop: six on the two seats where it has a roof, the rest standing. */
-  private place(s: Stop, slot: number): [number, number, number] { const u = slot < 6 && s.roof ? [-3.6, -2.9, -2.2, -.6, .1, .8][slot]! : [2.2, 3.1, -1.6, 4, -4.4, 1.5, 5, -5.3, 2.7, 3.6, -3.4, -.4][slot % 12]!, v = slot < 6 && s.roof ? .62 : [-.35, .25, -.5, -.1, .1, -.6][slot % 6]!; return [s.x + s.dx * u - s.dy * v, s.y + s.dy * u + s.dx * v, Math.atan2(-s.dx, s.dy)]; }
-  /** The pavement nearest a stop: which run, and how far along it. */
+  private place(s: Stop, slot: number): [number, number, number] { const u = slot < 6 && s.roof ? [-3.6, -2.9, -2.2, -.6, .1, .8][slot]! : [2.2, 3.1, -1.6, 4, -4.4, 1.5, 5, -5.3, 2.7, 3.6, -3.4, -.4][slot % 12]!, v = slot < 6 && s.roof ? .62 : [.25, .85, .1, .5, .7, 0][slot % 6]! + s.back; return [s.x + s.dx * u - s.dy * v, s.y + s.dy * u + s.dx * v, Math.atan2(-s.dx, s.dy)]; }
+  /** The pavement nearest a stop, on its own side of the road: which run, and how far along it. */
   private beside(k: number): [number, number] | null {
     let c = this.corner.get(k); if (c !== undefined) return c; const s = this.life.stops[k]!, w = this.life.walks; let best = 14; c = null;
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const r of this.cells.get(this.key(s.x + i * CELL, s.y + j * CELL)) ?? []) for (let a = w.first[r]!; a < w.first[r + 1]! - 1; a++) {
-      const l = w.s[a + 1]! - w.s[a]! || 1, dx = (w.x[a + 1]! - w.x[a]!) / l, dy = (w.y[a + 1]! - w.y[a]!) / l, t = Math.max(0, Math.min(l, (s.x - w.x[a]!) * dx + (s.y - w.y[a]!) * dy)), d = Math.hypot(w.x[a]! + dx * t - s.x, w.y[a]! + dy * t - s.y); if (d < best) { best = d; c = [r, w.s[a]! + t]; }
+      const l = w.s[a + 1]! - w.s[a]! || 1, dx = (w.x[a + 1]! - w.x[a]!) / l, dy = (w.y[a + 1]! - w.y[a]!) / l, t = Math.max(0, Math.min(l, (s.x - w.x[a]!) * dx + (s.y - w.y[a]!) * dy)), ux = w.x[a]! + dx * t - s.x, uy = w.y[a]! + dy * t - s.y, d = Math.hypot(ux, uy); if (ux * s.dy - uy * s.dx > 2) continue; if (d < best) { best = d; c = [r, w.s[a]! + t]; }
     }
     this.corner.set(k, c); return c;
   }
@@ -148,7 +148,7 @@ export class Crowd {
   /** At the end of a pavement: choose a way on, or turn back. */
   private onward(i: number, r: number, end: 0 | 1) {
     const w = this.life.walks, a = w.linkAt[2 * r + end]!, b = w.linkAt[2 * r + end + 1]!; let sum = 0, pick = -1;
-    for (let l = a; l < b; l++) { const f = (w.kind[l]! > 1 ? .45 : w.kind[l] ? .8 : 1) * (this.active.has(w.to[l]!) ? 1 : .15) * (.3 + w.busy[w.to[l]!]! / 60); sum += f; if (this.random() * sum < f) pick = l; }
+    for (let l = a; l < b; l++) { const f = (w.kind[l]! > 1 ? .35 : w.kind[l] ? .5 : 1) * (this.active.has(w.to[l]!) ? 1 : .15) * (.3 + w.busy[w.to[l]!]! / 60); sum += f; if (this.random() * sum < f) pick = l; }
     if (pick < 0 || this.random() < .04) { this.way[i] = -this.way[i]!; this.side[i] = -this.side[i]!; return; }
     const to = w.to[pick]!, e = w.end[pick]! ? w.long[to]! : 0; this.at(to, e, this.side[i]! * (w.end[pick] ? -1 : 1)); this.gx[i] = this.p[0]!; this.gy[i] = this.p[1]!; this.link[i] = pick; this.state[i] = w.kind[pick]! > 1 ? HELD : BETWEEN;
   }

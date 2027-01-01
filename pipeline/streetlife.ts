@@ -5,27 +5,24 @@
  *
  * Bus stops are LTA's: walkways.py has built each into the tiles, so they are read back from there and tied to the lane whose kerb they stand at.
  * Pavements are not surveyed. They run beside the roads that traffic uses, just past the kerb, wherever the map has open ground there: not through buildings,
- * water, other roads or rails. How busy each is goes by what stands next to it. Writes life.bin and its checksum in the manifest.
+ * water, other roads, rails or the middle of a divided road. A street is crossed only where a crossing is painted, or, for a small one, at its mouth. How busy each is goes by what stands next to it. Writes life.bin and its checksum in the manifest.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
-import { decodeTile, KINDS, type Manifest } from '../src/engine/format.ts';
+import { KINDS, type Manifest } from '../src/engine/format.ts';
 import { Terrain } from '../src/land/terrain.ts';
+import { CROSSING, footing, LANE, OPEN, ROAD, SHUT, type Strip } from './footing.ts';
 import { LIFE_MAGIC } from '../src/street/life.ts';
 import { decode, type Net } from '../src/street/traffic.ts';
 
 const SIGN = 44, CANOPY = 38, STEP = 4;
-/** What covers a square metre of ground, for someone on foot. */
-const OPEN = 0, ROAD = 1, SHUT = 2;
-/** Ground that nobody walks on: water, pools, ponds, creeks, runways, rails. */
-const NEVER = new Set([11, 12, 13, 14, 20, 23, 24]), ROADS = new Set([16, 17, 18, 19]);
-const TILE = 1000;
+/** How far to either side of a pavement's line its walkers may be, elbows included (m). */
+const SPREAD = .65;
 
 interface Sign { x: number; y: number; z: number; dx: number; dy: number }
-interface Side { e: number; left: 1 | -1; pts: [number, number][]; ok: Uint8Array[]; off: number[] }
-export interface Stop { x: number; y: number; z: number; road: number; s: number; roof: boolean; dx: number; dy: number }
+export interface Stop { x: number; y: number; z: number; road: number; s: number; roof: boolean; dx: number; dy: number; back: number }
 export interface Run { pts: [number, number][]; busy: number; e: number; links: { run: number; end: 0 | 1; kind: number; lamp: number }[][] }
 
 const gz = (f: string) => new Uint8Array(zlib.gunzipSync(fs.readFileSync(f)));
@@ -44,45 +41,16 @@ class Near<T> {
   *about(x: number, y: number, r: number) { for (let i = Math.floor((x - r) / this.size); i <= (x + r) / this.size; i++) for (let j = Math.floor((y - r) / this.size); j <= (y + r) / this.size; j++) yield* this.at.get(i * 65536 + j) ?? []; }
 }
 
-function fillTri(g: Uint8Array, v: number, t: number[], ox: number, oy: number) {
-  const x = [t[0]! - ox, t[2]! - ox, t[4]! - ox] as const, y = [t[1]! - oy, t[3]! - oy, t[5]! - oy] as const, y0 = Math.max(0, Math.ceil(Math.min(...y) - .5)), y1 = Math.min(TILE - 1, Math.floor(Math.max(...y) - .5));
-  for (let j = y0; j <= y1; j++) {
-    const cy = j + .5; let a = 1e9, b = -1e9; for (let k = 0; k < 3; k++) { const q = (k + 1) % 3, p0 = y[k]!, p1 = y[q]!; if (p0 === p1 || cy < Math.min(p0, p1) || cy > Math.max(p0, p1)) continue; const u = x[k]! + (x[q]! - x[k]!) * (cy - p0) / (p1 - p0); a = Math.min(a, u); b = Math.max(b, u); }
-    for (let i = Math.max(0, Math.ceil(a - .5)), e = Math.min(TILE - 1, Math.floor(b - .5)); i <= e; i++) { const k = j * TILE + i; if (g[k]! < v) g[k] = v; }
-  }
-}
-
 export function streetlife(dir: string) {
   const t0 = performance.now(), m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Manifest, net = decode(gz(path.join(dir, 'traffic.bin'))), land = new Terrain(m, gz(path.join(dir, 'terrain.bin')));
-  // both sides of every street on the ground, at a few distances from the kerb
-  const OFF = [1.4, 2.1, 3, 4.2], sides: Side[] = [];
-  for (let e = 0; e < net.roads; e++) {
-    if (net.still[e] || net.cls[e] === 2 || net.length[e]! < 14) continue; const n = Math.max(2, Math.round(net.length[e]! / STEP)), at = Array.from({ length: n + 1 }, (_, i) => along(net, e, net.length[e]! * i / n));
-    const flat = at.map(([x, y, z]) => Math.abs(z - land.at(x, y)) < 1.1); if (flat.filter(Boolean).length < flat.length * .5) continue;
-    for (const left of (net.oneway[e] && net.cls[e] ? [1] : [1, -1]) as (1 | -1)[]) sides.push({ e, left, pts: at.map(([x, y]) => [x, y]), off: at.map((_, i) => flat[i] ? 1 : 0), ok: OFF.map(() => new Uint8Array(n + 1)) });
-  }
-  const spot = (s: Side, i: number, o: number): [number, number] => { const n = s.pts.length - 1, [x, y, , dx, dy] = along(net, s.e, net.length[s.e]! * i / n), d = (net.half[s.e]! + OFF[o]!) * s.left; return [x - dy * d, y + dx * d]; };
-  const wants = new Map<string, [Uint8Array, number, number, number][]>(), key = (x: number, y: number) => `${Math.floor((x - m.x0) / TILE)}_${Math.floor((y - m.y0) / TILE)}`;
-  for (const s of sides) for (let o = 0; o < OFF.length; o++) for (let i = 0; i < s.pts.length; i++) { const [x, y] = spot(s, i, o), k = key(x, y), l = wants.get(k), v = [s.ok[o]!, i, x, y] as [Uint8Array, number, number, number]; if (l) l.push(v); else wants.set(k, [v]); }
-
-  // what covers the ground, tile by tile; bus stop signs and roofs; and what sort of place it is
-  const signs: Sign[] = [], roofs: [number, number][] = [], pull = new Near<[number, number, number]>(120), ground = new Map<string, Uint8Array>();
-  const levels = (id: string, gzs: number[]) => gzs.flatMap((g, k) => g ? [decodeTile(gz(path.join(dir, `${id}.${k}.bin`)))] : []);
-  const spill = new Map<string, number[][]>();      // buildings are filed under the tile that holds their middle, so some reach over its edge
-  const city = new Map(m.tiles.filter((t) => t.sg).map((t) => [t.id, t]));
-  for (const info of city.values()) {
-    const [ti, tj] = info.id.split('_').map(Number) as [number, number], cx = m.x0 + ti * TILE, cy = m.y0 + tj * TILE, ox = cx - 512, oy = cy - 512, g = new Uint8Array(TILE * TILE); ground.set(info.id, g);
-    const px = (v: number) => (v & 0xffff) / 32 + ox, py = (v: number) => (v >>> 16) / 32 + oy, z = (v: number) => v / 100 - 60, small = new Map<string, number[][]>();
-    const parts = levels(info.id, info.gz), recs = parts[0]!.buildings;
+  // what covers the ground, bus stop signs and roofs, and what sort of place it is
+  const signs: Sign[] = [], roofs: [number, number][] = [], pull = new Near<[number, number, number]>(120);
+  const foot = footing(dir, m, land, (info, parts, ox, oy) => {
+    const px = (v: number) => (v & 0xffff) / 32 + ox, py = (v: number) => (v >>> 16) / 32 + oy, z = (v: number) => v / 100 - 60, small = new Map<string, number[][]>(), recs = parts[0]!.buildings;
     for (const t of parts) {
-      const q = t.prims[2]; for (let i = 0; i < q.length; i += 6) { const mat = q[i + 4]! >>> 16, v = NEVER.has(mat) ? SHUT : ROADS.has(mat) ? ROAD : 0; if (v) fillTri(g, v, [px(q[i]!), py(q[i]!), px(q[i + 1]!), py(q[i + 1]!), px(q[i + 2]!), py(q[i + 2]!)], cx, cy); }
       const r = t.prims[1]; for (let i = 0; i < r.length; i += 6) {
-        const mat = r[i + 4]! >>> 16, p = [px(r[i]!), py(r[i]!), z(r[i + 3]! & 0xffff), px(r[i + 1]!), py(r[i + 1]!), z(r[i + 3]! >>> 16), px(r[i + 2]!), py(r[i + 2]!), z(r[i + 4]! & 0xffff)];
-        if (mat === 0) {
-          const rec = r[i + 5]! * 4, kind = KINDS[recs[rec]! >>> 24 & 15], base = (recs[rec + 3]! >>> 16) / 10 - 60, low = Math.min(p[2]!, p[5]!, p[8]!); if (kind === 'Structure' && low > land.at(p[0]!, p[1]!) + 2.4 || base > land.at(p[0]!, p[1]!) + 2.5 || low < land.at(p[0]!, p[1]!) + .5) continue;
-          const flat = [p[0]!, p[1]!, p[3]!, p[4]!, p[6]!, p[7]!]; fillTri(g, SHUT, flat, cx, cy);
-          if (Math.min(flat[0]!, flat[2]!, flat[4]!) < cx || Math.max(flat[0]!, flat[2]!, flat[4]!) > cx + TILE || Math.min(flat[1]!, flat[3]!, flat[5]!) < cy || Math.max(flat[1]!, flat[3]!, flat[5]!) > cy + TILE) for (const id of new Set([0, 2, 4].map((k) => key(flat[k]!, flat[k + 1]!)))) if (id !== info.id) { const l = spill.get(id); if (l) l.push(flat); else spill.set(id, [flat]); }
-        } else if (mat === SIGN && Math.max(p[0]!, p[3]!, p[6]!) - Math.min(p[0]!, p[3]!, p[6]!) < .75 && Math.max(p[1]!, p[4]!, p[7]!) - Math.min(p[1]!, p[4]!, p[7]!) < .75) { const k = `${Math.round((p[0]! + p[3]! + p[6]!) / 3 / 2)},${Math.round((p[1]! + p[4]! + p[7]!) / 3 / 2)}`, l = small.get(k); if (l) l.push(p); else small.set(k, [p]); }
+        const mat = r[i + 4]! >>> 16; if (mat !== SIGN && mat !== CANOPY) continue; const p = [px(r[i]!), py(r[i]!), z(r[i + 3]! & 0xffff), px(r[i + 1]!), py(r[i + 1]!), z(r[i + 3]! >>> 16), px(r[i + 2]!), py(r[i + 2]!), z(r[i + 4]! & 0xffff)];
+        if (mat === SIGN && Math.max(p[0]!, p[3]!, p[6]!) - Math.min(p[0]!, p[3]!, p[6]!) < .75 && Math.max(p[1]!, p[4]!, p[7]!) - Math.min(p[1]!, p[4]!, p[7]!) < .75) { const k = `${Math.round((p[0]! + p[3]! + p[6]!) / 3 / 2)},${Math.round((p[1]! + p[4]! + p[7]!) / 3 / 2)}`, l = small.get(k); if (l) l.push(p); else small.set(k, [p]); }
         else if (mat === CANOPY) { const l = Math.max(Math.hypot(p[0]! - p[3]!, p[1]! - p[4]!), Math.hypot(p[3]! - p[6]!, p[4]! - p[7]!), Math.hypot(p[6]! - p[0]!, p[7]! - p[1]!)); if (l > 10.6 && l < 11.4) roofs.push([(Math.min(p[0]!, p[3]!, p[6]!) + Math.max(p[0]!, p[3]!, p[6]!)) / 2, (Math.min(p[1]!, p[4]!, p[7]!) + Math.max(p[1]!, p[4]!, p[7]!)) / 2]); }
       }
     }
@@ -95,20 +63,42 @@ export function streetlife(dir: string) {
     const metas: (0 | [string, string, string, string, number, number])[] = info.meta ? JSON.parse(new TextDecoder().decode(gz(path.join(dir, `${info.id}.meta`)))) : [], seen = new Set<number>();
     for (const t of parts) { const w = t.prims[0]; for (let i = 0; i < w.length; i += 4) { const b = w[i + 3]!; if (!b || seen.has(b)) continue; seen.add(b); const kind = KINDS[recs[b * 4]! >>> 24 & 15]!, tall = (recs[b * 4 + 2]! & 0xffff) / 10, named = !!(metas[b] && (metas[b] as string[])[0]);
       const v = kind === 'Commercial' ? 26 + Math.min(tall, 80) * .5 : kind === 'HDB block' ? 13 : kind === 'Residential' ? 7 : kind === 'Civic' || kind === 'Religious' ? 12 : kind === 'Transport' ? 14 : kind === 'Landed house' ? 1.1 : kind === 'Industrial' ? 3 : 2.4; pull.put(px(w[i]!), py(w[i]!), [px(w[i]!), py(w[i]!), v + (named ? 3 : 0)]); } }
-  }
-  for (const [id, list] of spill) { const g = ground.get(id); if (!g) continue; const [i, j] = id.split('_').map(Number) as [number, number]; for (const f of list) fillTri(g, SHUT, f, m.x0 + i * TILE, m.y0 + j * TILE); }
-  const cover = (x: number, y: number) => { const g = ground.get(key(x, y)); return g ? g[Math.floor(y - m.y0) % TILE * TILE + Math.floor(x - m.x0) % TILE]! : SHUT; };
-  /** Room to walk: nothing in the way within arm's reach. */
-  const clear = (x: number, y: number) => { let worst = cover(x, y); for (const [a, b] of [[.7, 0], [-.7, 0], [0, .7], [0, -.7]] as const) if (cover(x + a, y + b) === SHUT) worst = SHUT; return worst; };
-  for (const list of wants.values()) for (const [ok, i, x, y] of list) { const c = clear(x, y); ok[i] = c === OPEN ? 1 : 0; }
+  });
+  const cover = (x: number, y: number) => foot.cover(x, y);
+  /** How much of a straight line lies on a street, on a lane of a car park or block, and on a painted crossing (m); null where it is barred. */
+  const over = (a: readonly [number, number], b: readonly [number, number]) => { const d = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(d / .5)), r = { d, road: 0, lane: 0, painted: 0 }; for (let k = 0; k <= n; k++) { const c = cover(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n); if (c === SHUT) return null; if (c === ROAD) r.road += d / (n + 1); else if (c === LANE) r.lane += d / (n + 1); else if (c === CROSSING) r.painted += d / (n + 1); } return r; };
+  // the middle lines of the roads, to tell which of them a line crosses and which way traffic on one runs
+  const lines = new Near<[number, number]>(40); for (let e = 0; e < net.roads; e++) for (let k = net.first[e]!; k < net.first[e + 1]! - 1; k++) { const x0 = net.px[k]!, y0 = net.py[k]!, x1 = net.px[k + 1]!, y1 = net.py[k + 1]!, n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 40)); for (let q = 0; q < n; q++) lines.put(x0 + (x1 - x0) * (q + .5) / n, y0 + (y1 - y0) * (q + .5) / n, [e, k]); }
+  const crossed = (a: readonly [number, number], b: readonly [number, number]) => {
+    const r = new Map<number, { e: number; x: number; y: number; cos: number; s: number }>(), dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy) || 1;
+    for (const [e, k] of lines.about((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, d / 2 + 41)) {
+      const x0 = net.px[k]!, y0 = net.py[k]!, ex = net.px[k + 1]! - x0, ey = net.py[k + 1]! - y0, q = dx * ey - dy * ex; if (Math.abs(q) < 1e-9) continue; const t = ((x0 - a[0]) * ey - (y0 - a[1]) * ex) / q, u = ((x0 - a[0]) * dy - (y0 - a[1]) * dx) / q;
+      if (t >= 0 && t <= 1 && u >= 0 && u <= 1 && Math.abs(net.pz[k]! - land.at(x0, y0)) < 3) r.set(e, { e, x: a[0] + dx * t, y: a[1] + dy * t, cos: Math.abs(dx * ex + dy * ey) / d / (Math.hypot(ex, ey) || 1), s: net.ps[k]! + u * Math.hypot(ex, ey) });
+    }
+    return [...r.values()];
+  };
+  /** Is this a strip between two streets, such as a median or an island? Looks across it from the kerb of road e, whose side it is on. */
+  const island = (x: number, y: number, nx: number, ny: number, from: number) => {
+    for (let o = .5; o <= 14; o += .5) {
+      const a = x + nx * o, b = y + ny * o, c = cover(a, b); if (c === SHUT) return false; if (c !== ROAD && c !== CROSSING) continue; if (from + o < 11) return true;
+      let best = 9, other = false; for (const [e, k] of lines.about(a + nx * 2, b + ny * 2, 41)) { const ex = net.px[k + 1]! - net.px[k]!, ey = net.py[k + 1]! - net.py[k]!, l = Math.hypot(ex, ey) || 1, t = Math.max(0, Math.min(l, ((a - net.px[k]!) * ex + (b - net.py[k]!) * ey) / l)), u = net.px[k]! + ex / l * t - a, v = net.py[k]! + ey / l * t - b, d = Math.hypot(u, v) - net.half[e]!; if (d < best) { best = d; other = !!net.oneway[e] && net.cls[e]! > 0 && u * ey - v * ex < 0; } }
+      return other;      // the far road's traffic keeps left, so its right-hand side is the middle of a divided road
+    }
+    return false;
+  };
 
-  // pavements: of the distances tried, the one with most room, cut where there is none
-  const runs: Run[] = [];
-  for (const s of sides) {
-    const n = s.pts.length, score = s.ok.map((ok) => ok.reduce((a, v, i) => a + (v && s.off[i] ? 1 : 0), 0)), best = score.reduce((b, v, i) => v > score[b]! + n * .06 ? i : b, 0); let from = -1;
-    for (let i = 0; i <= n; i++) {
-      const good = i < n && s.ok[best]![i]! && s.off[i]!; if (good && from < 0) from = i; if (good || from < 0) continue;
-      if (i - from >= 4) { let pts = Array.from({ length: i - from }, (_, k) => spot(s, from + k, best)); if (s.left < 0) pts.reverse(); runs.push({ pts: thin(pts, .25), busy: 0, e: s.e, links: [[], []] }); } from = -1;
+  // both sides of every street on the ground, tried at a few distances from the kerb. Someone walking a little to either side must have room too
+  const OFF = [1.3, 1.7, 2.2, 2.8, 3.5, 4.3, 5.2], runs: Run[] = []; let medians = 0;
+  for (let e = 0; e < net.roads; e++) {
+    if (net.still[e] || net.cls[e] === 2 || net.length[e]! < 14) continue; const n = Math.max(2, Math.round(net.length[e]! / STEP)), at = Array.from({ length: n + 1 }, (_, i) => along(net, e, net.length[e]! * i / n)), flat = at.map(([x, y, z]) => Math.abs(z - land.at(x, y)) < 1.1); if (flat.filter(Boolean).length < flat.length * .5) continue;
+    for (const left of (net.oneway[e] && net.cls[e] ? [1] : [1, -1]) as (1 | -1)[]) {
+      const spot = (i: number, o: number): [number, number] => { const [x, y, , dx, dy] = along(net, e, net.length[e]! * i / n), d = (net.half[e]! + o) * left; return [x - dy * d, y + dx * d]; };
+      const ok = OFF.map((o) => at.map((_, i) => {
+        if (!flat[i]) return false; for (let q = -.5; q <= .5; q += .125) { const [x, y, , dx, dy] = along(net, e, net.length[e]! * Math.max(0, Math.min(n, i + q)) / n), nx = -dy * left, ny = dx * left, d = net.half[e]! + o; for (const w of [-SPREAD, 0, SPREAD]) if (cover(x + nx * (d + w), y + ny * (d + w)) !== OPEN) return false; if (!q && island(x + nx * d, y + ny * d, nx, ny, o)) { medians++; return false; } }
+        return true;
+      }));
+      const free = at.map(() => true), score = ok.map((l) => l.filter(Boolean).length), rank = OFF.map((_, o) => o).sort((a, b) => score[b]! - score[a]! - (b - a) * n * .03);
+      for (const o of rank) { let from = -1; for (let i = 0; i <= n + 1; i++) { const good = i <= n && free[i]! && ok[o]![i]!; if (good && from < 0) from = i; if (good || from < 0) continue; if (i - from >= 4) { const pts = Array.from({ length: i - from }, (_, k) => spot(from + k, OFF[o]!)); free.fill(false, from, i); if (left < 0) pts.reverse(); runs.push({ pts: thin(pts, .25), busy: 0, e, links: [[], []] }); } from = -1; } }
     }
   }
   // how busy: what stands within 90 m, nearer things counting for more
@@ -117,21 +107,9 @@ export function streetlife(dir: string) {
     r.busy = Math.max(2, Math.min(255, Math.round(v / n * (net.cls[r.e] ? 1.15 : .85) * .9)));
   }
   const quiet = 6, some = runs.filter((r) => r.busy >= quiet); runs.length = 0; runs.push(...some);      // hardly anyone would be seen on the rest
-  // from the end of one to the next: round the corner, over a side road, or over a main road at its lights
-  const ends = new Near<[number, 0 | 1]>(30); runs.forEach((r, i) => { ends.put(...r.pts[0]!, [i, 0]); ends.put(...r.pts.at(-1)!, [i, 1]); });
-  const where = (i: number, end: 0 | 1) => end ? runs[i]!.pts.at(-1)! : runs[i]!.pts[0]!; let lit = 0, plainly = 0;
-  const lights = new Near<number>(60); for (let d = 0; d < 2 * net.roads; d++) if (net.phase[d]) { const e = d >> 1, k = d & 1 ? net.first[e]! : net.first[e + 1]! - 1; lights.put(net.px[k]!, net.py[k]!, d); }
-  runs.forEach((r, i) => { for (const end of [0, 1] as const) {
-    const [x, y] = where(i, end), found: { run: number; end: 0 | 1; kind: number; lamp: number; d: number; way: number }[] = [];
-    for (const [j, o] of ends.about(x, y, 34)) {
-      if (j === i) continue; const [u, v] = where(j, o), d = Math.hypot(u - x, v - y); if (d > 34) continue; let road = 0, shut = false; const n = Math.max(1, Math.ceil(d)); for (let k = 0; k <= n && !shut; k++) { const c = cover(x + (u - x) * k / n, y + (v - y) * k / n); if (c === SHUT) shut = true; else if (c === ROAD) road += d / n; } if (shut) continue;
-      if (road <= 9.5) { found.push({ run: j, end: o, kind: road > 1.5 ? 1 : 0, lamp: 0, d, way: Math.atan2(v - y, u - x) }); continue; }
-      let best = 0, near = 30; for (const q of lights.about((x + u) / 2, (y + v) / 2, 30)) { const e = q >> 1, k = q & 1 ? net.first[e]! : net.first[e + 1]! - 1, sq = Math.abs((net.tx[k]! * (u - x) + net.ty[k]! * (v - y)) / d), w = Math.hypot(net.px[k]! - (x + u) / 2, net.py[k]! - (y + v) / 2); if (sq < .5 && w < near) { near = w; best = q; } }      // the lights of the road that is crossed
-      if (near < 30) found.push({ run: j, end: o, kind: net.phase[best]! + 2, lamp: net.light[net.to[best]!]!, d, way: Math.atan2(v - y, u - x) });
-    }
-    const kept: typeof found = []; for (const f of found.sort((a, b) => a.d - b.d)) if (kept.length < 4 && kept.every((k) => Math.abs(Math.atan2(Math.sin(k.way - f.way), Math.cos(k.way - f.way))) > .5 || k.d < 3 !== f.d < 3)) kept.push(f);
-    r.links[end] = kept.map(({ run, end, kind, lamp }) => ({ run, end, kind, lamp })); for (const k of kept) if (k.kind > 1) lit++; else plainly++;
-  } });
+  const joined = join(runs, foot.strips, net, over, crossed);
+  // a scrap that leads nowhere would have people pacing up and down it
+  const home = runs.map((_, i) => i), top = (i: number): number => home[i] === i ? i : home[i] = top(home[i]!), room = new Map<number, number>(); runs.forEach((r, i) => r.links.flat().forEach((l) => { home[top(i)] = top(l.run); })); runs.forEach((r, i) => room.set(top(i), (room.get(top(i)) ?? 0) + measure(r))); let scraps = 0; runs.forEach((r, i) => { if (r.busy && room.get(top(i))! < 60) { r.busy = 0; scraps++; } });
 
   // bus stops: at the kerb on the left of a lane, facing it
   const roads = new Near<number>(80); for (let e = 0; e < net.roads; e++) if (!net.still[e] && net.length[e]! > 12) for (let u = 0, n = Math.ceil(net.length[e]! / 40); u <= n; u++) { const [x, y] = along(net, e, net.length[e]! * u / n); roads.put(x, y, e); }
@@ -146,21 +124,95 @@ export function streetlife(dir: string) {
       const off = gap + (net.cls[e] === 2 ? 3 : 0) + (net.cls[e] === 0 ? 1.5 : 0); if (!best || off < best.off) best = { d, s: back ? len - u : u, off };
     }
     if (!best) { lost++; continue; }
-    const e = best.d >> 1, back = best.d & 1, [, , , dx, dy] = along(net, e, back ? net.length[e]! - best.s : best.s), g = back ? -1 : 1;
-    stops.push({ x: at[0], y: at[1], z: s.z, road: best.d, s: best.s, roof: !!roof, dx: dx * g, dy: dy * g });
+    const e = best.d >> 1, rev = best.d & 1, [, , , dx, dy] = along(net, e, rev ? net.length[e]! - best.s : best.s), g = rev ? -1 : 1;
+    // those who stand are kept off the road: as far back as it takes, if that is not far
+    let back = 0, least = 1e9; for (let b = 0; b <= 3; b += .5) { let bad = 0; for (let u = -5; u <= 5; u++) for (const v of [b - .1, b + .5, b + 1]) { const c = cover(at[0] + (dx * u - dy * v) * g, at[1] + (dy * u + dx * v) * g); if (c !== OPEN && c !== LANE) bad++; } if (bad < least - .5) { least = bad; back = b; } }
+    stops.push({ x: at[0], y: at[1], z: s.z, road: best.d, s: best.s, roof: !!roof, dx: dx * g, dy: dy * g, back });
   }
+
+  // the check: as rounded for the file, no pavement has its walkers on a street, and nobody is sent over more than a side road where no crossing is painted
+  let wrong = 0, walked = 0, bare = 0; const snap = (p: At): At => [Math.round(p[0] * 4) / 4, Math.round(p[1] * 4) / 4];
+  for (const r of runs) {
+    for (let k = 0; k + 1 < r.pts.length; k++) { const a = snap(r.pts[k]!), b = snap(r.pts[k + 1]!), d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; for (let u = 0; u < d; u += .5) { walked++; for (const w of r.busy ? [-.45, 0, .45] : [0]) if (cover(a[0] + ((b[0] - a[0]) * u - (b[1] - a[1]) * w) / d, a[1] + ((b[1] - a[1]) * u + (b[0] - a[0]) * w) / d) === ROAD) { wrong++; break; } } }
+    for (const end of [0, 1] as const) for (const l of r.links[end]) { const o = over(end ? r.pts.at(-1)! : r.pts[0]!, l.end ? runs[l.run]!.pts.at(-1)! : runs[l.run]!.pts[0]!); if (o && o.road > 11.5) bare++; }
+  }
+  if (wrong > walked * 5e-4 || bare > 40) throw new Error(`people would walk on the road: ${(wrong / 2000).toFixed(1)} km of ${(walked / 2000).toFixed(0)}, and ${bare} ways across without a crossing`);
 
   // --- the file: numbers of runs, points, links and stops, then the columns
   const pts = runs.flatMap((r) => r.pts), links = runs.flatMap((r) => r.links.flatMap((l) => l)), q8 = (v: number) => Math.round(v * 8), q4 = (v: number) => Math.round(v * 4);
   const order = stops.map((_, i) => i).sort((a, b) => stops[a]!.road - stops[b]!.road || stops[a]!.s - stops[b]!.s), S = order.map((i) => stops[i]!);
   const body = cols([runs.map((r) => r.pts.length), runs.map((r) => r.busy), runs.map((r) => r.links[0]!.length | r.links[1]!.length << 3), pts.map((p) => q4(p[0])), pts.map((p) => q4(p[1])), links.map((l) => l.run), links.map((l) => l.end), links.map((l) => l.kind), links.map((l) => l.lamp),
-    S.map((s) => s.road), S.map((s) => q8(s.s)), S.map((s) => q8(s.x)), S.map((s) => q8(s.y)), S.map((s) => Math.round((s.z + 60) * 20)), S.map((s) => Math.round(Math.atan2(s.dy, s.dx) * 1000)), S.map((s) => +s.roof)]);
+    S.map((s) => s.road), S.map((s) => q8(s.s)), S.map((s) => q8(s.x)), S.map((s) => q8(s.y)), S.map((s) => Math.round((s.z + 60) * 20)), S.map((s) => Math.round(Math.atan2(s.dy, s.dx) * 1000)), S.map((s) => +s.roof), S.map((s) => q8(s.back))]);
   const raw = Buffer.concat([Buffer.from(Uint32Array.of(LIFE_MAGIC, runs.length, pts.length, links.length, S.length).buffer), body]), data = zlib.gzipSync(raw, { level: 9 }), file = path.join(dir, 'life.bin'); fs.writeFileSync(file + '.next', data); fs.renameSync(file + '.next', file);
   const now = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Manifest; now.life = (zlib.crc32(raw) >>> 0).toString(16).padStart(8, '0'); fs.writeFileSync(path.join(dir, 'manifest.next'), JSON.stringify(now)); fs.renameSync(path.join(dir, 'manifest.next'), path.join(dir, 'manifest.json'));
-  const km = (r: Run) => r.pts.slice(1).reduce((s, p, i) => s + Math.hypot(p[0] - r.pts[i]![0], p[1] - r.pts[i]![1]), 0) / 1000;
-  return { 'pavement runs': runs.length, km: Math.round(runs.reduce((s, r) => s + km(r), 0)), points: pts.length, 'ways on': plainly, 'over at lights': lit, 'dead ends': runs.reduce((s, r) => s + +!r.links[0]!.length + +!r.links[1]!.length, 0), 'bus stops': S.length, 'with a roof': S.filter((s) => s.roof).length, 'signs not at a road': lost, kB: Math.round(data.length / 1000), seconds: Math.round((performance.now() - t0) / 100) / 10 };
+  const { lit, plainly, mouths, islands, unused } = joined;
+  return { 'pavement runs': runs.length, km: Math.round(runs.reduce((s, r) => s + measure(r), 0) / 1000), points: pts.length, 'crossings with lights': lit, 'without': plainly, 'not reached': unused, islands, 'side roads crossed at their mouth': mouths, 'medians left out': medians, scraps, 'm on the road': wrong / 2, 'ways over bare road': bare, 'dead ends': runs.reduce((s, r) => s + +!r.links[0]!.length + +!r.links[1]!.length, 0), 'bus stops': S.length, 'with a roof': S.filter((s) => s.roof).length, 'signs not at a road': lost, kB: Math.round(data.length / 1000), seconds: Math.round((performance.now() - t0) / 100) / 10 };
 }
 
+type At = [number, number];
+type Over = (a: At, b: At) => { d: number; road: number; lane: number; painted: number } | null;
+type Crossed = (a: At, b: At) => { e: number; x: number; y: number; cos: number; s: number }[];
+/**
+ * Joins the pavements. Each painted crossing gets a short run from the pavement to its kerb at either end, so that people wait there and cross on the paint; where
+ * two meet on an island, one run joins them. Otherwise ends join where the ground between is open, past the entrance of a car park, or over the mouth of a small side road.
+ */
+function join(runs: Run[], strips: Strip[], net: Net, over: Over, crossed: Crossed) {
+  const KERB = .6, kerbs = strips.flatMap((s, i) => { const d = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]), x = (s.b[0] - s.a[0]) / d * KERB, y = (s.b[1] - s.a[1]) / d * KERB; return [{ i, p: [s.a[0] - x, s.a[1] - y] as At }, { i, p: [s.b[0] + x, s.b[1] + y] as At }]; });
+  // where each kerb meets a pavement: the nearest point that can be reached without stepping on the road
+  const line = new Near<[number, number]>(20), total = runs.length; runs.forEach((r, i) => { for (let k = 0; k + 1 < r.pts.length; k++) { const [x0, y0] = r.pts[k]!, [x1, y1] = r.pts[k + 1]!, n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 10) || 1; for (let q = 0; q <= n; q++) line.put(x0 + (x1 - x0) * q / n, y0 + (y1 - y0) * q / n, [i, k]); } });
+  const meet = kerbs.map(({ p }) => {
+    const found = new Map<number, { r: number; k: number; t: number; at: At; d: number }>(); for (const [r, k] of line.about(p[0], p[1], 42)) { const [x0, y0] = runs[r]!.pts[k]!, [x1, y1] = runs[r]!.pts[k + 1]!, dx = x1 - x0, dy = y1 - y0, l = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((p[0] - x0) * dx + (p[1] - y0) * dy) / l)), at: At = [x0 + dx * t, y0 + dy * t], d = Math.hypot(at[0] - p[0], at[1] - p[1]); if (d < 36 && d < (found.get(r)?.d ?? 1e9)) found.set(r, { r, k, t, at, d }); }
+    for (const f of [...found.values()].sort((a, b) => a.d - b.d).slice(0, 14)) { const o = over(p, f.at); if (o && o.road < .8 && o.painted < 2 && o.lane < 6) return f; } return null;
+  });
+  // cut the pavements there. A cut close to an end, or to another, uses that
+  const cuts = new Map<number, { s: number; kerbs: number[] }[]>(), run = (r: Run) => { const s = [0]; for (let k = 1; k < r.pts.length; k++) s.push(s[k - 1]! + Math.hypot(r.pts[k]![0] - r.pts[k - 1]![0], r.pts[k]![1] - r.pts[k - 1]![1])); return s; };
+  meet.forEach((f, i) => { if (!f) return; const S = run(runs[f.r]!), long = S.at(-1)!; let s = S[f.k]! + (S[f.k + 1]! - S[f.k]!) * f.t; if (s < 4) s = 0; if (s > long - 4) s = long; const l = cuts.get(f.r) ?? []; cuts.set(f.r, l); const near = l.find((c) => Math.abs(c.s - s) < 4); if (near) near.kerbs.push(i); else l.push({ s, kerbs: [i] }); });
+  const ends: [number, 0 | 1][][] = kerbs.map(() => []), spot = (i: number, end: 0 | 1): At => end ? runs[i]!.pts.at(-1)! : runs[i]!.pts[0]!, link = (a: [number, 0 | 1], b: [number, 0 | 1], kind: number, lamp = 0) => { const l = runs[a[0]]!.links[a[1]]; if (a[0] !== b[0] && l.length < 7 && !l.some((q) => q.run === b[0] && q.end === b[1])) l.push({ run: b[0], end: b[1], kind, lamp }); }, both = (a: [number, 0 | 1], b: [number, 0 | 1], kind: number, lamp = 0) => { link(a, b, kind, lamp); link(b, a, kind, lamp); };
+  for (const [r, list] of cuts) {
+    const whole = runs[r]!, S = run(whole), long = S.at(-1)!; list.sort((a, b) => a.s - b.s); const inner = list.filter((c) => c.s > 0 && c.s < long), at = [0, ...inner.map((c) => c.s), long], point = (s: number): At => { let k = 0; while (k < S.length - 2 && S[k + 1]! < s) k++; const t = (s - S[k]!) / (S[k + 1]! - S[k]! || 1), p = whole.pts[k]!, q = whole.pts[k + 1]!; return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]; };
+    const pieces = at.slice(1).map((to, i) => ({ pts: [point(at[i]!), ...whole.pts.filter((_, k) => S[k]! > at[i]! + .3 && S[k]! < to - .3), point(to)], busy: whole.busy, e: whole.e, links: [[], []] as Run['links'] })), id = pieces.map((p, i) => { if (!i) { runs[r] = p; return r; } runs.push(p); return runs.length - 1; });
+    for (let i = 1; i < id.length; i++) both([id[i - 1]!, 1], [id[i]!, 0], 0);
+    for (const c of list) { const i = inner.indexOf(c), to: [number, 0 | 1][] = c.s === 0 ? [[id[0]!, 0]] : c.s === long ? [[id.at(-1)!, 1]] : [[id[i]!, 1], [id[i + 1]!, 0]]; for (const k of c.kerbs) ends[k] = to; }
+  }
+  // a short run from there to the kerb; or from kerb to kerb over an island
+  const ramp: ([number, 0 | 1] | null)[] = kerbs.map(() => null), add = (a: At, b: At) => { runs.push({ pts: [a, b], busy: 0, e: -1, links: [[], []] }); return runs.length - 1; };
+  kerbs.forEach((k, i) => { if (!ends[i]!.length) return; const at = spot(...ends[i]![0]!), d = Math.hypot(at[0] - k.p[0], at[1] - k.p[1]); if (d < .5) { const q = kerbs[i ^ 1]!.p, l = Math.hypot(q[0] - k.p[0], q[1] - k.p[1]); at[0] = k.p[0] - (q[0] - k.p[0]) / l * .6; at[1] = k.p[1] - (q[1] - k.p[1]) / l * .6; } const r = add([...at], k.p); ramp[i] = [r, 1]; for (const e of ends[i]!) both([r, 0], e, 0); });
+  // ends that share an island or a corner are joined to one of them, one that meets a pavement if any does
+  const close = new Near<number>(12), set = new Uint8Array(kerbs.length); kerbs.forEach((k, i) => close.put(...k.p, i)); let islands = 0;
+  for (const i of kerbs.map((_, i) => i).sort((a, b) => +!ramp[a] - +!ramp[b])) {
+    if (set[i]) continue; set[i] = 1; const mine: [number, 0 | 1][] = ramp[i] ? [ramp[i]] : [], late = !ramp[i];
+    for (const j of [...new Set(close.about(...kerbs[i]!.p, 9))].sort((a, b) => a - b)) {
+      if (set[j] || ramp[j] || j >> 1 === i >> 1) continue; const a: At = [...kerbs[i]!.p], b: At = [...kerbs[j]!.p], d = Math.hypot(b[0] - a[0], b[1] - a[1]), o = over(a, b); if (d > 9 || !o || o.road > 1) continue; if (d < .6) { a[0] += .4; b[0] -= .4; }
+      const r = add(a, b); set[j] = 1; ramp[j] = [r, 1]; for (const m of mine) both(m, [r, 0], 0); mine.push([r, 0]); islands++;
+    }
+    if (late && mine.length) ramp[i] = mine[0]!;
+  }
+  // over the road on the paint, when its lights say so where it has them
+  const lights = new Near<number>(60); for (let d = 0; d < 2 * net.roads; d++) if (net.phase[d]) { const e = d >> 1, k = d & 1 ? net.first[e]! : net.first[e + 1]! - 1; lights.put(net.px[k]!, net.py[k]!, d); }
+  let lit = 0, plainly = 0, mouths = 0, unused = 0;
+  strips.forEach((s, i) => {
+    const a = ramp[2 * i], b = ramp[2 * i + 1]; if (!a || !b) { unused++; return; } const x = (s.a[0] + s.b[0]) / 2, y = (s.a[1] + s.b[1]) / 2, d = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]); let best = 0, near = 30;
+    if (s.lit) for (const q of lights.about(x, y, 30)) { const e = q >> 1, k = q & 1 ? net.first[e]! : net.first[e + 1]! - 1, sq = Math.abs((net.tx[k]! * (s.b[0] - s.a[0]) + net.ty[k]! * (s.b[1] - s.a[1])) / d), w = Math.hypot(net.px[k]! - x, net.py[k]! - y); if (sq < .5 && w < near) { near = w; best = q; } }      // the lights of the road that is crossed
+    if (near < 30) { lit++; both(a, b, net.phase[best]! + 2, net.light[net.to[best]!]!); } else { plainly++; both(a, b, 1); }
+  });
+  // the ends that are left: round a corner, past a car park's entrance, or over the mouth of a small side road that has no crossing
+  const tips = new Near<[number, 0 | 1]>(30), middle = new Near<At>(30); runs.forEach((r, i) => { if (r.e < 0) return; tips.put(...r.pts[0]!, [i, 0]); tips.put(...r.pts.at(-1)!, [i, 1]); }); for (const s of strips) middle.put((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2, [(s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2]);
+  runs.forEach((r, i) => { if (r.e < 0) return; for (const end of [0, 1] as const) {
+    const at = spot(i, end), found: { to: [number, 0 | 1]; kind: number; d: number; way: number }[] = []; if (r.links[end].some((l) => l.kind === 0 && runs[l.run]!.e === r.e)) continue;
+    for (const [j, o] of tips.about(...at, 30)) {
+      if (j === i) continue; const q = spot(j, o), d = Math.hypot(q[0] - at[0], q[1] - at[1]); if (d > 30) continue; const c = over(at, q); if (!c || c.painted > 1) continue; const way = Math.atan2(q[1] - at[1], q[0] - at[0]);
+      if (c.road < .6) { if (c.lane < 16) found.push({ to: [j, o], kind: c.lane > 1.5 ? 1 : 0, d, way }); continue; }
+      if (c.road > 10.5) continue; const over1 = crossed(at, q), x = over1[0]; if (over1.length !== 1 || !x || net.cls[x.e] || net.half[x.e]! > 4.7 || x.cos > .45 || Math.min(x.s, net.length[x.e]! - x.s) > 20) continue;
+      let paint = false; for (const p of middle.about(x.x, x.y, 18)) if (Math.hypot(p[0] - x.x, p[1] - x.y) < 18) paint = true; if (!paint) found.push({ to: [j, o], kind: 1, d, way });
+    }
+    const kept: typeof found = []; for (const f of found.sort((a, b) => a.d - b.d)) if (kept.length < 4 && kept.every((k) => Math.abs(Math.atan2(Math.sin(k.way - f.way), Math.cos(k.way - f.way))) > .5)) kept.push(f);
+    for (const k of kept) { link([i, end], k.to, k.kind); if (k.kind) mouths++; }
+  } });
+  return { total, lit, plainly, mouths, islands, unused };
+}
+
+/** How long a run is (m). */
+const measure = (r: Run) => r.pts.slice(1).reduce((s, p, i) => s + Math.hypot(p[0] - r.pts[i]![0], p[1] - r.pts[i]![1]), 0);
 /** Leave out points that lie within `far` metres of the line through the rest. */
 function thin(p: [number, number][], far: number): [number, number][] {
   if (p.length < 3) return p; const [a, b] = [p[0]!, p.at(-1)!], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; let best = 0, at = 0;

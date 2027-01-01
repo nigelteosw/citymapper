@@ -5,6 +5,8 @@ import { gunzipSync } from 'node:zlib';
 import { bustle, Crowd, PERSON, REACH, SIT, STATES } from '../../src/street/crowd.ts';
 import { decodeLife } from '../../src/street/life.ts';
 import { BUS, decode, DECKER, Traffic } from '../../src/street/traffic.ts';
+import { footing, ROAD } from '../../pipeline/footing.ts';
+import { Terrain } from '../../src/land/terrain.ts';
 
 const file = (f: string) => new URL(`../../public/city/${f}`, import.meta.url), read = (f: string) => { const raw = fs.readFileSync(file(f)); return new Uint8Array(raw[0] === 0x1f ? gunzipSync(raw) : raw); };
 const skip = !fs.existsSync(file('life.bin')) && 'no life.bin: make it with node pipeline/streetlife.ts';
@@ -52,4 +54,13 @@ test('fewer are about at night and in the rain, and none are kept out of sight',
 test('those nearest are written last, for the finer figures', { skip }, () => {
   const c = new Crowd(life, () => 5, 900, 3); c.hour = 18; for (let k = 0; k < 40; k++) c.step(eye); const out = new Float32Array(900 * PERSON), [n, mid, near] = c.write(out, eye, 90, 160), d = (i: number) => Math.hypot(out[i * PERSON + 5]! - eye.x, out[i * PERSON + 6]! - eye.y, eye.z);
   assert.equal(n, c.count); assert.ok(n > mid && mid > near && near > 0); for (let i = 0; i < n; i++) assert.ok(i >= n - near ? d(i) < 90 : i >= n - mid ? d(i) >= 90 && d(i) < 160 : d(i) >= 160);
+});
+
+test('people keep off the road, but for the crossings and the mouths of side roads', { skip }, () => {
+  const m = JSON.parse(fs.readFileSync(file('manifest.json'), 'utf8')), land = new Terrain(m, read('terrain.bin')), spots = [[30300, 31300], [28400, 31900], [40300, 37200]] as const;
+  const near = new Set(spots.flatMap(([x, y]) => [-1, 0, 1].flatMap((i) => [-1, 0, 1].map((j) => `${Math.floor((x - m.x0) / m.tile) + i}_${Math.floor((y - m.y0) / m.tile) + j}`)))), foot = footing(file('').pathname, { ...m, tiles: m.tiles.filter((t: { id: string }) => near.has(t.id)) }, land);
+  const seen = new Map<number, [number, number]>();      // what they are doing: how many were seen, and how many of them on a street
+  for (const [x, y] of spots) { const c = new Crowd(life, () => 5, 900, 7); c.hour = 18; for (let k = 0; k < 500; k++) { c.step({ x, y, z: 60, dx: 0, dy: 1, wide: Math.PI }, [], k * .2); if (k % 10 === 0) for (const p of c.list()) { const n = seen.get(p.state) ?? [0, 0]; n[0]++; if (foot.cover(p.x, p.y) === ROAD) n[1]++; seen.set(p.state, n); } } }
+  const share = (s: number) => { const [n, bad] = seen.get(s) ?? [0, 0]; return bad / Math.max(1, n); };
+  assert.ok(seen.get(STATES.WALKING)![0] > 20000); assert.ok(share(STATES.WALKING) < .001, `${share(STATES.WALKING)} of those walking along`); assert.ok(share(STATES.HELD) < .01, 'those held at the lights stand at the kerb'); assert.ok(share(STATES.BETWEEN) < .12, `${share(STATES.BETWEEN)} of those going from one pavement to another`); assert.ok(share(STATES.WAITING) < .1, `${share(STATES.WAITING)} of those at stops`);
 });

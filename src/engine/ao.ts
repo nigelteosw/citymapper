@@ -28,7 +28,9 @@ fn facing(uv: vec2f, p: vec3f, px: vec2f) -> vec3f {
   let r = placeAt(uv + vec2f(px.x, 0.0), zr) - p;
   let d = p - placeAt(uv - vec2f(0.0, px.y), zd);
   let up = placeAt(uv + vec2f(0.0, px.y), zu) - p;
-  return normalize(cross(select(r, l, abs(l.z) < abs(r.z)), select(up, d, abs(d.z) < abs(up.z))));
+  // uv.y grows downward in view space (-Y), so cross(dy, dx) points toward the camera (+Z).
+  let n = normalize(cross(select(up, d, abs(d.z) < abs(up.z)), select(r, l, abs(l.z) < abs(r.z))));
+  return select(n, -n, dot(n, -p) < 0.0);
 }
 
 @compute @workgroup_size(8, 8)

@@ -68,7 +68,8 @@ def write(path, data):
 if __name__ == '__main__':
     m = json.load(open(f'{WORK}/tiles.json')); some = set(sys.argv[1:]); tiles = m['tiles']; done = {}
     if some:
-        done = {t['id']: t for t in json.load(open(f'{WORK}/levels.json'))['tiles']}; tiles = [t for t in tiles if t['id'] in some]
+        base = json.load(open(f'{OUT}/manifest.json')) if os.path.exists(f'{OUT}/manifest.json') else json.load(open(f'{WORK}/levels.json'))
+        done = {t['id']: t for t in base['tiles']}; tiles = [t for t in tiles if t['id'] in some]
     with ProcessPoolExecutor() as ex: done |= {t['id']: t for t in ex.map(split, tiles, chunksize=8)}
     m |= dict(cuts=CUTS, tiles=[done[t['id']] for t in m['tiles']])
     json.dump(m, open(f'{WORK}/levels.json', 'w'))

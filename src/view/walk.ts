@@ -22,12 +22,17 @@ export interface TileWalls { x: number; y: number; key: number; walls: Uint32Arr
 type Seg = [number, number, number, number, number, number, number, number];
 /** Radius of a body; how far off walls are kept to hand; the highest step up, the deepest step down, and headroom (m). */
 const BODY = .6, NEAR = 140, UP = .6, DOWN = 1, HEAD = 1.9;
+/** Metres a second: a brisk walk and a run. How quickly either is reached, in parts of a second. */
+export const WALK = 2.2, RUN = 7; const GAIN = 8, HALT = 14;
 
 /** Street-level movement: keeps the eye out of buildings, sliding along walls it meets, and carries it over bridges, ramps and stairs. */
 export class Walker {
   /** Height of what is underfoot. */
   feet = NaN;
   space: Space | null = null;
+  /** What the stick or the keys ask for: ahead and to the right, each -1 to 1. */
+  wish: [number, number] = [0, 0]; run = false;
+  private pace: [number, number] = [0, 0];
   private near: Seg[] = []; private segs: Seg[] = []; private level = NaN; private at: [number, number, number] = [NaN, NaN, 0];
   private cam: Camera; private tiles: () => TileWalls[]; private ground: (x: number, y: number) => number; private surfaces: Surfaces | null;
   private target: [number, number, number] | null = null; private next: [number, number][] = [];
@@ -120,12 +125,20 @@ export class Walker {
   goTo(x: number, y: number) { this.next = []; this.head(x, y); }
   /** Walk by several points in turn. */
   route([first, ...rest]: [number, number][]) { if (!first) return; this.next = rest; this.head(...first); }
-  private head(x: number, y: number) { const d = Math.hypot(x - this.cam.goal.x, y - this.cam.goal.y); this.target = [x, y, Math.min(45, Math.max(5, d / 1.3))]; }
+  private head(x: number, y: number) { const d = Math.hypot(x - this.cam.goal.x, y - this.cam.goal.y); this.target = [x, y, Math.min(this.run ? 2 * RUN : RUN, Math.max(this.run ? RUN : WALK, d / 5))]; }   // far ones at a run, so that a click down the road is no long wait
   stop() { this.target = null; this.next = []; }
-  /** Advance a click-to-walk; true while under way. */
+  /** Walk as asked by stick or keys, gathering pace and slowing down over a step or so. True while moving. */
+  private stroll(dt: number): boolean {
+    const [f, r] = this.wish, p = this.pace, size = Math.max(1, Math.hypot(f, r)), top = (this.run ? RUN : WALK) / size, k = 1 - Math.exp(-dt * (f || r ? GAIN : HALT));
+    if (!this.cam.walk || this.cam.mount) { p[0] = p[1] = 0; return false; }
+    if (f || r) this.stop(); else if (Math.hypot(p[0], p[1]) < .05) { p[0] = p[1] = 0; return false; }
+    p[0] += (f * top - p[0]) * k; p[1] += (r * top - p[1]) * k;
+    const s = Math.sin(this.cam.goal.yaw), c = Math.cos(this.cam.goal.yaw); this.move((s * p[0] + c * p[1]) * dt, (c * p[0] - s * p[1]) * dt); return true;
+  }
+  /** Move on by dt seconds: by stick or keys, or toward a click; true while under way. */
   tick(dt: number): boolean {
     const c = this.space && this.cam.walk && !this.cam.mount && dt > 0 && !Number.isNaN(this.feet) ? this.space.carry(this.cam.goal.x, this.cam.goal.y, this.feet) : null, rode = !!c && this.move(c[0] * dt, c[1] * dt) > 0;
-    const t = this.target; if (!t) return rode;
+    if (this.stroll(dt)) return true; const t = this.target; if (!t) return rode;
     const g = this.cam.goal, dx = t[0] - g.x, dy = t[1] - g.y, d = Math.hypot(dx, dy), s = Math.min(d, t[2] * dt);
     if (d < .3) { this.target = null; const n = this.next.shift(); if (n) this.head(...n); }
     else if (this.move(dx / d * s, dy / d * s) < s * .15) this.stop();

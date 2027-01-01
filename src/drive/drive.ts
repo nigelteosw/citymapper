@@ -10,6 +10,7 @@ import type { Surfaces } from '../land/surfaces.ts';
 import { CAR, KINDS, type Net, type You } from '../street/traffic.ts';
 import { VEHICLES } from '../street/vehicle-spec.ts';
 import { Mirrors } from './mirrors.ts';
+import { steerBy } from '../view/stick.ts';
 import type { Vehicles } from '../street/vehicles.ts';
 
 /** What can be driven, in the order they are offered: kind, name and paint. */
@@ -57,8 +58,7 @@ export interface Host {
 export class Drive {
   readonly car = new Car(CAR); readonly roads: Roads;
   private h: Host; private mine: Mine; private mirrors: Mirrors; private walls: Obstacles; private pick = 0; private fresh = true; private stop = new AbortController();
-  private keys = new Set<string>(); private pad = { steer: 0, go: 0, gasDown: false, brakeDown: false, gas: 0, brake: 0, leftDown: false, rightDown: false, mode: 'wheel' as 'wheel' | 'buttons' | 'tilt', ang: 0, wheelActive: false, tilt: 0, tiltOn: false, tiltSeen: false }; private steer = 0; private lastGo = 0; private lastHit = 0;
-  private wheelSvg: SVGElement | null = null;
+  private keys = new Set<string>(); private pad = { steer: 0, go: 0, gasDown: false, brakeDown: false, gas: 0, brake: 0, leftDown: false, rightDown: false, mode: 'buttons' as 'buttons' | 'tilt', tilt: 0, tiltOn: false, tiltSeen: false }; private steer = 0; private lastGo = 0; private lastHit = 0;
   private left = 0; private was = { x: 0, y: 0, yaw: 0, front: 0, rear: 0 }; private quiet = 0; private put?: Place;
   /** The camera: from inside or behind; which way it faces; how far it has been turned by hand and when; how far back it is; and shake after a knock. */
   private inside = false; private swing = new Follower(); private nod = new Follower(); private pitch = 0; private look = { yaw: 0, pitch: 0, at: -1e9 }; private back = 1; private shake = 0; private now = 0;
@@ -102,23 +102,13 @@ export class Drive {
   /** Move on by dt seconds and point the camera. */
   advance(dt: number) {
     const c = this.car, k = this.keys, on = (...n: string[]) => +n.some((x) => k.has(x)); this.now += dt;
-    // Progressive touch pedals ("squeeze first, stamp if held") and smooth rotary / button / tilt steering
+    // Progressive touch pedals ("squeeze first, stamp if held") and steering by two buttons or by tilting
     if (this.h.touch) {
-      const p = this.pad, MAXA = 2.0;
+      const p = this.pad;
       p.gas = p.gasDown ? Math.min(1, p.gas + dt * 3.5) : Math.max(0, p.gas - dt * 7);
       p.brake = p.brakeDown ? Math.min(1, p.brake + dt * (p.brake < 0.55 ? 3.5 : 0.95)) : Math.max(0, p.brake - dt * 8);
       p.go = p.gas - p.brake;
-      if (p.mode === 'wheel') {
-        if (!p.wheelActive) p.ang = Math.abs(p.ang) < 0.01 ? 0 : p.ang * Math.exp(-6 * dt);
-        p.steer = Math.sign(p.ang) * Math.pow(Math.abs(p.ang) / MAXA, 1.15);
-        if (this.wheelSvg) this.wheelSvg.style.transform = `rotate(${((p.ang * 180) / Math.PI).toFixed(1)}deg)`;
-      } else if (p.mode === 'buttons') {
-        const t = (p.rightDown ? 1 : 0) - (p.leftDown ? 1 : 0), d = t - p.steer;
-        p.steer += clamp(d, -1, 1) * Math.min(1, dt * (t ? 3.2 : 7));
-        if (!t && Math.abs(p.steer) < 0.01) p.steer = 0;
-      } else {
-        p.steer = Math.abs(p.tilt) < 0.06 ? 0 : p.tilt;
-      }
+      p.steer = p.mode === 'buttons' ? steerBy(p.steer, p.leftDown, p.rightDown, Math.hypot(c.vx, c.vy), dt) : Math.abs(p.tilt) < .06 ? 0 : p.tilt;
     }
     const go = clamp(on('w', 'arrowup') - on('s', 'arrowdown') + this.pad.go, -1, 1), want = clamp(on('d', 'arrowright') - on('a', 'arrowleft') + this.pad.steer, -1, 1); this.steer = want; this.lastGo = go;
     const v = Math.hypot(c.vx, c.vy), s = Math.sin(c.yaw), q = Math.cos(c.yaw), ahead = 4 + v * .4, ready = this.h.arrived(c.x + s * ahead, c.y + q * ahead) && this.walls.ready(c.x, c.y);
@@ -174,10 +164,9 @@ export class Drive {
   // --- what is on the screen
   private panel(): HTMLElement {
     const e = document.createElement('div'), icon = (d: string) => `<svg viewBox="0 0 24 24" width="20" height="20">${d}</svg>`; e.className = 'driving'; e.classList.toggle('touch', this.h.touch);
-    const wheelSvg = `<svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="43" fill="none" stroke="currentColor" stroke-opacity=".22" stroke-width="13.5"/><circle cx="50" cy="50" r="43" fill="none" stroke="currentColor" stroke-width="10"/><path d="M12 47c12-3 20-6 26-10h24c6 4 14 7 26 10v8c-12 0-18 2-23 7l-6 27h-18l-6-27c-5-5-11-7-23-7z" fill="currentColor" fill-opacity=".85"/><circle cx="50" cy="50" r="12" fill="var(--panel)"/><path d="M50 3.5v8" stroke="#ffab2e" stroke-width="5.5" stroke-linecap="round"/></svg>`;
     e.innerHTML = `<div class="dial panel" role="status" aria-label="Speed"><b>0</b><small>km/h</small><i class="limit" title="Speed limit" hidden></i></div>
       <div class="acts panel"><button class="view" title="Change view (C)">${icon('<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/>')}<span>Driver</span></button><button class="swap" title="Change vehicle (V)">${icon('<path d="M4 16v-4l2-5h12l2 5v4zM4 12h16"/><circle cx="7.5" cy="17" r="1.5"/><circle cx="16.5" cy="17" r="1.5"/>')}<span class="kind"></span></button><button class="back" title="Back to the road (R)">${icon('<path d="M4 4v6h6M4.5 10a8 8 0 1 1-.5 4"/>')}<span>Reset</span></button><button class="exit" title="Leave car mode (Esc)">${icon('<path d="M6 6l12 12M18 6L6 18"/>')}<span>Exit</span></button></div>
-      ${this.h.touch ? `<div class="wheel panel" aria-label="Steer">${wheelSvg}<div class="steer-pads" hidden><span class="pad-l" role="button" aria-label="Steer left">${icon('<path d="M15 6l-6 6 6 6"/>')}</span><span class="pad-r" role="button" aria-label="Steer right">${icon('<path d="M9 6l6 6-6 6"/>')}</span></div><span class="steer-mode" role="button" title="Switch steering mode">Wheel</span></div><div class="pedals"><button class="panel brake">Brake</button><button class="panel gas">Go</button></div>` : ''}`;
+      ${this.h.touch ? `<button class="tilt panel" aria-pressed="false" title="Steer by tilting the phone">Tilt</button><div class="steer"><button class="panel left" aria-label="Steer left">${icon('<path d="M15 5l-7 7 7 7"/>')}</button><button class="panel right" aria-label="Steer right">${icon('<path d="M9 5l7 7-7 7"/>')}</button></div><div class="pedals"><button class="panel brake">Brake</button><button class="panel gas">Go</button></div>` : ''}`;
     document.body.append(e); document.body.classList.add('drive'); return e;
   }
   private bind() {
@@ -188,39 +177,23 @@ export class Drive {
       const k = e.key.toLowerCase(); if (e.metaKey || e.ctrlKey || e.altKey || typing(e)) return;
       if (KEYS.has(k)) { e.preventDefault(); this.keys.add(k); this.h.wake(); } else if (!e.repeat && k === 'c') this.turnView(); else if (!e.repeat && k === 'v') this.choose(this.pick + 1); else if (!e.repeat && k === 'r') this.reset();
     }, { signal });
-    addEventListener('keyup', (e: KeyboardEvent) => { this.keys.delete(e.key.toLowerCase()); }, { signal }); const drop = () => { this.keys.clear(); this.pad.go = this.pad.steer = this.pad.gas = this.pad.brake = 0; this.pad.gasDown = this.pad.brakeDown = this.pad.leftDown = this.pad.rightDown = this.pad.wheelActive = false; }; addEventListener('blur', drop, { signal }); document.addEventListener('visibilitychange', drop, { signal });
+    addEventListener('keyup', (e: KeyboardEvent) => { this.keys.delete(e.key.toLowerCase()); }, { signal }); const drop = () => { this.keys.clear(); this.pad.go = this.pad.steer = this.pad.gas = this.pad.brake = 0; this.pad.gasDown = this.pad.brakeDown = this.pad.leftDown = this.pad.rightDown = false; }; addEventListener('blur', drop, { signal }); document.addEventListener('visibilitychange', drop, { signal });
     if (!this.h.touch) return;
-    const wheel = this.hud.querySelector<HTMLElement>('.wheel')!, svg = wheel.querySelector<SVGElement>('svg')!, pads = wheel.querySelector<HTMLElement>('.steer-pads')!, modeEl = wheel.querySelector<HTMLElement>('.steer-mode')!;
-    this.wheelSvg = svg;
-    const MAXA = 2.0, wrapA = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
-    let wid = -1, lastA = 0, lx0 = 0, cx = 0, cy = 0, rad = 1;
-    wheel.addEventListener('pointerdown', (e) => {
-      if (this.pad.mode !== 'wheel' || (e.target as HTMLElement).closest('.steer-mode')) return;
-      if (wid >= 0) return;
-      wid = e.pointerId; this.pad.wheelActive = true; wheel.setPointerCapture(wid);
-      const r = wheel.getBoundingClientRect(); cx = r.x + r.width / 2; cy = r.y + r.height / 2; rad = Math.min(r.width, r.height) / 2;
-      lastA = Math.atan2(e.clientY - cy, e.clientX - cx); lx0 = e.clientX; this.h.wake();
-    }, { signal });
-    wheel.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== wid || this.pad.mode !== 'wheel') return;
-      const a = Math.atan2(e.clientY - cy, e.clientX - cx);
-      const far = Math.hypot(e.clientX - cx, e.clientY - cy) > rad * 0.35;
-      // Near the hub, atan2 jumps erratically, so switch seamlessly to horizontal drag there
-      this.pad.ang = clamp(this.pad.ang + (far ? wrapA(a - lastA) : ((e.clientX - lx0) / rad) * 1.4), -MAXA, MAXA);
-      lastA = a; lx0 = e.clientX; this.h.wake();
-    }, { signal });
-    for (const n of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) wheel.addEventListener(n, (e) => { if ((e as PointerEvent).pointerId === wid) { wid = -1; this.pad.wheelActive = false; } }, { signal });
-
-    // Button steering pads
-    const bindPad = (sel: string, set: (v: boolean) => void) => {
-      const el = pads.querySelector<HTMLElement>(sel)!;
-      el.addEventListener('pointerdown', (e) => { e.stopPropagation(); el.setPointerCapture(e.pointerId); el.classList.add('down'); set(true); this.h.wake(); }, { signal });
-      for (const u of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) el.addEventListener(u, () => { el.classList.remove('down'); set(false); }, { signal });
+    /** Two buttons side by side as one surface, so that a thumb can rock or slide from one to the other. A finger that wanders off still holds the nearer one. */
+    const pair = (box: string, first: string, second: string, set: (a: boolean, b: boolean) => void) => {
+      const el = this.hud.querySelector<HTMLElement>(box)!, [p, q] = [first, second].map((s) => el.querySelector<HTMLElement>(s)!) as [HTMLElement, HTMLElement], on = new Map<number, number>();
+      const tell = () => { const held = [...on.values()], a = held.includes(0), b = held.includes(1); p.classList.toggle('down', a); q.classList.toggle('down', b); set(a, b); this.h.wake(); };
+      const side = (e: PointerEvent) => { const i = p.getBoundingClientRect().right, j = q.getBoundingClientRect().left; on.set(e.pointerId, +(e.clientX > (i + j) / 2)); tell(); };
+      el.addEventListener('pointerdown', (e) => { try { el.setPointerCapture(e.pointerId); } catch { /* already lifted */ } side(e); }, { signal });
+      el.addEventListener('pointermove', (e) => { if (on.has(e.pointerId)) side(e); }, { signal });
+      for (const n of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) el.addEventListener(n, (e) => { if (on.delete(e.pointerId)) tell(); }, { signal });
+      el.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false, signal });   // or Safari takes a swipe from the edge as Back
+      return () => { on.clear(); tell(); };
     };
-    bindPad('.pad-l', (v) => { this.pad.leftDown = v; });
-    bindPad('.pad-r', (v) => { this.pad.rightDown = v; });
+    const freeSteer = pair('.steer', '.left', '.right', (a, b) => { this.pad.leftDown = a; this.pad.rightDown = b; }), freePedals = pair('.pedals', '.brake', '.gas', (a, b) => { this.pad.brakeDown = a; this.pad.gasDown = b; });
+    addEventListener('blur', () => { freeSteer(); freePedals(); }, { signal });
 
-    // Tilt steering with 1.5 s fallback to wheel if deviceorientation never fires
+    // Tilt steering with 1.5 s fallback to the buttons if deviceorientation never fires
     const onTilt = (e: DeviceOrientationEvent) => {
       if (e.beta === null && e.gamma === null) return;
       this.pad.tiltSeen = true;
@@ -229,12 +202,9 @@ export class Drive {
       this.pad.tilt = clamp((v ?? 0) / 26, -1, 1);
       this.h.wake();
     };
-    const setMode = (m: 'wheel' | 'buttons' | 'tilt') => {
-      this.pad.mode = m; this.pad.ang = this.pad.steer = this.pad.tilt = 0; this.pad.leftDown = this.pad.rightDown = this.pad.wheelActive = false;
-      svg.style.display = m === 'wheel' ? '' : 'none';
-      pads.hidden = m !== 'buttons';
-      modeEl.textContent = m === 'wheel' ? 'Wheel' : m === 'buttons' ? 'Btns' : 'Tilt';
-      wheel.dataset.mode = m;
+    const tiltBtn = this.hud.querySelector<HTMLElement>('.tilt')!, steerBox = this.hud.querySelector<HTMLElement>('.steer')!;
+    const setMode = (m: 'buttons' | 'tilt') => {
+      this.pad.mode = m; this.pad.steer = this.pad.tilt = 0; freeSteer(); steerBox.hidden = m === 'tilt'; tiltBtn.setAttribute('aria-pressed', String(m === 'tilt'));
       if (this.pad.tiltOn && m !== 'tilt') { removeEventListener('deviceorientation', onTilt); this.pad.tiltOn = false; }
       if (m === 'tilt' && !this.pad.tiltOn) {
         this.pad.tiltOn = true; this.pad.tiltSeen = false;
@@ -242,28 +212,18 @@ export class Drive {
         Promise.resolve(D.requestPermission?.() ?? 'granted').then((res) => {
           if (res === 'granted' && this.pad.tiltOn) {
             addEventListener('deviceorientation', onTilt, { signal });
-            setTimeout(() => { if (this.pad.tiltOn && !this.pad.tiltSeen) setMode('wheel'); }, 1500);
-          } else if (this.pad.tiltOn) setMode('wheel');
-        }, () => setMode('wheel'));
+            setTimeout(() => { if (this.pad.tiltOn && !this.pad.tiltSeen) setMode('buttons'); }, 1500);
+          } else if (this.pad.tiltOn) setMode('buttons');
+        }, () => setMode('buttons'));
       }
     };
-    modeEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); }, { signal });
-    modeEl.addEventListener('click', (e) => { e.stopPropagation(); const order = ['wheel', 'buttons', 'tilt'] as const; setMode(order[(order.indexOf(this.pad.mode) + 1) % 3]!); }, { signal });
-
-    // Progressive gas & brake pedals
-    const bindPedal = (sel: string, set: (v: boolean) => void) => {
-      const b = this.hud.querySelector<HTMLElement>(sel)!;
-      b.addEventListener('pointerdown', (e) => { b.setPointerCapture(e.pointerId); b.classList.add('down'); set(true); this.h.wake(); }, { signal });
-      for (const u of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) b.addEventListener(u, () => { b.classList.remove('down'); set(false); }, { signal });
-    };
-    bindPedal('.gas', (v) => { this.pad.gasDown = v; });
-    bindPedal('.brake', (v) => { this.pad.brakeDown = v; });
+    tiltBtn.addEventListener('click', () => setMode(this.pad.mode === 'tilt' ? 'buttons' : 'tilt'), { signal });
     this.hud.addEventListener('contextmenu', (e) => e.preventDefault(), { signal });
   }
   private show(v: number, ready: boolean) {
     const c = this.car, on = this.roads.nearest(c.x, c.y, 14, c.z), kmh = on && on.away < this.h.net.half[on.road]! + 2 ? this.h.net.kmh[on.road]! : 0, text = `${Math.round(v * 3.6)}|${kmh}|${ready}`; if (text === this.shown) return; const was = this.shown.split('|'); this.shown = text;
     this.hud.querySelector('b')!.textContent = String(Math.round(v * 3.6)); const sign = this.hud.querySelector<HTMLElement>('.limit')!; if (kmh) sign.textContent = String(kmh); sign.hidden = !kmh; sign.classList.toggle('fast', v * 3.6 > kmh + 5);
-    if (was[2] !== String(ready)) this.h.say(ready ? '' : 'Loading the road ahead…', 0);
+    if (was[2] !== String(ready) && (was[2] || !ready)) this.h.say(ready ? '' : 'Loading the road ahead…', 0);
   }
   destroy() {
     this.stop.abort(); this.hud.remove(); document.body.classList.remove('drive'); const { r, cam } = this.h; r.whole = false;

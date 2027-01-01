@@ -3,22 +3,19 @@
 .dial { position: absolute; left: 50%; bottom: calc(var(--foot) + 72px); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; height: 60px; padding: 0 14px 0 18px; font-variant-numeric: tabular-nums; }
 .dial b { font-size: 34px; line-height: 1; font-weight: 700; min-width: 62px; text-align: right; } .dial small { color: var(--soft); font-size: 13px; align-self: flex-end; margin-bottom: 12px; }
 .limit { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; border: 5px solid #d3202a; background: #fff; color: #111; font: 700 16px/1 'Hanken Grotesk', sans-serif; margin-left: 4px; } .limit.fast { background: #d3202a; color: #fff; }
-.acts { position: absolute; right: var(--gap); bottom: calc(var(--foot) + 72px); display: flex; gap: 2px; padding: 4px; } .acts button { height: 52px; min-width: 62px; padding: 0 8px; font-size: 12px; align-content: center; gap: 3px; white-space: nowrap; }
+.acts { position: absolute; right: var(--right); bottom: calc(var(--foot) + 72px); display: flex; gap: 2px; padding: 4px; } .acts button { height: 52px; min-width: 62px; padding: 0 8px; font-size: 12px; align-content: center; gap: 3px; white-space: nowrap; }
 body.drive #gl { outline: none; } body.drive :is(.nav .panel, #labels, #walk, #strip, #legend) { display: none; } body.drive #hint { bottom: calc(var(--foot) + 144px); } #drive[aria-pressed=true] { background: var(--ink); color: var(--panel); }
 
-.wheel { position: absolute; left: var(--gap); bottom: var(--foot); width: 136px; height: 136px; border-radius: 50%; display: grid; place-items: center; touch-action: none; color: var(--ink); opacity: .9; -webkit-user-select: none; user-select: none; }
-.wheel svg { width: 118px; height: 118px; pointer-events: none; }
-.wheel[data-mode=buttons] { width: 172px; height: 84px; border-radius: 18px; }
-.wheel[data-mode=tilt] { width: 96px; height: 52px; border-radius: 14px; }
-.steer-pads { display: flex; gap: 10px; width: 100%; height: 100%; padding: 6px; }
-.steer-pads span { flex: 1; display: grid; place-items: center; border-radius: 12px; background: rgba(128,128,128,.16); }
-.steer-pads span.down { background: var(--accent); color: var(--on-accent); }
-.steer-mode { position: absolute; top: -12px; right: -6px; padding: 3px 8px; border-radius: 10px; font: 700 10px/1.2 'Hanken Grotesk', sans-serif; background: var(--panel); color: var(--soft); border: 1px solid rgba(128,128,128,.25); }
-.pedals { position: absolute; right: var(--gap); bottom: var(--foot); display: flex; gap: 10px; align-items: flex-end; pointer-events: none !important; } .pedals button { width: 74px; height: 96px; font-size: 15px; font-weight: 700; touch-action: none; opacity: .9; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-.pedals .gas { height: 124px; background: var(--accent); color: var(--on-accent); } .pedals .brake { background: var(--panel); } .pedals .down { filter: brightness(.82); opacity: 1; }
+/* The boxes reach past their buttons, so that a thumb that lands beside one still holds it. */
+.driving :is(.steer, .pedals) { position: absolute; bottom: var(--foot); display: flex; gap: 10px; align-items: flex-end; padding-top: 24px; touch-action: none; -webkit-user-select: none; user-select: none; }
+.steer { left: 0; padding: 0 12px 0 var(--left); } .pedals { right: 0; padding: 0 var(--right) 0 12px; }
+.driving :is(.steer, .pedals) button { pointer-events: none; touch-action: none; font-size: 15px; font-weight: 700; opacity: .9; -webkit-touch-callout: none; }
+.steer button { width: min(82px, 21vw); height: 104px; padding: 0; } .steer svg { width: 40px; height: 40px; stroke-width: 2.6; } .steer .down { background: var(--accent); color: var(--on-accent); opacity: 1; }
+.pedals button { width: min(74px, 20vw); height: 96px; padding: 0; } .pedals .gas { height: 124px; background: var(--accent); color: var(--on-accent); } .pedals .brake { background: var(--panel); } .pedals .down { filter: brightness(.82); opacity: 1; }
+.driving .tilt { position: absolute; left: var(--left); top: calc(var(--top) + 68px); height: 40px; padding: 0 14px; font-size: 13px; } .tilt[aria-pressed=true] { background: var(--ink); color: var(--panel); }
 /* With thumbs on the glass, everything else moves out of their way. */
 body.drive:has(.driving.touch) :is(.search, .time, .tools, .over, #drive) { display: none; } body.drive:has(.driving.touch) #hint { left: 50%; transform: translateX(-50%); text-align: center; bottom: calc(var(--foot) + 140px); }
-.driving.touch .dial { left: var(--gap); top: var(--top); bottom: auto; transform: none; height: 60px; padding: 0 10px 0 12px; gap: 5px; } .driving.touch .dial b { font-size: 28px; min-width: 50px; } .driving.touch .limit { width: 36px; height: 36px; border-width: 4px; font-size: 14px; }
+.driving.touch .dial { left: var(--left); top: var(--top); bottom: auto; transform: none; height: 60px; padding: 0 10px 0 12px; gap: 5px; } .driving.touch .dial b { font-size: 28px; min-width: 50px; } .driving.touch .limit { width: 36px; height: 36px; border-width: 4px; font-size: 14px; }
 .driving.touch .acts { top: var(--top); bottom: auto; } .driving.touch .acts button { min-width: 46px; padding: 0 3px; font-size: 11px; }
-@media (max-width: 700px) and (pointer: fine), (max-height: 500px) and (pointer: fine) { body.drive :is(.time, .search) { display: none; } .dial, .acts { bottom: var(--foot); } .dial { left: var(--gap); transform: none; } .acts button { min-width: 48px; padding: 0 4px; } }
+@media (max-width: 700px) and (pointer: fine), (max-height: 500px) and (pointer: fine) { body.drive :is(.time, .search) { display: none; } .dial, .acts { bottom: var(--foot); } .dial { left: var(--left); transform: none; } .acts button { min-width: 48px; padding: 0 4px; } }
 @media (max-width: 420px) and (pointer: fine) { .dial { bottom: calc(var(--foot) + 72px); } }

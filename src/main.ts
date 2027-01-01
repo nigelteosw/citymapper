@@ -192,14 +192,14 @@ async function start() {
   let placing = false, sheet: '' | 'layers' | 'key' = '';
   const arm = (on: boolean) => { placing = on; canvas.classList.toggle('place', on); walkBtn.setAttribute('aria-pressed', String(on || cam.walk)); };
   function street(on: boolean) {
-    cam.walk = on; walker.stop(); arm(false); document.body.classList.toggle('street', on); walkBtn.querySelector('span')!.textContent = on ? 'Exit' : 'Walk'; if (!on) { say('', 0); cam.rise = 0; }
+    cam.walk = on; walker.stop(); arm(false); document.body.classList.toggle('street', on); walkBtn.querySelector('span')!.textContent = on ? 'Exit' : 'Walk'; if (!on) { say('', 0); cam.rise = 0; } stand();
   }
   function land({ x, y, z, deck }: NonNullable<ReturnType<typeof spot>>) {
     save(); walker.land(x, y, deck ? z : NaN); const [a, b] = loader.ready(x, y) && !deck ? walker.open(x, y) : [x, y]; cam.rise = deck ? z - terrain.at(x, y) : 0; clear = false; arm(false);   // if walls are still to come, step clear of them once they have
     say('', 0);
     cam.travel({ x: a, y: b, dist: 40, pitch: .12 }, () => {
       street(true); Object.assign(cam.goal, { x: a, y: b, dist: 120, pitch: .02 }); Object.assign(cam.cur, cam.goal);
-      say(touch ? 'Tap a spot to walk there. Drag to look around.' : 'Click a spot to walk there, or use W A S D. Drag to look, hold Shift to run, Esc to leave.', 8000);
+      say(touch ? 'Slide the left stick to walk, and drag anywhere else to look. Run changes the pace.' : 'Click a spot to walk there, or use W A S D. Drag to look, hold Shift to run, Esc to leave.', 8000);
     }); invalidate();
   }
   const leave = () => { if (drive) { park(); cam.travel({ dist: 420, pitch: .5 }); invalidate(); } else if (placing) { arm(false); say('', 0); } else if (cam.walk) { surface(); street(false); cam.interrupt(); Object.assign(cam.goal, { dist: 40, pitch: .12 }); Object.assign(cam.cur, cam.goal); cam.travel({ dist: 700, pitch: .55 }); invalidate(); } };
@@ -217,7 +217,7 @@ async function start() {
       for (let k = 0; k < 200 && !loader.ready(at.x, at.y); k++) { loader.look(); await new Promise((f) => setTimeout(f, 100)); }
       cam.interrupt(); drive = new Drive({ r, cam, surfaces, net, touch, tiles: () => loader.tiles, ground: (x, y) => terrain.at(x, y), arrived: (x, y) => loader.arrived(x, y), cars: () => cars, wake: () => { idle = 0; wake(); }, leave, say });
       drive.place(at); driveBtn.setAttribute('aria-pressed', 'true'); invalidate(); canvas.focus({ preventScroll: true });
-      say(touch ? 'Slide the left pad to steer. Drag the view to look around.' : 'W A S D or arrows to drive, Space for the handbrake. C changes the view, V the vehicle, R puts you back on the road.', 9000);
+      say(touch ? 'Hold the arrows to steer, and Go or Brake with the other thumb. Drag the view to look around.' : 'W A S D or arrows to drive, Space for the handbrake. C changes the view, V the vehicle, R puts you back on the road.', 9000);
       if (!cars) { guest = true; await startCars(); } cars?.closer();
     } catch (e) { console.error(e); if (drive) park(); say('Car mode could not be loaded. Check your connection and try again.'); }
     driveBtn.disabled = false;
@@ -296,7 +296,7 @@ async function start() {
     card.innerHTML = `<button class="x" aria-label="Close">✕</button><h2>${esc(title)}</h2><p>${esc(sub)}</p><dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl><div id="zoning"></div><p class="src">${esc(from)}</p><a href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lng}" target="_blank" rel="noreferrer">Compare with street photos</a>`;
     closable(); const z = await zoning(...toSvy21(lat, lng)); if (z && turn === asked) $('zoning').innerHTML = z;
   }
-  bindControls(canvas, cam, walker, invalidate, async (x, y) => {
+  const stand = bindControls(canvas, cam, walker, invalidate, async (x, y) => {
     if (drive) return;
     if (placing) { const p = spot(x, y); if (p) land(p); else say('That is the sky. Pick a spot on the ground.', 0); return; }
     if (cam.walk) {

@@ -35,8 +35,8 @@ Actionable checklist of techniques and details inspired by [zeyu2001/busdriver.s
   - Auto-toggle headlights at dusk/rain (with manual override).
   - Ref: `busdriver.sg/src/game/drive.ts`.
 - [x] **Mobile touch driving & walking UX**
-  - Support rotary steering wheel (switching to horizontal drag near the hub where `atan2` jumps), left/right buttons, and tilt steering (with a ~1.5 s fallback if `deviceorientation` never fires).
-  - Use a progressive brake pedal (gentle squeeze first, hard stamp if held) and a floating left-thumb joystick for street-level walking (`src/drive/drive.ts`, `src/view/controls.ts`).
+  - Support left/right buttons (they took the place of a rotary wheel, which was hard to hold on a phone) and tilt steering (with a ~1.5 s fallback if `deviceorientation` never fires).
+  - Use a progressive brake pedal (gentle squeeze first, hard stamp if held) and a left-thumb joystick for street-level walking (`src/drive/drive.ts`, `src/view/controls.ts`).
   - Ref: `busdriver.sg/src/ui/touch.ts`.
 
 ---

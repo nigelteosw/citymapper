@@ -218,7 +218,7 @@ async function start() {
       cam.interrupt(); drive = new Drive({ r, cam, surfaces, net, touch, tiles: () => loader.tiles, ground: (x, y) => terrain.at(x, y), arrived: (x, y) => loader.arrived(x, y), cars: () => cars, wake: () => { idle = 0; wake(); }, leave, say });
       drive.place(at); driveBtn.setAttribute('aria-pressed', 'true'); invalidate(); canvas.focus({ preventScroll: true });
       say(touch ? 'Hold the arrows to steer, and Go or Brake with the other thumb. Drag the view to look around.' : 'W A S D or arrows to drive, Space for the handbrake. C changes the view, V the vehicle, R puts you back on the road.', 9000);
-      if (!cars) { guest = true; await startCars(); } cars?.closer();
+      if (!cars) { guest = true; await startCars(); }
     } catch (e) { console.error(e); if (drive) park(); say('Car mode could not be loaded. Check your connection and try again.'); }
     driveBtn.disabled = false;
   };
@@ -408,7 +408,7 @@ async function start() {
         streets.signals ? import('./street/signals.ts') : undefined, streets.signals ? get('signals.bin', streets.signals) : undefined, streets.signs?.length ? import('./street/signs.ts') : undefined]);
       r.scenery.push(new Lamps(r, raw, invalidate)); if (signs) r.scenery.push(new signs.Signs(r, streets.signs!, invalidate));
       if (m.nightlights) get('nightlights.bin', m.nightlights).then((b) => { r.scenery.push(new Lamps(r, b, invalidate)); invalidate(); }).catch(console.error);
-      if (m.parked) Promise.all([import('./street/parked.ts'), get('parked.bin', m.parked)]).then(([{ Parked }, b]) => { r.scenery.push(new Parked(r, b, invalidate)); invalidate(); }).catch(console.error);
+      if (m.parked) Promise.all([import('./street/parked.ts'), get('parked.bin', m.parked)]).then(([{ Parked }, b]) => { r.scenery.push(new Parked(r, b, touch || (navigator.hardwareConcurrency || 4) <= 4, invalidate)); invalidate(); }).catch(console.error);
       if (lights) { signals = new lights.Signals(r, heads!, beat, invalidate); r.scenery.push(signals); movers(); }
     } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
   };
@@ -443,7 +443,7 @@ async function start() {
     const fail = (e: unknown) => { console.error(e); stopCars(); say('The traffic could not be loaded. Check your connection and try again.'); };
     try {
       const { Vehicles } = await import('./street/vehicles.ts'), weak = touch || (navigator.hardwareConcurrency || 4) <= 4;
-      cars = new Vehicles(r, cityUrl('traffic.bin', streets!.traffic), m.life && cityUrl('life.bin', m.life), weak ? 2200 : 5000, wake, fail); movers(); carsBtn.setAttribute('aria-pressed', 'true'); if (drive) cars.closer(); invalidate();
+      cars = new Vehicles(r, cityUrl('traffic.bin', streets!.traffic), m.life && cityUrl('life.bin', m.life), weak ? 2200 : 5000, weak, wake, fail); movers(); carsBtn.setAttribute('aria-pressed', 'true'); invalidate();
       if (cam.goal.dist > 6000) say('Zoom in to see vehicles on the roads');
     } catch (e) { fail(e); }
     carsBtn.disabled = false;

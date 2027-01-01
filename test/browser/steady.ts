@@ -31,24 +31,27 @@ for (const [name, [from, by, most]] of Object.entries(VIEWS)) {
 
 // One vehicle by itself, seen from inside it and from behind.
 await p.evaluate(() => { const c = (window as any).__city; Object.assign(c.cam.goal, { x: 30300, y: 32600, dist: 300, yaw: 0, pitch: .4 }); Object.assign(c.cam.cur, c.cam.goal); c.invalidate(); });
-await p.click('#drive'); await p.waitForFunction('window.__city.drive?.car && window.__city.cars?.close?.pipes && window.__city.loader.remaining === 0 && window.__city.cars.around(window.__city.drive.car.x, window.__city.drive.car.y, 150).length > 3', { timeout: 60000 });
+await p.click('#drive'); await p.waitForFunction('window.__city.drive?.car && window.__city.cars?.bodies.pipes && window.__city.loader.remaining === 0 && window.__city.cars.around(window.__city.drive.car.x, window.__city.drive.car.y, 150).length > 3', { timeout: 60000 });
 const drawn = await p.evaluate(async () => {
   window.requestAnimationFrame = () => 0; await new Promise((r) => setTimeout(r, 200));
-  const c = (window as any).__city, { r, cam, cars } = c, m = c.drive.mount, g = Object.assign(document.createElement('canvas'), { width: 400, height: 250 }).getContext('2d', { willReadFrequently: true })!, words = cars.seen.length / cars.near;
+  const c = (window as any).__city, { r, cam, cars } = c, m = c.drive.mount, g = Object.assign(document.createElement('canvas'), { width: 400, height: 250 }).getContext('2d', { willReadFrequently: true })!, words = cars.seen.length / cars.near, pipes = cars.bodies.pipes;
   const look = (n: number) => { cars.count = cars.near = n; for (let i = 0; i < 4; i++) { cam.update(0); r.render(cam); } g.drawImage(r.canvas, 0, 0, 400, 250); return g.getImageData(0, 0, 400, 250).data; };
   const all = cars.seen, you = c.drive.car, o = cars.around(you.x, you.y, 150).sort((a: any, b: any) => Math.hypot(b.x - you.x, b.y - you.y) - Math.hypot(a.x - you.x, a.y - you.y))[0];
   let at = 0, best = 1e9; for (let i = 0; i < all.length; i += words) { const d = Math.hypot(all[i] - o.x, all[i + 1] - o.y); if (d < best) { best = d; at = i; } }
-  r.device.queue.writeBuffer(cars.cars, 0, all, at, words); const out: Record<string, number> = {};
+  r.device.queue.writeBuffer(cars.cars, 0, all, at, words); cars.seen = all.slice(at, at + words); const out: Record<string, number> = {};
   for (const [name, fine] of [['close-up', 1], ['simple', 0]] as const) for (const [where, back] of [['inside', 0], ['behind', 11]] as const) {
-    cars.fine = fine; m.eye = [o.x - o.dx * back, o.y - o.dy * back, o.z + 1.6]; m.yaw = Math.atan2(o.dx, o.dy); m.pitch = 0; const a = look(0), b = look(1); let n = 0; for (let i = 0; i < a.length; i++) if (Math.abs(a[i]! - b[i]!) > 12) n++; out[`${name}, ${where}`] = n;
+    cars.bodies.pipes = fine ? pipes : undefined; m.eye = [o.x - o.dx * back, o.y - o.dy * back, o.z + 1.6]; m.yaw = Math.atan2(o.dx, o.dy); m.pitch = 0; const a = look(0), b = look(1); let n = 0; for (let i = 0; i < a.length; i++) if (Math.abs(a[i]! - b[i]!) > 12) n++; out[`${name}, ${where}`] = n;
   }
   // Coming closer a foot at a time, zoomed so that it stays the same size, it must never change shape at a stroke.
   const wide = m.fov, near = (back: number) => {
-    m.eye = [o.x - o.dx * back, o.y - o.dy * back, o.z + 2.2]; m.yaw = Math.atan2(o.dx, o.dy); m.pitch = 1.5 / back; m.fov = 3.2 / back; cars.fine = +(back < (cars.reach ?? 45)); const bare = look(0), seen = look(1);
+    m.eye = [o.x - o.dx * back, o.y - o.dy * back, o.z + 2.2]; m.yaw = Math.atan2(o.dx, o.dy); m.pitch = 1.5 / back; m.fov = 3.2 / back; const bare = look(0), seen = look(1);
     return seen.map((v: number, i: number) => { const q = i - i % 4; return Math.abs(seen[q]! - bare[q]!) + Math.abs(seen[q + 1]! - bare[q + 1]!) + Math.abs(seen[q + 2]! - bare[q + 2]!) > 30 ? v : 0; });   // the vehicle alone
   };
-  let was = near(60); out.jump = 0;
-  for (let back = 59.7; back > 34; back -= .3) { const now = near(back); let n = 0, all = 0; for (let i = 0; i < now.length; i += 4) { if (now[i + 3]) all++; if (Math.abs(now[i]! - was[i]!) + Math.abs(now[i + 1]! - was[i + 1]!) + Math.abs(now[i + 2]! - was[i + 2]!) > 45) n++; } out.jump = Math.max(out.jump, 100 * n / all); was = now; }
+  cars.bodies.pipes = pipes; out.jump = 0;
+  for (const [from, to, step] of [[200, 135, .6], [33, 18, .3]] as const) {   // the two places where the look changes, on the sharpest picture
+    let was = near(from);
+    for (let back = from - step; back > to; back -= step) { const now = near(back); let n = 0, all = 0; for (let i = 0; i < now.length; i += 4) { if (now[i + 3]) all++; if (Math.abs(now[i]! - was[i]!) + Math.abs(now[i + 1]! - was[i + 1]!) + Math.abs(now[i + 2]! - was[i + 2]!) > 45) n++; } out.jump = Math.max(out.jump, 100 * n / all); was = now; }
+  }
   m.fov = wide;
   return out;
 });

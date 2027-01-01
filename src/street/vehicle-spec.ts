@@ -44,6 +44,8 @@ export interface VehicleBody {
   /** Number plates: front and rear z. */
   plates: [number, number];
   taxi?: boolean;
+  /** Up to where (z) the foot of a car or van is unpainted. */
+  sill?: number;
 }
 
 export interface VehicleSpec {
@@ -107,7 +109,7 @@ export const VEHICLES: readonly VehicleSpec[] = [
     body: (x0, x1, w) => {
       const line: [number, number, number, number] = [x0 + .12, x0 + .5, x1 - 2.05, x1 - 1.2];
       return {
-        clearance: .2, waist: 1.08, roof: 1.72, noseZ: .9, tailZ: 1.05, line, seams: [(line[1] + line[2]) / 2 + .05, line[1] - .1],
+        clearance: .22, waist: 1.08, roof: 1.72, noseZ: .92, tailZ: 1.06, sill: .36, line, seams: [(line[1] + line[2]) / 2 + .05, line[1] - .1],
         lamps: { front: [w * .66, .9 - .215, .17, .05], rear: [w * .68, 1.05 - .245, .17, .06] }, plates: [.42, .72],
       };
     },
@@ -201,3 +203,5 @@ export const VEHICLES: readonly VehicleSpec[] = [
 export const KINDS = VEHICLES;
 export const HALF = VEHICLES.map((v) => v.half), TALL = VEHICLES.map((v) => v.tall);
 export const STYLE = VEHICLES.map((v) => ({ car: 0, van: 1, truck: 2, bus: 3 })[v.style]);
+/** Eight paints for each kind in turn. */
+export const VEHICLE_COLOURS = VEHICLES.flatMap((k) => Array.from({ length: 8 }, (_, i) => k.palette[i % k.palette.length]!));

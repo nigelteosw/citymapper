@@ -134,13 +134,21 @@ test('traffic starts afresh after an empty view instead of running backwards', a
   const { nextAt } = await import('../../src/street/vehicles.ts');
   assert.equal(nextAt(-10.5, false), 0); assert.equal(nextAt(1.25, true), .25); assert.equal(nextAt(2.4, true), 0);
 });
-test('close-up draws every nearby car even when the stream order is stale', async () => {
-  const { closeCount } = await import('../../src/street/vehicles.ts'), words = 13;
-  const seen = (...at: [number, number][]) => { const a = new Float32Array(at.length * words); at.forEach(([x, y], i) => { for (const k of [0, 3, 6, 9]) { a[i * words + k] = x; a[i * words + k + 1] = y; } }); return a; };
-  assert.equal(closeCount(seen([0, 0], [100, 0]), 0, 0, 62), 2, 'a near car is not lost behind a far one');
-  assert.equal(closeCount(seen([100, 0], [0, 0]), 0, 0, 62), 1);
-  assert.equal(closeCount(seen([100, 0], [90, 0]), 0, 0, 62), 0);
-  assert.equal(closeCount(new Float32Array(0), 0, 0, 62), 0);
+test('a full car park keeps its bodies to the nearest few, and an empty road lets them reach out', async () => {
+  const { stretch } = await import('../../src/street/near.ts'), far = Array.from({ length: 200 }, (_, i) => 200 - i);
+  assert.equal(stretch([10, 149, 160], 150, 1, 90), 1); assert.equal(stretch([], 150, 1.3, 90), 1.3);
+  const by = stretch(far, 150, 1, 90); assert.ok(far.filter((d) => d < 150 * by).length <= 90); assert.ok(by > .5 && by < 1);
+});
+test('vehicles keep their outline from one look to the next', async () => {
+  const { model, CORNER } = await import('../../src/street/bodywork.ts'), { vehicleTable } = await import('../../src/street/vehicles.ts'), { KINDS } = await import('../../src/street/vehicle-spec.ts'), [near, n] = vehicleTable(true);
+  const role = (v: number) => new Uint32Array(Float32Array.of(v).buffer)[0]! >>> 24;
+  const box = (v: ArrayLike<number>, step: number, from: number, to: number, skip: (r: number) => boolean) => { const lo = [1e3, 1e3, 1e3], hi = [-1e3, -1e3, -1e3]; for (let i = from; i < to; i++) if (!skip(role(v[i * step + 3]!))) for (let k = 0; k < 3; k++) { const q = v[i * step + k]!; lo[k] = Math.min(lo[k]!, q); hi[k] = Math.max(hi[k]!, q); } return [...lo, ...hi]; };
+  KINDS.forEach((spec, k) => {
+    const fine = model(k), plain = model(k, false), a = box(fine.v, CORNER, 0, fine.shut, () => false), b = box(plain.v, CORNER, 0, plain.shut, () => false), c = box(near, 4, k * n, (k + 1) * n, (r) => (r & 15) >= 8 && (r & 15) < 13);
+    for (let i = 0; i < 6; i++) assert.ok(Math.abs(a[i]! - b[i]!) < .06, `${spec.name}: plain and fine differ by ${(a[i]! - b[i]!).toFixed(3)} on side ${i}`);
+    for (const i of [0, 2, 3, 5]) assert.ok(Math.abs(b[i]! - c[i]!) < .2, `${spec.name}: simple and plain differ by ${(b[i]! - c[i]!).toFixed(3)} on side ${i}`);   // not across: only the bodies have mirrors
+    assert.ok(a[3]! - a[0]! > spec.long - .1 && a[3]! - a[0]! < spec.long + (spec.large ? .32 : .05), `${spec.name} is as long as it says`); assert.ok(plain.shut / 3 < 750 && fine.shut / 3 < 3600, `${spec.name}: ${plain.shut / 3} and ${fine.shut / 3} triangles`);
+  });
 });
 
 /** A flyover running east at height 8, 10 m wide with a parapet along its north side, ramped down to the ground at x = 100. */

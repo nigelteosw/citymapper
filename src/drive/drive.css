@@ -5,6 +5,7 @@
 .limit { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; border: 5px solid #d3202a; background: #fff; color: #111; font: 700 16px/1 'Hanken Grotesk', sans-serif; margin-left: 4px; } .limit.fast { background: #d3202a; color: #fff; }
 .acts { position: absolute; right: var(--right); bottom: calc(var(--foot) + 72px); display: flex; gap: 2px; padding: 4px; } .acts button { height: 52px; min-width: 62px; padding: 0 8px; font-size: 12px; align-content: center; gap: 3px; white-space: nowrap; }
 body.drive #gl { outline: none; } body.drive :is(.nav .panel, #labels, #walk, #strip, #legend) { display: none; } body.drive #hint { bottom: calc(var(--foot) + 144px); } #drive[aria-pressed=true] { background: var(--ink); color: var(--panel); }
+@media (max-width: 980px) and (min-width: 701px) and (min-height: 501px) { body.drive .tools { display: none; } }
 
 /* The boxes reach past their buttons, so that a thumb that lands beside one still holds it. */
 .driving :is(.steer, .pedals) { position: absolute; bottom: var(--foot); display: flex; gap: 10px; align-items: flex-end; padding-top: 24px; touch-action: none; -webkit-user-select: none; user-select: none; }

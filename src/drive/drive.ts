@@ -39,8 +39,8 @@ class Mine implements Layer {
   }
   prepare() { this.r.device.queue.writeBuffer(this.uniform, 0, this.rig); }
   draw(p: GPURenderPassEncoder, way: Way) {
-    if (!this.pipes || !this.bind) return; const [shade, body] = this.pipes[way], { open, shut, all } = this.size; p.setBindGroup(0, this.bind); p.setPipeline(shade!); p.draw(36); p.setPipeline(body!);
-    if (!this.inside) p.draw(shut); else { if (open) p.draw(open); p.draw(all - shut, 1, shut); }
+    if (!this.pipes || !this.bind) return; const [shade, body] = this.pipes[way], { open, shut, all } = this.size; p.setBindGroup(0, this.bind); p.setPipeline(shade!); p.draw(12); p.setPipeline(body!);
+    if (!this.inside) p.draw(shut); else { if (open) p.draw(open); p.draw(all - shut, 1, shut); } p.setPipeline(shade!); p.draw(24, 1, 12);
   }
   destroy() { void this.r.device.queue.onSubmittedWorkDone().then(() => { this.uniform.destroy(); this.shapes?.destroy(); }); }
 }

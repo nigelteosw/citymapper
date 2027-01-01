@@ -148,7 +148,7 @@ struct TF { @builtin(position) pos: vec4f, @location(0) col: vec3f, @location(1)
 `;
 
 /** What the station takes from the rail layer: the car shapes, underground cars this frame, and bored tunnel geometry. */
-export interface Fleet { shapesBuf: GPUBuffer; cars(): { data: Float32Array; count: number }; tunnels?(ex: number, ey: number): { buf: GPUBuffer; verts: number } | null; inTunnel?(): boolean }
+export interface Fleet { shapesBuf: GPUBuffer; cars(cam: Camera): { data: Float32Array; count: number }; tunnels?(ex: number, ey: number): { buf: GPUBuffer; verts: number } | null; inTunnel?(): boolean }
 type Sort = 'solid' | 'sign' | 'glass';
 interface Draw { sort: Sort; first: number; count: number; base: number; inst: number; n: number; bind: GPUBindGroup; x: number; y: number; z: number; r: number; street: boolean; down: boolean }
 /** Bytes in a corner: place, facing, pattern coordinates, colour, material, joint spacing. */
@@ -302,7 +302,7 @@ export class Room implements Layer {
   holds(cam: Camera): boolean { return !!this.pipes && cam.walk && this.plan.under(cam.eye[0]!, cam.eye[1]!, cam.eye[2]! - 1.7); }
   /** Gather the trains and bored tunnels that are at the station or near the viewer. */
   prepare(cam: Camera) {
-    this.at = cam.eye; const { data, count } = this.fleet.cars(), [ox, oy] = this.plan.m.origin, [ex, ey] = cam.eye as [number, number, number]; let n = 0; const ez = cam.eye[2]!, seen: number[] = [];
+    this.at = cam.eye; const { data, count } = this.fleet.cars(cam), [ox, oy] = this.plan.m.origin, [ex, ey] = cam.eye as [number, number, number]; let n = 0; const ez = cam.eye[2]!, seen: number[] = [];
     for (let i = 0; i < count && seen.length < CARMAX; i++) {
       const cx = data[i * 12]!, cy = data[i * 12 + 1]!, x = cx - ex, y = cy - ey, z = data[i * 12 + 2]! + 2 - ez;
       if ((Math.hypot(cx - ox, cy - oy) < 260 || Math.hypot(x, y) < 200) && !cam.planes.some((q) => q[0]! * x + q[1]! * y + q[2]! * z + q[3]! < -14)) seen.push(i);

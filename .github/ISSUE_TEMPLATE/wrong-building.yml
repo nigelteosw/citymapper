@@ -1,0 +1,40 @@
+name: Something is wrong with a building
+description: A missing building, or the wrong shape, height, colour, roof or facade. No code needed.
+labels: [accuracy]
+body:
+  - type: input
+    id: building
+    attributes:
+      label: Building or place
+      placeholder: "Ngee Ann City, or the HDB block at 123 Bedok North Street 1"
+    validations:
+      required: true
+  - type: input
+    id: place
+    attributes:
+      label: Where were you looking from?
+      placeholder: "From the street on the north side, or from above / an aerial view"
+  - type: textarea
+    id: wrong
+    attributes:
+      label: What does the map show, and what is really there?
+    validations:
+      required: true
+  - type: dropdown
+    id: sure
+    attributes:
+      label: How do you know?
+      options:
+        - I go past it often
+        - I went and checked
+        - I remember it
+        - I saw it in a photo or video
+        - I compared it with an official figure or map
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Photo or link
+      description: "Only upload photos you took yourself, without faces. Link to anything else."

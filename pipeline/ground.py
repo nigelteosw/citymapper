@@ -7,7 +7,7 @@ import numpy as np
 import shapely
 import shapely.ops
 from roads import bores
-from roads import islands, junctions
+from roads import islands, paving
 import sites
 from roads import decks as D
 from roads import markings
@@ -20,7 +20,7 @@ T = Terrain()
 # material ids are shared with src/engine/shaders.ts; higher draws on top
 M = dict(land=1, abroad=2, grass=3, park=4, forest=5, sand=6, golf=7, wetland=8, pave=9, pitch=10, water=11, pool=12,
          runway=13, taxi=14, path=15, service=16, minor=17, major=18, express=19, rail=20,
-         turf=21, pond=23, tidal=24)          # 21 and up are stacked by layer() in the shader
+         turf=21, rubber=22, pond=23, tidal=24)          # 21 and up are stacked by layer() in the shader
 MARK, CROSS = 25, 26            # road surface with lane lines, and pedestrian crossings
 
 A = gpd.read_parquet(f'{WORK}/areas.parquet'); at = [json.loads(s) for s in A.tags]
@@ -42,6 +42,7 @@ def amat(t):
     if n == 'water' and t.get('water') in ('lake', 'pond', 'basin') or u == 'basin': return 'pond'
     if n in ('water', 'bay') or t.get('waterway') in ('riverbank', 'dock') or u in ('reservoir', 'basin'): return 'water'
     if l == 'swimming_pool': return 'pool'
+    if l in ('playground', 'fitness_station') and 'building' not in t: return 'rubber'
     if l in ('pitch', 'track'): return 'pitch'
     if l == 'golf_course': return 'golf'
     if n in ('wood',) or u == 'forest': return 'forest'
@@ -93,7 +94,7 @@ for i, (g, t) in enumerate(zip(L.geometry, lt)):
     ribbons[(c, round(w, 1))] += [g] if whole else [shapely.ops.substring(g, a, b) for a, b in parts]
 for (c, w), gs in ribbons.items():
     polys[c] += list(shapely.buffer(np.array(gs), w / 2, quad_segs=2, cap_style='round'))
-polys['service'] += islands.loops(NET, level_parts); zones = junctions.shape(NET, polys, level_parts); islands.mend(NET, polys); islands.cut(NET, polys, level_parts, zones)
+paving.lay(NET, polys, level_parts, islands.loops(NET, level_parts))
 
 # --- lane lines. Each quad runs along one stretch of carriageway and carries what the shader needs to paint it:
 # phase of the dashes (12 m cycle), lanes, half width, style, and stop lines at either end.
@@ -229,7 +230,7 @@ rng = np.random.default_rng(7)
 nd_ = gpd.pd.read_parquet(f'{WORK}/nodes.parquet'); tag = [json.loads(s) for s in nd_.tags]; is_tree = np.array([t.get('natural') == 'tree' for t in tag])
 tr = nd_[is_tree][['x', 'y']].values; palm = np.array([('palm' in json.dumps(t).lower()) for t, k in zip(tag, is_tree) if k])
 rows = [shapely.get_coordinates(shapely.line_interpolate_point(g, np.arange(0, g.length, 9.))) for g, t in zip(L.geometry, lt) if t.get('natural') == 'tree_row']
-HARD = shapely.STRtree(np.concatenate([np.array(polys[k], dtype=object) for k in ('water', 'pond', 'express', 'major', 'minor', 'service', 'pave', 'rail', 'runway', 'taxi', 'pitch', 'pool')] + [shapely.buffer(np.array([g for g, *_ in prints], dtype=object), np.array([w for _, w, _ in prints]) + 2), shapely.buffer(np.array(holes, dtype=object), 2)]
+HARD = shapely.STRtree(np.concatenate([np.array(polys[k], dtype=object) for k in ('water', 'pond', 'express', 'major', 'minor', 'service', 'pave', 'rail', 'runway', 'taxi', 'pitch', 'rubber', 'pool')] + [shapely.buffer(np.array([g for g, *_ in prints], dtype=object), np.array([w for _, w, _ in prints]) + 2), shapely.buffer(np.array(holes, dtype=object), 2)]
                                      + [np.array([g.buffer(sites.BRIDGES[t['name']].clear if t.get('name') in sites.BRIDGES else 3) for g, t in zip(L.geometry, lt) if isbridge(t) and RC.get(t.get('highway'), '')[:1] == ('path',)], dtype=object)]))
 def clear(p, keep_off=1.2):
     """Points on open ground: not in the road, in water, under a viaduct or in a building."""

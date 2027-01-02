@@ -21,6 +21,7 @@ BUILT = {**MALLS, **TOWERS}                              # drawn on the mapped p
 OWNED = {*LANDMARKS, *BUILT}                             # and, after load(), the places of worship and Supertrees
 TREES = {}                                               # Supertree -> x, y, canopy radius, height
 WORSHIPPED = {}                                          # place of worship -> [model, bearing its front faces, height, name]: 'photo' or a key of KINDS
+WITHIN = {'w427133463': 'w172364977', 'w1078526001': 'w427064883', 'w1078526002': 'w380512075'}      # parts that lie whole in two outlines, and which one they belong to: by area alone the last digit decides
 PIECES = {}                                              # mall or tower -> outlines of its mapped pieces
 #: storeys and year opened, for the card. Structures without floors carry none.
 FACTS = {k: (m.floors, m.year) for k, m in (*LANDMARKS.items(), *BUILT.items())}

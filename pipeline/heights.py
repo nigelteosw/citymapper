@@ -5,6 +5,7 @@ import geopandas as gpd
 import numpy as np
 import shapely
 from sklearn.isotonic import IsotonicRegression
+import sites
 from common import *
 
 SRC = ['tagged', 'hdb', 'levels', 'measured', 'estimated']
@@ -90,6 +91,7 @@ parent = np.full(len(B), -1); best = np.zeros(len(B))
 for p, m, a in zip(part[pi], main[mi], ia):
     if a > best[p]: best[p], parent[p] = a, m
 parent[best < .3 * B.area.values] = -1
+for o, whole in sites.WITHIN.items(): parent[B.osm.values == o] = np.nonzero(B.osm.values == whole)[0][0]
 inherit = (kv == 'other') & (parent >= 0); kv = kv.copy(); kv[inherit] = kv[parent[inherit]]
 kv[(parent >= 0) & (kv[parent] == 'construction')] = 'construction'; B['kind'] = kv
 base = np.where(~np.isnan(minh), minh, np.where(~np.isnan(minl), minl * fl, 0.))
@@ -116,7 +118,6 @@ for m, ps in groups.items():
     c = shapely.area(shapely.intersection(shapely.union_all(G[ps]), G[m])) / max(G[m].area, 1)
     if c > .6: keep[m] = False
     elif np.isnan(tag[m]) and np.isnan(lev[m]): h[m] = min(h[m], h[low].min())
-import sites
 sites.claim(B, T, parent, keep, base, h, s)
 B['h'], B['s'], B['base'], B['parent'], B['keep'] = h, s, base, parent, keep
 nl = np.where(hdbish & ~np.isnan(hl), hl, lev); est = np.maximum(1, np.round((h - 1) / fl))

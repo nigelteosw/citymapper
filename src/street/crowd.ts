@@ -66,7 +66,8 @@ export class Crowd {
     const w = this.life.walks; let a = w.first[r]!; const last = w.first[r + 1]! - 1; while (a < last - 1 && w.s[a + 1]! < s) a++;
     const l = w.s[a + 1]! - w.s[a]! || 1, t = Math.max(0, Math.min(1, (s - w.s[a]!) / l)), dx = (w.x[a + 1]! - w.x[a]!) / l, dy = (w.y[a + 1]! - w.y[a]!) / l; this.p[0] = w.x[a]! + dx * l * t - dy * side; this.p[1] = w.y[a]! + dy * l * t + dx * side; this.p[2] = Math.atan2(dy, dx);
   }
-  private stroll(r: number, s: number, way: number) { this.at(r, s, 0); const i = this.add(WALKING, this.p[0]!, this.p[1]!); if (i < 0) return; this.run[i] = r; this.s[i] = s; this.way[i] = way; this.at(r, s, this.side[i]!); this.x[i] = this.p[0]!; this.y[i] = this.p[1]!; this.turn[i] = this.p[2]! + (way < 0 ? Math.PI : 0); }
+  private stroll(r: number, s: number, way: number) { this.at(r, s, 0); const i = this.add(WALKING, this.p[0]!, this.p[1]!); if (i < 0) return; this.run[i] = r; this.s[i] = s; this.way[i] = way; this.at(r, s, this.side[i]!); this.x[i] = this.p[0]!; this.y[i] = this.p[1]!; this.turn[i] = this.p[2]! + (way < 0 ? Math.PI : 0);
+    if (this.life.walks.park[r] && this.random() < .22) { this.look[i] = runner(this.look[i]!); this.speed[i] = 2.3 + this.random() * .9; } }
 
   // --- at a stop
   /** Places to wait at a stop: six on the two seats where it has a roof, the rest standing. */
@@ -119,7 +120,11 @@ export class Crowd {
     for (const c of calls) {
       if (this.seen.has(c.id) || !this.nearStops.has(c.stop)) continue; this.seen.set(c.id, this.time); let k = 0;
       for (const i of this.nearStops.get(c.stop)!) if (i >= 0 && this.state[i] === WAITING && (k === 0 || this.random() < .75) && k * .8 + Math.hypot(this.x[i]! - c.inX, this.y[i]! - c.inY) / (this.speed[i]! * 1.25) < c.left - 1) { this.nearStops.get(c.stop)![this.slot[i]!] = -1; this.slot[i] = -1; this.state[i] = BOARDING; this.gx[i] = c.inX; this.gy[i] = c.inY; this.wait[i] = k++ * .8; }
-      const on = this.beside(c.stop); for (let n = 1 + Math.floor(this.random() * 3.4), q = 0; q < n && on; q++) { const i = this.add(ALIGHTED, c.outX, c.outY); if (i < 0) break; this.stop[i] = c.stop; this.wait[i] = .6 + q * 1.3; this.run[i] = on[0]; this.s[i] = Math.max(0, Math.min(w.long[on[0]]!, on[1] + (this.random() - .5) * 8)); this.at(on[0], this.s[i]!, this.side[i]!); this.gx[i] = this.p[0]!; this.gy[i] = this.p[1]!; }
+      const on = this.beside(c.stop); for (let n = 1 + Math.floor(this.random() * 3.4), q = 0; q < n; q++) {
+        const slot = on ? -1 : this.nearStops.get(c.stop)!.indexOf(-1); if (!on && slot < 0) break; const i = this.add(ALIGHTED, c.outX, c.outY); if (i < 0) break; this.stop[i] = c.stop; this.wait[i] = .6 + q * 1.3;
+        if (!on) { this.waits(i, c.stop, slot, false); this.state[i] = ALIGHTED; continue; }      // with no pavement by, they stay to change buses
+        this.run[i] = on[0]; this.s[i] = Math.max(0, Math.min(w.long[on[0]]!, on[1] + (this.random() - .5) * 8)); this.at(on[0], this.s[i]!, this.side[i]!); this.gx[i] = this.p[0]!; this.gy[i] = this.p[1]!;
+      }
     }
     for (const [id, t] of this.seen) if (this.time - t > 90) this.seen.delete(id);
     for (let i = 0; i < this.most; i++) {
@@ -140,7 +145,7 @@ export class Crowd {
       if (left > v) { this.go(i, this.x[i]! + dx / left * v, this.y[i]! + dy / left * v); continue; }
       if (q === WAITING) { const s = this.life.stops[this.stop[i]!]!, [x, y, t] = this.place(s, this.slot[i]!); this.x[i] = x; this.y[i] = y; this.z[i] = s.z + .13; this.pose[i] = this.slot[i]! < 6 && s.roof ? SIT : STAND; this.face(i, t); continue; }
       if (q === BOARDING) { this.remove(i); continue; }
-      if (q === ALIGHTED) { this.state[i] = WALKING; this.way[i] = this.random() < .5 ? 1 : -1; continue; }
+      if (q === ALIGHTED) { if (this.slot[i]! >= 0) { this.state[i] = WAITING; continue; } this.state[i] = WALKING; this.way[i] = this.random() < .5 ? 1 : -1; continue; }
       const l = this.link[i]!, r = this.run[i] = w.to[l]!; this.way[i] = w.end[l] ? -1 : 1; this.s[i] = w.end[l] ? w.long[r]! : 0; this.state[i] = WALKING; if (!this.active.has(r)) this.age[i] = 255;
     }
   }
@@ -191,6 +196,8 @@ export const SKIN = [0xf0cda8, 0xe6bb92, 0xd8a679, 0xc08a5e, 0x9c6a44, 0x7a4e33,
 /** The last three are uniforms: school white, the army's green, and the orange of a cleaner's vest. */
 export const TOPS = [0xf4f3ef, 0x24262b, 0x3b6ea8, 0xc7423a, 0xe7b740, 0x6f9f6b, 0x8f7fb8, 0xd98ba0, 0x5fb0b5, 0x9fa6ab, 0x274060, 0xd9753b, 0xefe3cb, 0xfafafa, 0x5b6b46, 0xf07a22];
 export const BOTTOMS = [0x23262c, 0x34507a, 0x8a7d66, 0x55595e, 0x20304e, 0x4f5d3c, 0xc9bda4, 0x7a2f38];
+/** The same person out for a run: in shorts, with nothing to carry, and hair short or tied up. */
+export const runner = (look: number) => { const hair = look & 7; return look & ~(7 | 3 << 3 | 3 << 15 | 3 << 22) | (hair === HAIR.long ? HAIR.bun : hair) | (hair === HAIR.tudung ? LEGS.trousers : LEGS.shorts) << 3; };
 /** Someone at random, as the city's streets have them: how they look, and how fast they walk (m/s). */
 export function someone(random: () => number): [number, number] {
   const r = random(), pick = <T>(l: readonly T[]) => l[Math.floor(random() * l.length)]!; let hair: number = HAIR.short, legs: number = LEGS.trousers, top = Math.floor(random() * 13), bottom = Math.floor(random() * 5), bag: number = random() < .22 ? BAG.backpack : random() < .2 ? BAG.tote : BAG.none, tall = 2 + Math.floor(random() * 5), colour = random() < .8 ? 0 : random() < .7 ? 1 : 3, speed = 1.15 + random() * .4;

@@ -52,14 +52,14 @@ Actionable checklist of techniques and details inspired by [zeyu2001/busdriver.s
 
 ## 4. Street-Level Singapore Details & Facade Variety
 
-- [ ] **Expand street furniture catalogue**
+- [x] **Expand street furniture catalogue**
   - Add more Singapore-specific street props to `src/decor/objects.json` / `src/decor/street.ts` and the bake pipeline: ERP gantries, green pedestrian guard rails, taxi stands, overhead green direction signs, postboxes, and hawker/kopi-table clusters.
   - Ref: `busdriver.sg/src/world/props/defs.ts`, `street.ts`, `places.ts`.
-- [ ] **Expand procedural facade styles & local palettes**
+- [x] **Expand procedural facade styles & local palettes**
   - Add shophouse timber shutters, open five-foot-way shopfronts, roller shutters, and recessed HDB corridors (`hdbCorr`) with tube depth to `src/engine/facades.ts` / `src/engine/shaders.ts` and `pipeline/skins.py`.
   - Tune HDB, shophouse, and condo accent/base palettes against local references.
   - Ref: `busdriver.sg/src/world/buildings/styles.ts`.
-- [ ] **Pedestrian crossing countdowns**
+- [x] **Pedestrian crossing countdowns**
   - Track the flashing-man phase duration on pedestrian signals (`src/street/signals.ts`) to display a live countdown.
   - Ref: `busdriver.sg/src/world/props.ts`.
 

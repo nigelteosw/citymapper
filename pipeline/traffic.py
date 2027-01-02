@@ -546,8 +546,13 @@ def signals(side, NET, A):
     return write('signals.bin', [0x31474953, len(r)], cols(v(q[w, 0] * 8), v(q[w, 1] * 8), v((z[w] + 60) * 20), v(way[r] / math.pi * 128) & 255, kind[r], v(arm[r] * 4), lamp[r], go[r]))
 
 
+def boards():
+    """The signs out of doors, in a file of their own since there are many."""
+    raw = json.dumps(signs.boards(), separators=(',', ':'), ensure_ascii=False).encode(); data = gzip.compress(raw, 9, mtime=0); open(f'{OUT}/boards.json.next', 'wb').write(data); os.replace(f'{OUT}/boards.json.next', f'{OUT}/boards.json'); return f'{zlib.crc32(raw):08x}'
+
+
 if __name__ == '__main__':
-    side = Roadside(); E = crossings(build()); side.drive(E); NET = network(); roads, stops = traffic(E); v = dict(traffic=roads, lamps=lamps(side, NET), signals=signals(side, NET, stops), signs=signs.build()); f = f'{OUT}/manifest.json'
+    side = Roadside(); E = crossings(build()); side.drive(E); NET = network(); roads, stops = traffic(E); v = dict(traffic=roads, lamps=lamps(side, NET), signals=signals(side, NET, stops), signs=signs.build(), boards=boards()); f = f'{OUT}/manifest.json'
     if os.path.exists(f):
         m = json.load(open(f)); m['streets'] = v; raw = json.load(open(f'{RAW}/manifest.json')).get('lta_lamppost.geojson', {}); date = pd.to_datetime(raw.get('updated') or raw.get('fetched') or os.path.getmtime(f'{RAW}/lta_lamppost.geojson') * 1e9).strftime('%-d %b %Y')
         m['sources'] = [s for s in m['sources'] if s[0] != 'LTA lamp posts']; m['sources'].insert(1, ['LTA lamp posts', date])

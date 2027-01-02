@@ -107,6 +107,7 @@ export function streetlife(dir: string) {
     r.busy = Math.max(2, Math.min(255, Math.round(v / n * (net.cls[r.e] ? 1.15 : .85) * .9)));
   }
   const quiet = 6, some = runs.filter((r) => r.busy >= quiet); runs.length = 0; runs.push(...some);      // hardly anyone would be seen on the rest
+  const parks = parkways(path.join(dir, '../../data/work/parkways.json'), runs, over, cover);
   const joined = join(runs, foot.strips, net, over, crossed);
   // a scrap that leads nowhere would have people pacing up and down it
   const home = runs.map((_, i) => i), top = (i: number): number => home[i] === i ? i : home[i] = top(home[i]!), room = new Map<number, number>(); runs.forEach((r, i) => r.links.flat().forEach((l) => { home[top(i)] = top(l.run); })); runs.forEach((r, i) => room.set(top(i), (room.get(top(i)) ?? 0) + measure(r))); let scraps = 0; runs.forEach((r, i) => { if (r.busy && room.get(top(i))! < 60) { r.busy = 0; scraps++; } });
@@ -141,13 +142,47 @@ export function streetlife(dir: string) {
   // --- the file: numbers of runs, points, links and stops, then the columns
   const pts = runs.flatMap((r) => r.pts), links = runs.flatMap((r) => r.links.flatMap((l) => l)), q8 = (v: number) => Math.round(v * 8), q4 = (v: number) => Math.round(v * 4);
   const order = stops.map((_, i) => i).sort((a, b) => stops[a]!.road - stops[b]!.road || stops[a]!.s - stops[b]!.s), S = order.map((i) => stops[i]!);
-  const body = cols([runs.map((r) => r.pts.length), runs.map((r) => r.busy), runs.map((r) => r.links[0]!.length | r.links[1]!.length << 3), pts.map((p) => q4(p[0])), pts.map((p) => q4(p[1])), links.map((l) => l.run), links.map((l) => l.end), links.map((l) => l.kind), links.map((l) => l.lamp),
+  const body = cols([runs.map((r) => r.pts.length), runs.map((r) => r.busy), runs.map((r) => r.links[0]!.length | r.links[1]!.length << 3 | +(r.e === PARK) << 6), pts.map((p) => q4(p[0])), pts.map((p) => q4(p[1])), links.map((l) => l.run), links.map((l) => l.end), links.map((l) => l.kind), links.map((l) => l.lamp),
     S.map((s) => s.road), S.map((s) => q8(s.s)), S.map((s) => q8(s.x)), S.map((s) => q8(s.y)), S.map((s) => Math.round((s.z + 60) * 20)), S.map((s) => Math.round(Math.atan2(s.dy, s.dx) * 1000)), S.map((s) => +s.roof), S.map((s) => q8(s.back))]);
   const raw = Buffer.concat([Buffer.from(Uint32Array.of(LIFE_MAGIC, runs.length, pts.length, links.length, S.length).buffer), body]), data = zlib.gzipSync(raw, { level: 9 }), file = path.join(dir, 'life.bin'); fs.writeFileSync(file + '.next', data); fs.renameSync(file + '.next', file);
   const now = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Manifest; now.life = (zlib.crc32(raw) >>> 0).toString(16).padStart(8, '0'); fs.writeFileSync(path.join(dir, 'manifest.next'), JSON.stringify(now)); fs.renameSync(path.join(dir, 'manifest.next'), path.join(dir, 'manifest.json'));
   const { lit, plainly, mouths, islands, unused } = joined;
-  return { 'pavement runs': runs.length, km: Math.round(runs.reduce((s, r) => s + measure(r), 0) / 1000), points: pts.length, 'crossings with lights': lit, 'without': plainly, 'not reached': unused, islands, 'side roads crossed at their mouth': mouths, 'medians left out': medians, scraps, 'm on the road': wrong / 2, 'ways over bare road': bare, 'dead ends': runs.reduce((s, r) => s + +!r.links[0]!.length + +!r.links[1]!.length, 0), 'bus stops': S.length, 'with a roof': S.filter((s) => s.roof).length, 'signs not at a road': lost, kB: Math.round(data.length / 1000), seconds: Math.round((performance.now() - t0) / 100) / 10 };
+  return { 'km in parks': parks.km, 'park gates': parks.gates, 'pavement runs': runs.length, km: Math.round(runs.reduce((s, r) => s + measure(r), 0) / 1000), points: pts.length, 'crossings with lights': lit, 'without': plainly, 'not reached': unused, islands, 'side roads crossed at their mouth': mouths, 'medians left out': medians, scraps, 'm on the road': wrong / 2, 'ways over bare road': bare, 'dead ends': runs.reduce((s, r) => s + +!r.links[0]!.length + +!r.links[1]!.length, 0), 'bus stops': S.length, 'with a roof': S.filter((s) => s.roof).length, 'signs not at a road': lost, kB: Math.round(data.length / 1000), seconds: Math.round((performance.now() - t0) / 100) / 10 };
 }
+
+/** The paths of parks and park connectors, as furniture.py takes them from OpenStreetMap: cut where they meet, kept where the ground is open, and joined to the pavement where one ends beside it. */
+function parkways(file: string, runs: Run[], over: Over, cover: (x: number, y: number) => number) {
+  if (!fs.existsSync(file)) { console.warn('no parkways.json: nobody walks in the parks'); return { km: 0, gates: 0 }; }
+  const ways = JSON.parse(fs.readFileSync(file, 'utf8')) as { ids: number[]; xy: At[]; busy: number }[], uses = new Map<number, number>(), first = runs.length, at = new Map<number, [number, 0 | 1][]>(); for (const w of ways) w.ids.forEach((n, i) => uses.set(n, (uses.get(n) ?? 0) + (i && i < w.ids.length - 1 ? 2 : 1)));
+  const put = (pts: At[], busy: number, a?: number, b?: number) => { const p = thin(pts, .12) as At[]; if (p.length < 2 || p.slice(1).reduce((s, q, i) => s + Math.hypot(q[0] - p[i]![0], q[1] - p[i]![1]), 0) < 5) return; const i = runs.push({ pts: p, busy, e: PARK, links: [[], []] }) - 1; for (const [n, end] of [[a, 0], [b, 1]] as const) if (n !== undefined) at.set(n, [...at.get(n) ?? [], [i, end]]); };
+  for (const w of ways) for (let i = 0, j = 1; j < w.ids.length; j++) {
+    if (j < w.ids.length - 1 && uses.get(w.ids[j]!)! < 3) continue; let pts: At[] = [], start: number | undefined = w.ids[i];
+    for (let k = i; k < j; k++) { const [x0, y0] = w.xy[k]!, [x1, y1] = w.xy[k + 1]!, d = Math.hypot(x1 - x0, y1 - y0) || 1, n = Math.max(1, Math.ceil(d / .5)), sx = (y0 - y1) / d * .7, sy = (x1 - x0) / d * .7; for (let q = k === i ? 0 : 1; q <= n; q++) { const x = x0 + (x1 - x0) * q / n, y = y0 + (y1 - y0) * q / n; if (cover(x, y) === OPEN && cover(x + sx, y + sy) !== ROAD && cover(x - sx, y - sy) !== ROAD) pts.push([x, y]); else { put(pts, w.busy, start); pts = []; start = undefined; } } }
+    put(pts, w.busy, start, w.ids[j]); i = j;
+  }
+  const both = (a: [number, 0 | 1], b: [number, 0 | 1]) => { for (const [p, q] of [[a, b], [b, a]] as const) { const l = runs[p[0]]!.links[p[1]]; if (l.length < 7 && !l.some((v) => v.run === q[0] && v.end === q[1])) l.push({ run: q[0], end: q[1], kind: 0, lamp: 0 }); } };
+  for (const l of at.values()) for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) both(l[i]!, l[j]!);
+  // an end that leads nowhere goes on to the pavement beside it, which is cut there
+  const near = new Near<[number, number]>(20), last = runs.length; for (let i = 0; i < first; i++) { const p = runs[i]!.pts; for (let k = 0; k + 1 < p.length; k++) { const n = Math.ceil(Math.hypot(p[k + 1]![0] - p[k]![0], p[k + 1]![1] - p[k]![1]) / 8) || 1; for (let q = 0; q <= n; q++) near.put(p[k]![0] + (p[k + 1]![0] - p[k]![0]) * q / n, p[k]![1] + (p[k + 1]![1] - p[k]![1]) * q / n, [i, k]); } }
+  const cuts = new Map<number, { k: number; t: number; p: At; from: [number, 0 | 1] }[]>();
+  for (let i = first; i < last; i++) for (const end of [0, 1] as const) {
+    if (runs[i]!.links[end].length) continue; const a = end ? runs[i]!.pts.at(-1)! : runs[i]!.pts[0]!; let best: { r: number; k: number; t: number; p: At; d: number } | undefined;
+    for (const [r, k] of near.about(a[0], a[1], 18)) { const [x0, y0] = runs[r]!.pts[k]!, [x1, y1] = runs[r]!.pts[k + 1]!, dx = x1 - x0, dy = y1 - y0, t = Math.max(0, Math.min(1, ((a[0] - x0) * dx + (a[1] - y0) * dy) / (dx * dx + dy * dy || 1))), p: At = [x0 + dx * t, y0 + dy * t], d = Math.hypot(p[0] - a[0], p[1] - a[1]); if (d < 18 && (!best || d < best.d)) { const o = over(a, p); if (d < .1 || o && o.road < .6) best = { r, k, t, p, d }; } }
+    if (best) cuts.set(best.r, [...cuts.get(best.r) ?? [], { k: best.k, t: best.t, p: best.p, from: [i, end] }]);
+  }
+  let gates = 0;
+  for (const [r, l] of cuts) {
+    l.sort((a, b) => a.k + a.t - b.k - b.t); const whole = runs[r]!; let here = r, done = 0, rest = whole.pts.slice();
+    for (const c of l) {
+      const k = c.k - done, lead: At[] = [...rest.slice(0, k + 1), c.p], tail: At[] = [c.p, ...rest.slice(k + 1)], long = (p: At[]) => p.slice(1).reduce((s, q, i) => s + Math.hypot(q[0] - p[i]![0], q[1] - p[i]![1]), 0); gates++;
+      if (long(lead) < 4) { both([here, 0], c.from); continue; } if (long(tail) < 4) { both([here, 1], c.from); continue; }
+      runs[here]!.pts = lead; const next = runs.push({ pts: tail, busy: whole.busy, e: whole.e, links: [[], []] }) - 1; both([here, 1], [next, 0]); both([here, 1], c.from); both([next, 0], c.from); here = next; rest = tail; done = c.k;
+    }
+  }
+  return { km: Math.round(runs.slice(first, last).reduce((s, q) => s + measure(q), 0) / 1000), gates };
+}
+/** What a run in a park has for its road. */
+const PARK = -2;
 
 type At = [number, number];
 type Over = (a: At, b: At) => { d: number; road: number; lane: number; painted: number } | null;
@@ -171,6 +206,8 @@ function join(runs: Run[], strips: Strip[], net: Net, over: Over, crossed: Cross
   for (const [r, list] of cuts) {
     const whole = runs[r]!, S = run(whole), long = S.at(-1)!; list.sort((a, b) => a.s - b.s); const inner = list.filter((c) => c.s > 0 && c.s < long), at = [0, ...inner.map((c) => c.s), long], point = (s: number): At => { let k = 0; while (k < S.length - 2 && S[k + 1]! < s) k++; const t = (s - S[k]!) / (S[k + 1]! - S[k]! || 1), p = whole.pts[k]!, q = whole.pts[k + 1]!; return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]; };
     const pieces = at.slice(1).map((to, i) => ({ pts: [point(at[i]!), ...whole.pts.filter((_, k) => S[k]! > at[i]! + .3 && S[k]! < to - .3), point(to)], busy: whole.busy, e: whole.e, links: [[], []] as Run['links'] })), id = pieces.map((p, i) => { if (!i) { runs[r] = p; return r; } runs.push(p); return runs.length - 1; });
+    // what already joined the whole, as the paths of parks do, now joins its first and its last piece
+    const tip = id.at(-1)!; for (const l of whole.links[0]!) runs[r]!.links[0]!.push(l); for (const l of whole.links[1]!) { runs[tip]!.links[1]!.push(l); for (const q of runs[l.run]!.links[l.end]!) if (q.run === r && q.end === 1) q.run = tip; }
     for (let i = 1; i < id.length; i++) both([id[i - 1]!, 1], [id[i]!, 0], 0);
     for (const c of list) { const i = inner.indexOf(c), to: [number, 0 | 1][] = c.s === 0 ? [[id[0]!, 0]] : c.s === long ? [[id.at(-1)!, 1]] : [[id[i]!, 1], [id[i + 1]!, 0]]; for (const k of c.kerbs) ends[k] = to; }
   }

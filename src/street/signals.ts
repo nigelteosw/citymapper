@@ -2,12 +2,14 @@ import type { Camera } from '../view/camera.ts';
 import { columns } from '../engine/columns.ts';
 import type { Layer, Renderer, Way } from '../engine/renderer.ts';
 import { SIMPLE } from '../engine/simple.ts';
-import { CLEAR, CROSS, GO, MAN, MAN_END, RED, STAGGER, TURN, WALK } from './times.ts';
+import { CLEAR, CROSS, FLASH, GO, MAN, MAN_END, RED, STAGGER, TURN, WALK } from './times.ts';
 import { SIGNAL_SPEC } from '../decor/street.ts';
 
 const MAGIC = 0x31474953, CELL = 250, WORDS = 4;
-/** How far off (m) posts and heads are drawn, and what they show. */
-const POSTS = SIGNAL_SPEC.distances.posts, SHOWN = SIGNAL_SPEC.distances.shown;
+/** How far off (m) posts and heads are drawn, what they show, and the figures of a countdown. */
+const POSTS = SIGNAL_SPEC.distances.posts, SHOWN = SIGNAL_SPEC.distances.shown, COUNT = 90;
+/** Which of a figure's seven bars are lit for 0 to 9: top, upper right, lower right, bottom, lower left, upper left, middle. */
+const BARS = [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f];
 
 const SHADER = SIMPLE + /* wgsl */`
 @group(0) @binding(4) var<storage, read> heads: array<vec4u>;
@@ -28,13 +30,19 @@ fn shows(h: Head) -> u32 {
   let walk = h.kind == 2u; if (h.code == 0u) { return select(select(3u, 0u, h.kind >= 3u), 1u, walk); }
   if (h.code == ${WALK}u) {                                                  // a crossing away from junctions
     let now = clock.x + f32(h.lamp) * ${STAGGER}; let at = now - floor(now / ${CROSS}.0) * ${CROSS}.0;
-    if (walk) { if (at < ${MAN}.0 || at >= ${MAN_END}.0) { return 1u; } return select(3u, 0u, at > ${MAN_END - 4}.0 && fract(at * 1.4) > 0.5); }
+    if (walk) { if (at < ${MAN}.0 || at >= ${MAN_END}.0) { return 1u; } return select(3u, 0u, at > ${MAN_END - FLASH}.0 && fract(at * 1.4) > 0.5); }
     if (at <= ${GO}.0) { return 3u; } if (h.kind == 4u) { return 0u; } return select(1u, 2u, at < ${RED}.0);
   }
   let turns = f32(h.code >> 3u); let round = turns * ${TURN}.0; let t = clock.x + f32(h.lamp) * ${STAGGER}; let into = t - floor(t / round) * round - f32((h.code & 7u) - 1u) * ${TURN}.0;
   let open = into >= 0.0 && into < ${TURN - CLEAR}.0;
-  if (walk) { if (!open) { return 1u; } return select(3u, 0u, into > ${TURN - CLEAR - 4}.0 && fract(into * 1.4) > 0.5); }
+  if (walk) { if (!open) { return 1u; } return select(3u, 0u, into > ${TURN - CLEAR - FLASH}.0 && fract(into * 1.4) > 0.5); }
   if (open) { return 3u; } if (h.kind == 4u) { return 0u; } return select(1u, 2u, into >= 0.0 && into < ${TURN - 1}.0);
+}
+/** Seconds left of the green man, 0 while it is red: manLeft() in times.ts. */
+fn manLeft(h: Head) -> f32 {
+  let t = clock.x + f32(h.lamp) * ${STAGGER}; if (h.code == 0u) { return 0.0; }
+  if (h.code == ${WALK}u) { let at = t - floor(t / ${CROSS}.0) * ${CROSS}.0; return select(0.0, ${MAN_END}.0 - at, at >= ${MAN}.0 && at < ${MAN_END}.0); }
+  let round = f32(h.code >> 3u) * ${TURN}.0; let into = t - floor(t / round) * round - f32((h.code & 7u) - 1u) * ${TURN}.0; return select(0.0, ${TURN - CLEAR}.0 - into, into >= 0.0 && into < ${TURN - CLEAR}.0);
 }
 fn shade(n: vec3f, base: vec3f, p: vec3f, lit: f32) -> vec3f { return finish(base * (ambient(n) + scene.sunCol.rgb * max(dot(n, scene.sun.xyz), 0.0) * lit), p).rgb; }
 /** Post, arm, and the head as a box. Posts are strips turned to face the eye, never thinner than a pixel, as for street lamps. */
@@ -59,12 +67,22 @@ const LAMP = array<vec3f, 4>(vec3f(0.03), vec3f(1.0, 0.07, 0.04), vec3f(1.0, 0.5
 @vertex fn vsLamp(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> O {
   let h = head(ii); let d = length(h.at); let front = dot(-normalize(h.at), vec3f(-h.to, 0.0)); if (d > ${SHOWN}.0 || front < 0.06) { return none(); }
   let row = vi / 6u; let now = shows(h); let k = CORNER[vi % 6u] * vec2f(1.0, 2.0) - vec2f(0.0, 1.0); var is = row + 1u; var up = 0.32 - 0.32 * f32(row);
-  if (h.kind == 1u) { up *= 1.2; } if (h.kind == 2u) { if (row == 1u) { return none(); } up = select(-0.16, 0.16, row == 0u); } if (h.kind == 4u) { if (row != 2u) { return none(); } up = 0.0; }
+  if (h.kind == 1u) { up *= 1.2; } if (h.kind == 2u) { if (row == 1u) { return none(); } up = select(0.0, 0.32, row == 0u); } if (h.kind == 4u) { if (row != 2u) { return none(); } up = 0.0; }
   let on = is == now; if (!on && d > 90.0) { return none(); }
   let r = select(0.125, 0.155, h.kind == 1u); let size = select(r, max(r, 0.9 * d / view.px), on); let p = h.at + vec3f(-h.to * ${SIGNAL_SPEC.lampOffset}, up) + vec3f(vec2f(-h.to.y, h.to.x) * k.x, k.y) * size;
   var o: O; o.pos = view.vp * vec4f(p, 1.0); o.pos.z *= 1.0004; o.uv = k; o.soft = 0.0; let fade = (1.0 - smoothstep(${SHOWN * .6}.0, ${SHOWN}.0, d)) * smoothstep(0.06, 0.2, front);
   if (on) { let c = LAMP[is] * mix(1.9, 2.6, scene.night) * fade; o.col = vec4f(c, 0.75 * fade); } else { o.col = vec4f(LAMP[is] * 0.05, 0.3) * (1.0 - smoothstep(50.0, 90.0, d)); }
   return o;
+}
+/** The countdown under the green man, as two figures of seven bars each. */
+const LIT = array<u32, 10>(${BARS.map((v) => `${v}u`).join(', ')});
+const BAR = array<vec4f, 7>(vec4f(0, 1, 0.42, 0.11), vec4f(0.5, 0.5, 0.09, 0.42), vec4f(0.5, -0.5, 0.09, 0.42), vec4f(0, -1, 0.42, 0.11), vec4f(-0.5, -0.5, 0.09, 0.42), vec4f(-0.5, 0.5, 0.09, 0.42), vec4f(0, 0, 0.42, 0.11));
+@vertex fn vsCount(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> O {
+  let h = head(ii); if (h.kind != 2u) { return none(); } let left = manLeft(h); let d = length(h.at); let front = dot(-normalize(h.at), vec3f(-h.to, 0.0)); if (left <= 0.0 || left > ${FLASH}.0 || d > ${COUNT}.0 || front < 0.06) { return none(); }
+  let n = u32(ceil(left)); let unit = vi / 42u; let figure = select(n / 10u, n % 10u, unit == 1u); let bar = (vi / 6u) % 7u; if ((unit == 0u && n < 10u) || ((LIT[figure] >> bar) & 1u) == 0u) { return none(); }
+  let b = BAR[bar]; let k = CORNER[vi % 6u] * vec2f(1.0, 2.0) - vec2f(0.0, 1.0); let middle = select(select(-0.075, 0.075, unit == 1u), 0.0, n < 10u); let q = (b.xy + k * b.zw) * vec2f(0.105, 0.105) + vec2f(middle, -0.32);
+  var o: O; o.pos = view.vp * vec4f(h.at + vec3f(-h.to * ${SIGNAL_SPEC.lampOffset}, 0.0) + vec3f(vec2f(h.to.y, -h.to.x) * q.x, q.y), 1.0); o.pos.z *= 1.0004; o.uv = vec2f(0.0); o.soft = 1.0;
+  let fade = (1.0 - smoothstep(${COUNT * .6}.0, ${COUNT}.0, d)) * smoothstep(0.06, 0.2, front); o.col = vec4f(LAMP[2] * 2.0 * fade, 0.8 * fade); return o;
 }
 `;
 
@@ -88,7 +106,7 @@ export class Signals implements Layer {
     const { device } = r, U = GPUBufferUsage, buffer = device.createBuffer({ label: 'signals', size: f.byteLength, usage: U.STORAGE | U.COPY_DST }); device.queue.writeBuffer(buffer, 0, f); this.clock = device.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
     const layout = r.layerLayout([{ type: 'read-only-storage' }, { type: 'uniform' }]); this.bind = r.layerBind(layout, [buffer, this.clock]);
     this.lamps = { prepare: (cam) => { this.look(cam); this.tick(); }, draw: (p, way) => { this.show(p, way); } };
-    void r.layerPipes(device.createShaderModule({ code: SHADER }), layout, ['vsPost', 'vsLamp'], false, 1).then((p) => { this.pipes = p; wake(); }).catch(console.error);
+    void r.layerPipes(device.createShaderModule({ code: SHADER }), layout, ['vsPost', 'vsLamp', 'vsCount'], false, 1).then((p) => { this.pipes = p; wake(); }).catch(console.error);
   }
   private tick() { this.r.device.queue.writeBuffer(this.clock, 0, Float32Array.of(this.time(), 0, 0, 0)); }
   /** Find the squares of signals in view, joining neighbours in the buffer into one draw. */
@@ -106,5 +124,8 @@ export class Signals implements Layer {
     if (!this.pipes || !this.runs.length) return; p.setBindGroup(0, this.bind); p.setPipeline(this.pipes[way][0]!); for (const [a, b, near] of this.runs) if (near) p.draw(42, b - a, 0, a);
     if (!this.apart) this.show(p, way);
   }
-  private show(p: GPURenderPassEncoder, way: Way) { if (!this.pipes || !this.runs.length) return; p.setBindGroup(0, this.bind); p.setPipeline(this.pipes[way][1]!); for (const [a, b] of this.runs) p.draw(18, b - a, 0, a); }
+  private show(p: GPURenderPassEncoder, way: Way) {
+    if (!this.pipes || !this.runs.length) return; p.setBindGroup(0, this.bind); p.setPipeline(this.pipes[way][1]!); for (const [a, b] of this.runs) p.draw(18, b - a, 0, a);
+    p.setPipeline(this.pipes[way][2]!); for (const [a, b, near] of this.runs) if (near) p.draw(84, b - a, 0, a);
+  }
 }

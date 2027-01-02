@@ -16,6 +16,7 @@ import { Minimap } from './ui/minimap.ts';
 import { toSvy21 } from './land/svy21.ts';
 import type { Drive } from './drive/drive.ts';
 import type { Moored, Sailing } from './sea/fleet.ts';
+import type { Sign } from './street/signs.ts';
 import type { Signals } from './street/signals.ts';
 import type { People } from './street/people.ts';
 import type { Vehicles } from './street/vehicles.ts';
@@ -407,9 +408,10 @@ async function start() {
     try {
       const get = (f: string, v: string) => fetchGz(cityUrl(f, v), (b) => b), [{ Lamps }, raw, lights, heads, signs] = await Promise.all([import('./street/lamps.ts'), get('lamps.bin', streets.lamps),
         streets.signals ? import('./street/signals.ts') : undefined, streets.signals ? get('signals.bin', streets.signals) : undefined, streets.signs?.length ? import('./street/signs.ts') : undefined]);
-      r.scenery.push(new Lamps(r, raw, invalidate)); if (signs) r.scenery.push(new signs.Signs(r, streets.signs!, invalidate));
+      r.scenery.push(new Lamps(r, raw, invalidate)); if (signs) { const out = streets.boards ? await get('boards.json', streets.boards).then((b) => JSON.parse(new TextDecoder().decode(b)) as Sign[]).catch((e) => { console.error(e); return []; }) : []; r.scenery.push(new signs.Signs(r, [...streets.signs!, ...out], invalidate)); }
       if (m.nightlights) get('nightlights.bin', m.nightlights).then((b) => { r.scenery.push(new Lamps(r, b, invalidate)); invalidate(); }).catch(console.error);
       if (m.parked) Promise.all([import('./street/parked.ts'), get('parked.bin', m.parked)]).then(([{ Parked }, b]) => { r.scenery.push(new Parked(r, b, touch || (navigator.hardwareConcurrency || 4) <= 4, invalidate)); invalidate(); }).catch(console.error);
+      if (m.furniture) Promise.all([import('./decor/furniture.ts'), get('furniture.bin', m.furniture)]).then(([{ Furniture }, b]) => { r.scenery.push(new Furniture(r, b, touch || (navigator.hardwareConcurrency || 4) <= 4, invalidate)); invalidate(); }).catch(console.error);
       if (lights) { signals = new lights.Signals(r, heads!, beat, invalidate); r.scenery.push(signals); movers(); }
     } catch (e) { console.error(e); setTimeout(() => { lampsAsked = false; }, 30_000); }
   };

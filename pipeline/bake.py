@@ -7,6 +7,7 @@ import pickle
 import re
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 import geopandas as gpd
 import mapbox_earcut as earcut
 import lights
@@ -216,6 +217,7 @@ def init():
     shapely.prepare(G['SG'])
     global ROOT_, TOP; ROOT_ = np.where(B.parent.values >= 0, B.parent.values, np.arange(len(B))); TOP = np.zeros(len(B)); np.maximum.at(TOP, ROOT_, np.where(B.keep.values, B.h.values, 0))      # the building each part belongs to, and how high that is
     global HO; HO = shapely.STRtree(G['holes'])
+    global SHOPS; SHOPS = skins.shophouses(B, gpd.read_file(f'{WORK}/masterplan.gpkg')); print('shophouses', int(SHOPS.sum()))
     global PASS; PASS = pickle.load(open(f'{WORK}/passages.pkl', 'rb'))
     global SCHOOL, SCHOOLS; SCHOOLS = gpd.read_file(f'{WORK}/schools.gpkg'); SCHOOLS = SCHOOLS.iloc[np.argsort(SCHOOLS.area)].reset_index(drop=True); SCHOOL = shapely.STRtree(SCHOOLS.geometry.values)   # smallest grounds first
 
@@ -241,17 +243,19 @@ def bake(ij):
     i, j = ij; s = Tile(i, j); box = shapely.box(s.x, s.y, s.x + TILE, s.y + TILE)
     sg = G['SG'].intersects(box); M = G['M']
     cut = HO.query(box, predicate='intersects'); cut_all = shapely.union_all(G['holes'][cut]) if len(cut) else None       # open cuttings
+    roads = [k for k in ('service', 'minor', 'major', 'express') if k in PT and len(PT[k].query(box, predicate='intersects'))]; coarse = not sg and not roads      # roads need the ground as fine as they are
     for name, mat in M.items():
         if name not in PT: continue
         idx = PT[name].query(box, predicate='intersects')
         if not len(idx): continue
-        if not sg and name != 'abroad': continue
+        road = name in ('service', 'minor', 'major', 'express')          # roads go on over the border
+        if not sg and name != 'abroad' and not road: continue
         clip = shapely.box(s.x - 8, s.y - 8, s.x + TILE + 8, s.y + TILE + 8)       # rounding and simplifying move the cut edge, so cut wide here; drape() then trims to the tile exactly
         u = shapely.union_all(shapely.intersection(shapely.make_valid(G['polys'][name][idx]), clip), grid_size=.03)
-        if mat > 2 and name not in ('water', 'pave'): u = shapely.intersection(u, G['SG'])
+        if mat > 2 and name not in ('water', 'pave') and not road: u = shapely.intersection(u, G['SG'])
         if mat > 2: u = shapely.make_valid(shapely.simplify(u, .2))       # thinning can push a hole through the outer edge
         if len(cut): u = shapely.make_valid(shapely.difference(u, cut_all))
-        drape(s, u, mat, not sg)
+        drape(s, u, mat, coarse)
     k = (MT[:, 0] == i) & (MT[:, 1] == j)
     if k.any():
         q, inf, mt = [a[k] for a in G['marks']]; o = np.argsort(mt * 4096 + morton((q[:, 0, 0] - s.x) / 32, (q[:, 0, 1] - s.y) / 32), kind='stable'); q, inf, mt = q[o], inf[o], mt[o]
@@ -357,6 +361,7 @@ def bake(ij):
         if wc is not None and solid(t.get('building:material'), wc): flag |= 1 << 29
         pt = json.loads(B.t.iloc[b.parent]) if b.parent >= 0 else {}
         whole = B.iloc[ROOT_[r]]; mid = whole.geometry.centroid; facade, paint, glass = skins.skin((b.osm, whole.osm), b.kind if b.kind != 'other' or whole.kind in ('other', 'construction') else whole.kind, TOP[ROOT_[r]], t.get('building:material') or pt.get('building:material'), wc, int(b.year or whole.year), mid.x, mid.y) if not flag >> 31 or whole.osm in skins.CLADDING or b.osm in skins.CLADDING else (0, None, 0)
+        if SHOPS[r] and not facade and b.osm not in skins.CLADDING: facade = skins.SHOPHOUSE; rc = rc if rc is not None else skins.TILES[int(skins.chance(mid.x, mid.y, 5) * len(skins.TILES))]
         if paint is not None: wc = paint; flag |= 1 << 30
         if facade: flag &= ~(1 << 31 | 1 << 29)
         if pt.get('leisure') == 'stadium' or pt.get('building') == 'stadium': flag |= 1 << 31                      # stepped rings of a dome, not storeys
@@ -412,7 +417,7 @@ def bake(ij):
 
 
 if __name__ == '__main__':
-    import os, sys, glob, shutil
+    import gc, os, sys, glob, shutil
     shutil.rmtree(NEXT, ignore_errors=True); os.makedirs(NEXT)
     todo = [(i, j) for i in range(NX) for j in range(NY)]
     if len(sys.argv) > 1: todo = [tuple(map(int, a.split('_'))) for a in sys.argv[1:]]
@@ -420,7 +425,10 @@ if __name__ == '__main__':
     if len(sys.argv) == 1 or not (os.path.exists(f'{WORK}/passages.pkl') and os.path.exists(f'{WORK}/lights.npy')):
         pickle.dump(passages.find(A, np.nonzero(A.keep.values)[0], Terrain()), open(f'{WORK}/passages.pkl', 'wb'))
         np.save(f'{WORK}/lights.npy', lights.cool(A, [json.loads(t) for t in A.t], pickle.load(open(f'{WORK}/street.pkl', 'rb'))['house']))
-    with ProcessPoolExecutor(min(14, os.cpu_count()), initializer=init) as ex: res = [r for r in ex.map(bake, todo) if r]
+    if sys.platform == 'linux':      # loaded once and shared, since each copy is 3 GB; elsewhere a forked process may not survive
+        init(); gc.collect(); gc.freeze(); pool = ProcessPoolExecutor(min(14, os.cpu_count()), mp_context=get_context('fork'))
+    else: pool = ProcessPoolExecutor(min(14, os.cpu_count()), initializer=init)
+    with pool as ex: res = [r for r in ex.map(bake, todo) if r]
     new = set(os.listdir(NEXT))
     os.makedirs(BAKED, exist_ok=True)
     for f in new: os.replace(f'{NEXT}/{f}', f'{BAKED}/{f}')

@@ -64,3 +64,9 @@ test('people keep off the road, but for the crossings and the mouths of side roa
   const share = (s: number) => { const [n, bad] = seen.get(s) ?? [0, 0]; return bad / Math.max(1, n); };
   assert.ok(seen.get(STATES.WALKING)![0] > 20000); assert.ok(share(STATES.WALKING) < .001, `${share(STATES.WALKING)} of those walking along`); assert.ok(share(STATES.HELD) < .01, 'those held at the lights stand at the kerb'); assert.ok(share(STATES.BETWEEN) < .12, `${share(STATES.BETWEEN)} of those going from one pavement to another`); assert.ok(share(STATES.WAITING) < .1, `${share(STATES.WAITING)} of those at stops`);
 });
+
+test('people walk and run on the paths of the parks, which join the pavements', { skip: skip || !life.walks.park.some(Boolean) }, () => {
+  const w = life.walks; let km = 0, gates = 0; for (let r = 0; r < w.runs; r++) if (w.park[r]) { km += w.long[r]! / 1000; for (let l = w.linkAt[2 * r]!; l < w.linkAt[2 * r + 2]!; l++) if (!w.park[w.to[l]!]) { gates++; break; } }
+  assert.ok(km > 300 && gates > 400, `${km.toFixed(0)} km, ${gates} gates`);
+  const eye = { x: 29300, y: 38330, z: 60, dx: 0, dy: 1, wide: Math.PI }, c = new Crowd(life, () => 5, 900, 5); c.hour = 18; for (let k = 0; k < 60; k++) c.step(eye); const fast = c.list().length; assert.ok(fast > 60, `${fast} about in Bishan-Ang Mo Kio Park`);
+});

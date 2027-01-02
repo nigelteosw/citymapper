@@ -289,7 +289,7 @@
       "0x5a5d62",
       "0x8f8a84",
       "0x80985b",
-      "0x000000",
+      "0xb5624c",
       "0x4f8a80",
       "0x8b8a66",
       "0x65686c",
@@ -359,7 +359,7 @@
       "high": [
         3.0,
         5.9,
-        2.45,
+        2.5,
         3.0,
         2.72
       ],
@@ -374,7 +374,7 @@
         ],
         [
           0.17,
-          0.33
+          0.49
         ],
         [
           0.19,
@@ -434,6 +434,97 @@
         "top": 2.3,
         "along": 3.6,
         "across": 0.1
+      }
+    },
+    "furniture": {
+      "colours": {
+        "railing": "#2f7a55",
+        "steel": "#9aa3a6",
+        "silver": "#c3c9cb",
+        "dark": "#2a2d30",
+        "concrete": "#a9a59c",
+        "paving": "#c4bdb0",
+        "white": "#eceae4",
+        "cream": "#efe6d0",
+        "red": "#c2352b",
+        "blue": "#2d5f9e",
+        "yellow": "#e8b92e",
+        "amber": "#ffb22e",
+        "roof": "#7f8f96",
+        "wood": "#9a6b43",
+        "timber": "#6d4f36",
+        "rooftile": "#a4553c",
+        "brick": "#a65a41",
+        "ash": "#4a4744",
+        "tile": "#dfe3df",
+        "glass": "#9fb9bd",
+        "kopi": "#4a2c1a",
+        "sauce": "#b5451f",
+        "deck": "#8d8f91",
+        "lawn": "#7fae63",
+        "water": "#5f9fb5",
+        "soil": "#5b4636",
+        "leaf": "#4f8243",
+        "spray": "#d8e8ec"
+      },
+      "varied": {
+        "stool": [
+          "#c8372d",
+          "#e98b2a",
+          "#2f7fb8",
+          "#3f9a5a"
+        ],
+        "top": [
+          "#e7e2d6",
+          "#c9d6d2",
+          "#dcc9a8",
+          "#d9dde0"
+        ],
+        "board": [
+          "#1f6f5c",
+          "#b3402e",
+          "#274c86",
+          "#d28a1f"
+        ],
+        "awning": [
+          "#c9483a",
+          "#2e7d6b",
+          "#e2a63a",
+          "#3c6ea8"
+        ],
+        "play": [
+          "#d9443a",
+          "#2f80c2",
+          "#e9a22b",
+          "#58a746"
+        ],
+        "play2": [
+          "#f1b62f",
+          "#e2574c",
+          "#3aa39a",
+          "#7c5bb0"
+        ],
+        "play3": [
+          "#3b8fd0",
+          "#f2c230",
+          "#e0605a",
+          "#47ab6c"
+        ],
+        "fit": [
+          "#3d6fb0",
+          "#4b9a6a",
+          "#d8892f",
+          "#7b8790"
+        ],
+        "bloom": [
+          "#d8527f",
+          "#e9bb3a",
+          "#b65bc4",
+          "#e9733a"
+        ]
+      },
+      "distances": {
+        "near": 70
       }
     }
   },

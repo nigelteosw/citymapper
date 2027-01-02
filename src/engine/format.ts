@@ -26,7 +26,7 @@ export interface Manifest {
   /** Metres: level k holds things that show no more than a wall of size cuts[k - 1] does. */
   cuts: number[]; tiles: TileInfo[]; totals: number[]; heightSources: number[]; sources: [string, string][]; v: string;
   /** Checksums of traffic.bin and lamps.bin, if pipeline/traffic.py has run. */
-  streets?: { traffic: string; lamps: string; signals?: string; signs?: import('../street/signs.ts').Sign[] };
+  streets?: { traffic: string; lamps: string; signals?: string; signs?: import('../street/signs.ts').Sign[]; /** Checksum of boards.json: the signs out of doors. */ boards?: string };
   /** Checksum of nightlights.bin, if pipeline/nightlights.py has run: lamps guessed where LTA records none. */
   nightlights?: string;
   /** Checksum of ships.bin, if pipeline/ships.py has run. */
@@ -35,6 +35,8 @@ export interface Manifest {
   rail?: string;
   /** Checksum of parked.bin, if pipeline/parking.py has run. */
   parked?: string;
+  /** Checksum of furniture.bin: railings, benches, playgrounds and the rest. */
+  furniture?: string;
   /** Checksum of life.bin, if pipeline/streetlife.ts has run: pavements and bus stops. */
   life?: string;
   /** The lines people follow in the stations (pipeline/footways.ts), one file each, named in src/rail/station/book.ts; and what they were worked out from. */

@@ -1,24 +1,21 @@
 import type { Camera } from '../view/camera.ts';
+import { AmbientOcclusion } from './ao.ts';
+import { Cascades, CASCADES, SHADOW_SIZE } from './cascades.ts';
+import { Clouds } from './clouds.ts';
+import { Arena, ARGS, Culler, DRAWS, VIEW_BYTES, VIEW_STRIDE } from './cull.ts';
 import { SKIN_BYTES, skinTable } from './facades.ts';
 import { CLUSTER_SIZE, CLUSTER_WORDS, type Manifest, PRIM_WORDS, type TileData } from './format.ts';
-import { clamp, cross, dot, lerp, type Mat4, mul, norm, ortho, perspective, planes, type Vec3, viewRotation } from './math.ts';
+import { light } from './light.ts';
+import { clamp, cross, type Mat4, mul, norm, perspective, planes, type Vec3, viewRotation } from './math.ts';
 import { COARSE, HALVES, type PlanGrids, type PlanInfo } from '../land/masterplan.ts';
-import { CULL, LIT, PICK, SHADOW } from './shaders.ts';
+import { LIT, PICK, SHADOW } from './shaders.ts';
 import { Weather } from './weather.ts';
-import { Clouds } from './clouds.ts';
-import { AmbientOcclusion } from './ao.ts';
 
-const SHADOW_SIZE = 2048, CASCADES = 3;
-/** Views culled on the GPU: the camera, three shadow cascades, the pick ray, and cockpit mirror. */
-const VIEWS = 1 + CASCADES + 2, PICK_VIEW = 1 + CASCADES, MIRROR_VIEW = VIEWS - 1;
-/** Draw kinds: wall, roof/deck, ground, near tree, far tree, close-up tree. */
-const DRAWS = 6;
-/** Vertices (for walls, indices) drawn per cluster. */
+/** Views culled on the GPU: the camera, the shadow cascades, the pick ray, and the cockpit mirror. After them comes the camera's once more, for what is drawn first to see what it hides. */
+const VIEWS = 1 + CASCADES + 2, PICK_VIEW = 1 + CASCADES, MIRROR_VIEW = VIEWS - 1, FRONT_VIEW = VIEWS;
+/** Vertices (for walls, indices) drawn per cluster: wall, roof/deck, ground, near tree, far tree, close-up tree. */
 const VERTS = [6, 3, 3, 144, 39, 666].map((v) => v * CLUSTER_SIZE);
-/** Words per indirect draw. */
-const ARGS = 5;
 export const SAMPLES = 4, DEPTH: GPUTextureFormat = 'depth32float';
-const VIEW_STRIDE = 256;
 /** The Plan struct in shaders.ts: eight numbers, then 64 colours. */
 const PLAN_BYTES = 32 + 64 * 16;
 export const NONE = 0xffffffff;
@@ -40,12 +37,11 @@ export class Renderer {
   smooth = true;
   stats: Stats = { gpuMs: 0, clusters: 0, tris: 0, scale: 1 };
   loaded = 0;
-  /** What each shadow map currently holds, and which one to redraw this frame. */
-  private maps: { key: string; r: number; c: Vec3; L: Vec3; at: number }[] = []; private staleShadows: number[] = [];
-  /** Shadow maps still waiting for their turn: draw again soon. */
+  private cascades = new Cascades();
+  /** Shadow maps or clouds still waiting for their turn: draw again soon. */
   pending = false;
   /** Frames handed to the GPU and not finished. */
-  inflight = 0; private frame = 0;
+  inflight = 0;
   /** Milliseconds from handing the last finished frame to the GPU until it was done, waiting its turn included. */
   took = 0;
   onStats?: () => void;
@@ -63,18 +59,19 @@ export class Renderer {
   private ctx: GPUCanvasContext;
   readonly fmt: GPUTextureFormat;
   private m: Manifest;
-  private prims: GPUBuffer[]; private buildings: GPUBuffer; private clusters: GPUBuffer;
-  private visible: GPUBuffer; private args: GPUBuffer; private argsZero: GPUBuffer; private quads: GPUBuffer; private viewBuf: GPUBuffer; private sceneBuf: GPUBuffer;
-  private used = { prims: [0, 0, 0, 0], buildings: 0, clusters: 0 };
-  private cullPipe: GPUComputePipeline; private cullBind: GPUBindGroup;
-  private lit: GPURenderPipeline[]; private shadow: (GPURenderPipeline | null)[]; private pickPipes: (GPURenderPipeline | null)[];
-  private back: GPURenderPipeline[];   // sea and sky
+  /** The city so far: its parts by kind, and the clusters they come in. They grow as tiles arrive. */
+  private prims: Arena[]; private clusters: Arena; private buildings: GPUBuffer; private parts = [0, 0, 0, 0]; private full = false; private proven = false;
+  readonly culler: Culler; private quads: GPUBuffer; private viewBuf: GPUBuffer; private sceneBuf: GPUBuffer;
+  private lit!: GPURenderPipeline[]; private shadow!: (GPURenderPipeline | null)[]; private front!: GPURenderPipeline[]; private pickPipes?: Promise<(GPURenderPipeline | null)[]>; private makePick: () => Promise<(GPURenderPipeline | null)[]>;
+  private back!: GPURenderPipeline[];   // sea and sky
   /** The same pipelines at one sample a pixel, once compiled; and whether the frame being drawn uses them. */
   private planQuick?: GPURenderPipeline[]; private quick?: { lit: GPURenderPipeline[]; back: GPURenderPipeline[] }; private rough = false;
-  private litBind: GPUBindGroup; private bindLit: (zones: GPUTexture, far: GPUTexture, plan: GPUBuffer) => GPUBindGroup; private makeLit: (kind: number, samples: number) => GPURenderPipelineDescriptor;
+  private litBind!: GPUBindGroup; private bindLit: (zones: GPUTexture, far: GPUTexture, plan: GPUBuffer) => GPUBindGroup; private noPlan: readonly [GPUTexture, GPUTexture, GPUBuffer]; private makeLit: (kind: number, samples: number) => GPURenderPipelineDescriptor;
   private makeDay: (kind: number, samples: number) => GPURenderPipelineDescriptor; private day?: Record<'quick' | 'smooth', GPURenderPipeline[]>; private dayAsked = false;
   /** Parts of the lit pass as drawn without an overlay, to go back to; and what the overlay holds on the GPU. */
-  private plain: { lit: GPURenderPipeline[]; quick?: GPURenderPipeline[]; bind: GPUBindGroup }; private overlay: (GPUTexture | GPUBuffer)[] = []; private planPipes?: Promise<GPURenderPipeline[][]>; private depthBind: GPUBindGroup; private primBinds: GPUBindGroup[];
+  private plain!: { lit: GPURenderPipeline[]; quick?: GPURenderPipeline[] }; private overlay?: readonly [GPUTexture, GPUTexture, GPUBuffer]; private planPipes?: Promise<GPURenderPipeline[][]>; private depthBind!: GPUBindGroup; private bindDepth: () => GPUBindGroup; private primL: GPUBindGroupLayout; private primBinds!: GPUBindGroup[];
+  /** Compiles what the first frame needs, away from the main thread. */
+  private compile: () => Promise<void>;
   private shadowViews: GPUTextureView[];
   private msaa?: GPUTexture; private depth?: GPUTexture; private depth1?: GPUTexture;
   private pickTex: GPUTexture; private pickDepth: GPUTexture; private pickRead: GPUBuffer;
@@ -84,14 +81,14 @@ export class Renderer {
   static async create(canvas: HTMLCanvasElement, m: Manifest, heights: Uint16Array): Promise<Renderer> {
     const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('no-webgpu');
-    const need = Math.max(...PRIM_WORDS.map((w, k) => (m.totals[k + 1] ?? 0) * w * 4));
-    if (need > adapter.limits.maxStorageBufferBindingSize) throw new Error('This GPU cannot hold the city: it needs a storage buffer of ' + Math.ceil(need / 1e6) + ' MB.');
+    // The city grows into its buffers, so only a phone that is shown all of Singapore up close needs the most. A card that cannot hold that much leaves out what comes last.
+    const need = Math.max(...PRIM_WORDS.map((w, k) => (m.totals[k + 1] ?? 0) * w * 4)), { limits } = adapter;
     const timing = adapter.features.has('timestamp-query');
     const device = await adapter.requestDevice({
       requiredFeatures: timing ? ['timestamp-query'] : [],
-      requiredLimits: { maxStorageBufferBindingSize: Math.max(need, 134217728), maxBufferSize: Math.max(need, 268435456) },
+      requiredLimits: { maxStorageBufferBindingSize: Math.min(limits.maxStorageBufferBindingSize, Math.max(need, 134217728)), maxBufferSize: Math.min(limits.maxBufferSize, Math.max(need, 268435456)) },
     });
-    return new Renderer(canvas, device, m, heights, timing);
+    const r = new Renderer(canvas, device, m, heights, timing); await r.compile(); return r;
   }
 
   private constructor(canvas: HTMLCanvasElement, device: GPUDevice, m: Manifest, heights: Uint16Array, timing: boolean) {
@@ -99,18 +96,13 @@ export class Renderer {
     this.ctx = canvas.getContext('webgpu')!; this.fmt = navigator.gpu.getPreferredCanvasFormat();
     this.ctx.configure({ device, format: this.fmt, alphaMode: 'opaque' });
     const U = GPUBufferUsage, buf = (label: string, size: number, usage: number) => device.createBuffer({ label, size: Math.max(16, Math.ceil(size / 4) * 4), usage });
-    const [nB, nW, nR, nG, nT, nC] = m.totals as [number, number, number, number, number, number];
-    const S = U.STORAGE | U.COPY_DST;
-    this.prims = [nW, nR, nG, nT].map((n, k) => buf('prims' + k, n * PRIM_WORDS[k]! * 4, S));
-    this.buildings = buf('buildings', nB * 16, S);
-    this.clusters = buf('clusters', nC * CLUSTER_WORDS * 4, S);
-    this.visible = buf('visible', nC * DRAWS * VIEWS * 4, U.STORAGE);
-    this.args = buf('args', VIEWS * DRAWS * ARGS * 4, U.STORAGE | U.INDIRECT | U.COPY_DST | U.COPY_SRC);
-    const zero = new Uint32Array(VIEWS * DRAWS * ARGS); for (let i = 0; i < VIEWS * DRAWS; i++) zero[i * ARGS] = VERTS[i % DRAWS]!;
-    this.argsZero = buf('argsZero', zero.byteLength, U.COPY_SRC | U.COPY_DST); device.queue.writeBuffer(this.argsZero, 0, zero);
+    const [nB, nW, nR, nG, nT, nC] = m.totals as [number, number, number, number, number, number], most = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
+    const arena = (label: string, size: number) => new Arena(device, label, Math.max(size / 6, 2 ** 20), Math.min(size, most));
+    this.prims = [nW, nR, nG, nT].map((n, k) => arena('prims' + k, n * PRIM_WORDS[k]! * 4)); this.clusters = arena('clusters', nC * CLUSTER_WORDS * 4);
+    this.buildings = buf('buildings', nB * 16, U.STORAGE | U.COPY_DST);
     this.quads = buf('quads', VERTS[0]! * 2, U.INDEX | U.COPY_DST);
     device.queue.writeBuffer(this.quads, 0, Uint16Array.from({ length: VERTS[0]! }, (_, i) => Math.floor(i / 6) * 4 + [0, 1, 2, 0, 2, 3][i % 6]!));
-    this.viewBuf = buf('views', VIEWS * VIEW_STRIDE, U.UNIFORM | U.COPY_DST);
+    this.viewBuf = buf('views', (VIEWS + 1) * VIEW_STRIDE, U.UNIFORM | U.COPY_DST); this.culler = new Culler(device, this.viewBuf, VIEWS, VERTS); this.culler.room(this.clusters.buffer, this.parts);
     this.sceneBuf = buf('scene', 448 + SKIN_BYTES, U.UNIFORM | U.COPY_DST); this.device.queue.writeBuffer(this.sceneBuf, 448, skinTable());
     this.statRead = buf('statRead', DRAWS * ARGS * 4, U.MAP_READ | U.COPY_DST);
     this.pickRead = buf('pickRead', 256, U.MAP_READ | U.COPY_DST);
@@ -123,23 +115,22 @@ export class Renderer {
 
     const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, F = GPUShaderStage.FRAGMENT, V = GPUShaderStage.VERTEX;
     const base: GPUBindGroupLayoutEntry[] = [
-      { binding: 0, visibility: VF, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 224 } }, { binding: 1, visibility: VF, buffer: { type: 'uniform' } },
+      { binding: 0, visibility: VF, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: VIEW_BYTES } }, { binding: 1, visibility: VF, buffer: { type: 'uniform' } },
       { binding: 2, visibility: V, buffer: { type: 'read-only-storage' } }, { binding: 3, visibility: V, buffer: { type: 'read-only-storage' } }, { binding: 4, visibility: VF, buffer: { type: 'read-only-storage' } }];
     const depthL = device.createBindGroupLayout({ entries: base });
     const litL = device.createBindGroupLayout({ entries: [...base, { binding: 5, visibility: F, texture: { sampleType: 'depth', viewDimension: '2d-array' } }, { binding: 6, visibility: F, sampler: { type: 'comparison' } }, { binding: 7, visibility: F, texture: {} }, { binding: 8, visibility: F, sampler: {} },
       { binding: 9, visibility: F, texture: { sampleType: 'uint', viewDimension: '2d-array' } }, { binding: 10, visibility: F, texture: {} }, { binding: 11, visibility: F, buffer: { type: 'uniform' } }, { binding: 12, visibility: F, sampler: { type: 'non-filtering' } }] });
-    const primL = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: V, buffer: { type: 'read-only-storage' } }] });
-    const baseE: GPUBindGroupEntry[] = [
-      { binding: 0, resource: { buffer: this.viewBuf, size: 224 } }, { binding: 1, resource: { buffer: this.sceneBuf } }, { binding: 2, resource: { buffer: this.clusters } },
-      { binding: 3, resource: { buffer: this.visible } }, { binding: 4, resource: { buffer: this.buildings } }];
-    this.depthBind = device.createBindGroup({ layout: depthL, entries: baseE });
-    const litE: GPUBindGroupEntry[] = [...baseE, { binding: 5, resource: this.shadows }, { binding: 6, resource: this.shadowSampler },
+    const primL = this.primL = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: V, buffer: { type: 'read-only-storage' } }] });
+    const baseE = (): GPUBindGroupEntry[] => [
+      { binding: 0, resource: { buffer: this.viewBuf, size: VIEW_BYTES } }, { binding: 1, resource: { buffer: this.sceneBuf } }, { binding: 2, resource: { buffer: this.clusters.buffer } },
+      { binding: 3, resource: { buffer: this.culler.visible } }, { binding: 4, resource: { buffer: this.buildings } }];
+    this.bindDepth = () => device.createBindGroup({ layout: depthL, entries: baseE() });
+    const litE: GPUBindGroupEntry[] = [{ binding: 5, resource: this.shadows }, { binding: 6, resource: this.shadowSampler },
       { binding: 7, resource: hm.createView() }, { binding: 8, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' }) }];
     const nearest = device.createSampler();
-    this.bindLit = (zones, far, plan) => device.createBindGroup({ layout: litL, entries: [...litE, { binding: 9, resource: zones.createView({ dimension: '2d-array' }) }, { binding: 10, resource: far.createView() }, { binding: 11, resource: { buffer: plan } }, { binding: 12, resource: nearest }] });
+    this.bindLit = (zones, far, plan) => device.createBindGroup({ layout: litL, entries: [...baseE(), ...litE, { binding: 9, resource: zones.createView({ dimension: '2d-array' }) }, { binding: 10, resource: far.createView() }, { binding: 11, resource: { buffer: plan } }, { binding: 12, resource: nearest }] });
     const none = (format: GPUTextureFormat) => device.createTexture({ size: [1, 1], format, usage: GPUTextureUsage.TEXTURE_BINDING });
-    this.litBind = this.bindLit(none('r8uint'), none('rgba8unorm'), buf('noPlan', PLAN_BYTES, U.UNIFORM));
-    this.primBinds = [0, 1, 2, 3, 3, 3].map((k) => device.createBindGroup({ layout: primL, entries: [{ binding: 0, resource: { buffer: this.prims[k]! } }] }));
+    this.noPlan = [none('r8uint'), none('rgba8unorm'), buf('noPlan', PLAN_BYTES, U.UNIFORM)]; this.bind();
 
     const VS = ['vsWall', 'vsRoof', 'vsGround', 'vsTree', 'vsTreeFar', 'vsTreeFine'], FS = ['fsWall', 'fsRoof', 'fsGround', 'fsTree', 'fsTree', 'fsTreeFine'];
     const mod = (code: string) => device.createShaderModule({ code });
@@ -148,27 +139,20 @@ export class Renderer {
     const desc = (vs: string, fs: string, depthWrite = true, overlay = false, count = SAMPLES, night = true): GPURenderPipelineDescriptor => ({
       layout: litP, vertex: { module: lit, entryPoint: vs === 'vsRoof' ? 'vsRoofLit' : vs }, fragment: { module: lit, entryPoint: fs, constants: { ...(overlay ? { OVERLAY: 1 } : {}), ...(night ? {} : { NIGHT: 0 }) }, targets: [{ format: this.fmt }] },
       multisample: { count }, depthStencil: { format: DEPTH, depthWriteEnabled: depthWrite, depthCompare: 'greater-equal' } });
-    const pipe = (vs: string, fs: string, depthWrite = true) => device.createRenderPipeline(desc(vs, fs, depthWrite));
     this.makeLit = (k, samples) => desc(VS[k]!, FS[k]!, true, true, samples);
     this.makeDay = (k, samples) => desc(VS[k]!, FS[k]!, true, false, samples, false);
-    this.lit = VS.map((v, i) => pipe(v, FS[i]!)); this.plain = { lit: this.lit, bind: this.litBind };
-    this.back = [pipe('vsSea', 'fsSea'), pipe('vsSky', 'fsSky', false)];
-    // Built in the background; until they are ready, moving frames are smoothed too.
-    const later = (vs: string, fs: string, depthWrite = true) => device.createRenderPipelineAsync(desc(vs, fs, depthWrite, false, 1));
-    void Promise.all([...VS.map((v, i) => later(v, FS[i]!)), later('vsSea', 'fsSea'), later('vsSky', 'fsSky', false)]).then((p) => {
-      const lit = p.slice(0, DRAWS); this.plain.quick = lit; this.quick = { lit: this.planQuick ?? lit, back: p.slice(DRAWS) };
-    }).catch(() => {});
-    this.shadow = VS.map((v, i) => i === 2 || i === 5 ? null : device.createRenderPipeline({ layout: depP, vertex: { module: sh, entryPoint: v }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater', depthBias: -2, depthBiasSlopeScale: -2 } }));
-    this.pickPipes = VS.map((v, i) => i > 2 ? null : device.createRenderPipeline({ layout: depP, vertex: { module: pk, entryPoint: v }, fragment: { module: pk, entryPoint: i ? 'fsPick' : 'fsPickWall', targets: [{ format: 'r32uint' }] }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' } }));
+    const later = (vs: string, fs: string, samples = SAMPLES, depthWrite = true) => device.createRenderPipelineAsync(desc(vs, fs, depthWrite, false, samples)), all = (samples: number) => Promise.all([...VS.map((v, i) => later(v, FS[i]!, samples)), later('vsSea', 'fsSea', samples), later('vsSky', 'fsSky', samples, false)]);
+    const deep = (entryPoint: string, more: Partial<GPUDepthStencilState> = {}) => device.createRenderPipelineAsync({ layout: depP, vertex: { module: sh, entryPoint }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater', ...more } });
+    this.compile = async () => {
+      const [lit, shadow, front] = await Promise.all([all(SAMPLES), Promise.all(VS.map((v, i) => i === 2 || i === 5 ? null : deep(v, { depthBias: -2, depthBiasSlopeScale: -2 }))), Promise.all(VS.slice(0, 2).map((v) => deep(v)))]);
+      this.lit = lit.slice(0, DRAWS); this.back = lit.slice(DRAWS); this.plain = { lit: this.lit }; this.shadow = shadow; this.front = front;
+      // Built once the first are done; until they are ready, moving frames are smoothed too.
+      void all(1).then((p) => { const lit = p.slice(0, DRAWS); this.plain.quick = lit; this.quick = { lit: this.planQuick ?? lit, back: p.slice(DRAWS) }; }).catch(() => {});
+    };
+    this.makePick = () => Promise.all(VS.map((v, i) => i > 2 ? null : device.createRenderPipelineAsync({ layout: depP, vertex: { module: pk, entryPoint: v }, fragment: { module: pk, entryPoint: i ? 'fsPick' : 'fsPickWall', targets: [{ format: 'r32uint' }] }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' } })));
     this.pickTex = device.createTexture({ size: [1, 1], format: 'r32uint', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
     this.pickDepth = device.createTexture({ size: [1, 1], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT });
 
-    this.cullPipe = device.createComputePipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [device.createBindGroupLayout({ entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 224 } }, { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }, { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }] })] }),
-      compute: { module: mod(CULL), entryPoint: 'main' } });
-    this.cullBind = device.createBindGroup({ layout: this.cullPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.viewBuf, size: 224 } }, { binding: 1, resource: { buffer: this.clusters } }, { binding: 2, resource: { buffer: this.visible } }, { binding: 3, resource: { buffer: this.args } }] });
     if (timing) this.ts = { set: device.createQuerySet({ type: 'timestamp', count: 2 }), resolve: buf('tsR', 16, U.QUERY_RESOLVE | U.COPY_SRC), read: buf('tsM', 16, U.MAP_READ | U.COPY_DST), busy: false };
     this.clouds = new Clouds(device, this.fmt, this.viewBuf, this.sceneBuf, this.shadows, this.shadowSampler);
     this.ao = new AmbientOcclusion(device, this.fmt);
@@ -177,11 +161,11 @@ export class Renderer {
   // --- layers
   /** Bindings 0 to 3 are the view, the scene, the shadow maps and their sampler; a layer's own buffers follow. */
   layerLayout(own: GPUBufferBindingLayout[], visibility: number = GPUShaderStage.VERTEX): GPUBindGroupLayout {
-    return this.device.createBindGroupLayout({ entries: [{ binding: 0, visibility, buffer: { type: 'uniform', minBindingSize: 224 } }, { binding: 1, visibility, buffer: { type: 'uniform' } },
+    return this.device.createBindGroupLayout({ entries: [{ binding: 0, visibility, buffer: { type: 'uniform', minBindingSize: VIEW_BYTES } }, { binding: 1, visibility, buffer: { type: 'uniform' } },
       { binding: 2, visibility, texture: { sampleType: 'depth', viewDimension: '2d-array' } }, { binding: 3, visibility, sampler: { type: 'comparison' } }, ...own.map((buffer, i) => ({ binding: 4 + i, visibility, buffer }))] });
   }
   layerBind(layout: GPUBindGroupLayout, own: GPUBuffer[]): GPUBindGroup {
-    return this.device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: this.viewBuf, size: 224 } }, { binding: 1, resource: { buffer: this.sceneBuf } }, { binding: 2, resource: this.shadows }, { binding: 3, resource: this.shadowSampler }, ...own.map((buffer, i) => ({ binding: 4 + i, resource: { buffer } }))] });
+    return this.device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: this.viewBuf, size: VIEW_BYTES } }, { binding: 1, resource: { buffer: this.sceneBuf } }, { binding: 2, resource: this.shadows }, { binding: 3, resource: this.shadowSampler }, ...own.map((buffer, i) => ({ binding: 4 + i, resource: { buffer } }))] });
   }
   /** One pipeline for each vertex function and way of drawing. Unless `blend` says otherwise, colours are premultiplied and those without cover add light. `light` is the entry that is only light, and so hides nothing. */
   async layerPipes(module: GPUShaderModule, layout: GPUBindGroupLayout, entries: string[], cull: boolean, light = -1, blend?: GPUBlendState): Promise<Record<Way, GPURenderPipeline[]>> {
@@ -205,14 +189,20 @@ export class Renderer {
   /** Draw these layers every frame, or with none, stop and free what that needed. */
   setMoving(...layers: Layer[]) { this.moving = layers; this.fresh = false; if (!layers.length) { this.held?.destroy(); this.held = undefined; } if (!layers.some((l) => 'deep' in l)) { this.spare?.destroy(); this.spare = undefined; } }
 
+  /** Everything that names the city's buffers, which are new ones whenever they have grown. */
+  private bind() {
+    this.depthBind = this.bindDepth(); this.litBind = this.bindLit(...this.overlay ?? this.noPlan);
+    this.primBinds = [0, 1, 2, 3, 3, 3].map((k) => this.device.createBindGroup({ layout: this.primL, entries: [{ binding: 0, resource: { buffer: this.prims[k]!.buffer } }] }));
+  }
   /** Append one level of a tile to the arenas. b0 is the tile's first global building id, the same for all its levels. */
   addTile(t: TileData, b0: number) {
-    const q = this.device.queue, u = this.used, c = t.clusters;
-    for (let i = 0; i < c.length; i += CLUSTER_WORDS) { c[i]! += u.prims[c[i + 1]! >>> 16]!; c[i + 3] = b0; }
-    t.prims.forEach((p, k) => { if (p.length) q.writeBuffer(this.prims[k]!, u.prims[k]! * PRIM_WORDS[k]! * 4, p as Uint32Array<ArrayBuffer>); u.prims[k]! += p.length / PRIM_WORDS[k]!; });
-    q.writeBuffer(this.buildings, b0 * 16, t.buildings as Uint32Array<ArrayBuffer>); u.buildings += t.buildings.length / 4;
-    q.writeBuffer(this.clusters, u.clusters * CLUSTER_WORDS * 4, c as Uint32Array<ArrayBuffer>); u.clusters += c.length / CLUSTER_WORDS;
-    this.loaded++;
+    const most = Math.min(this.device.limits.maxStorageBufferBindingSize, this.device.limits.maxBufferSize); this.loaded++;
+    if (this.full || t.prims.some((p, k) => this.prims[k]!.used + p.byteLength > most)) { if (!this.full) console.warn('This GPU is full: what comes now is left out.'); this.full = true; return; }
+    const c = t.clusters, at = this.prims.map((a, k) => a.used / 4 / PRIM_WORDS[k]!), lists = this.culler.version; let moved = false;
+    for (let i = 0; i < c.length; i += CLUSTER_WORDS) { const k = c[i + 1]! >>> 16; c[i]! += at[k]!; c[i + 3] = b0; this.parts[k]!++; }
+    t.prims.forEach((p, k) => { moved = this.prims[k]!.add(p) || moved; }); moved = this.clusters.add(c) || moved;
+    this.device.queue.writeBuffer(this.buildings, b0 * 16, t.buildings as Uint32Array<ArrayBuffer>);
+    this.culler.room(this.clusters.buffer, this.parts); if (moved || lists !== this.culler.version) this.bind();
   }
 
   /**
@@ -226,19 +216,19 @@ export class Renderer {
   }
   /** Drape land use zones over the map, or take them off again and free their memory. */
   async setPlan(plan: { info: PlanInfo; grids: PlanGrids } | null): Promise<void> {
-    if (!plan) { this.lit = this.plain.lit; this.planQuick = undefined; if (this.quick) this.quick.lit = this.plain.quick!; this.litBind = this.plain.bind; this.overlay.forEach((o) => o.destroy()); this.overlay = []; return; }
+    if (!plan) { this.lit = this.plain.lit; this.planQuick = undefined; if (this.quick) this.quick.lit = this.plain.quick!; const old = this.overlay; this.overlay = undefined; this.bind(); old?.forEach((o) => o.destroy()); return; }
     const { device } = this, { info: m, grids: g } = plan, hw = m.w / HALVES, usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
     const [pipes, quick] = await (this.planPipes ??= Promise.all([SAMPLES, 1].map((n) => Promise.all(this.plain.lit.map((_, k) => device.createRenderPipelineAsync(this.makeLit(k, n)))))));
     const zones = device.createTexture({ size: [hw, m.h, HALVES], format: 'r8uint', usage });
     device.queue.writeTexture({ texture: zones }, g.zones as Uint8Array<ArrayBuffer>, { bytesPerRow: hw, rowsPerImage: m.h }, [hw, m.h, HALVES]);
     const far = device.createTexture({ size: [g.lw, g.lh], format: 'rgba8unorm-srgb', usage, mipLevelCount: g.levels.length });
     const table = device.createBuffer({ size: PLAN_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.overlay.forEach((o) => o.destroy()); this.overlay = [zones, far, table]; this.shadePlan(m, g.levels, []);
-    this.litBind = this.bindLit(zones, far, table); this.lit = pipes!; this.planQuick = quick; if (this.quick) this.quick.lit = quick!;
+    const old = this.overlay; this.overlay = [zones, far, table]; this.shadePlan(m, g.levels, []); this.bind(); old?.forEach((o) => o.destroy());
+    this.lit = pipes!; this.planQuick = quick; if (this.quick) this.quick.lit = quick!;
   }
   /** Colour only some zones (by number, from 1) and grey the rest of the map; or colour them all, if none are given. */
   shadePlan(m: PlanInfo, levels: Uint8Array[], only: number[]) {
-    const [, far, table] = this.overlay as [GPUTexture, GPUTexture, GPUBuffer], q = this.device.queue; if (!far) return;
+    if (!this.overlay) return; const [, far, table] = this.overlay, q = this.device.queue;
     levels.forEach((l, i) => { const w = far.width >> i; q.writeTexture({ texture: far, mipLevel: i }, l as Uint8Array<ArrayBuffer>, { bytesPerRow: w * 4 }, [w, far.height >> i]); });
     const f = new Float32Array(PLAN_BYTES / 4); f.set([m.x, m.y, m.cell, m.w / HALVES, m.w, m.h, COARSE, only.length ? 1 : 0]);
     m.zones.forEach(([, c], i) => { if (!only.length || only.includes(i + 1)) f.set([...[1, 3, 5].map((k) => (parseInt(c.slice(k, k + 2), 16) / 255) ** 2), 1], 8 + (i + 1) * 4); });
@@ -269,84 +259,47 @@ export class Renderer {
   }
 
   private sceneData = new Float32Array(112); private viewData = new Float32Array(56);
-  private writeView(i: number, vp: Mat4, eye: Vec3, pl: number[][], px: number, isOrtho: boolean, detail = 1) {
-    const f = this.viewData, u = new Uint32Array(f.buffer), fx = Math.floor(eye[0]), fy = Math.floor(eye[1]);
-    f.set(vp, 0); f.set([fx, fy, detail, (1 + detail) / 2, eye[0] - fx, eye[1] - fy, eye[2], 0], 16); pl.forEach((p, k) => f.set(p, 24 + k * 4));
-    f[44] = px; f[45] = isOrtho ? 1 : 0; u[46] = this.used.clusters; u[47] = i * DRAWS;
-    const cap = this.m.totals[5]!; for (let k = 0; k < DRAWS; k++) u[48 + k] = (i * DRAWS + k) * cap;
-    this.device.queue.writeBuffer(this.viewBuf, i * VIEW_STRIDE, f);
+  private writeView(i: number, vp: Mat4, eye: Vec3, pl: number[][], px: number, isOrtho: boolean, detail = 1, hides = false) {
+    const f = this.viewData, u = new Uint32Array(f.buffer), fx = Math.floor(eye[0]), fy = Math.floor(eye[1]), put = (k: number) => this.device.queue.writeBuffer(this.viewBuf, k * VIEW_STRIDE, f);
+    f.set(vp, 0); f.set([fx, fy, detail, (1 + detail) / 2, eye[0] - fx, eye[1] - fy, eye[2], hides ? 1 : 0], 16); pl.forEach((p, k) => f.set(p, 24 + k * 4));
+    f[44] = px; f[45] = isOrtho ? 1 : 0; u[46] = this.clusters.used / 4 / CLUSTER_WORDS; this.culler.lists(u, i, hides); put(i);
+    if (hides) { u.set(this.culler.frontLists, 48); put(FRONT_VIEW); }
   }
 
   private setup(cam: Camera) {
-    const h = this.canvas.height, eye = cam.eye, f = this.sceneData, u = new Uint32Array(f.buffer), up = this.sun[2];
+    const h = this.canvas.height, eye = cam.eye, f = this.sceneData, u = new Uint32Array(f.buffer), m = this.weather.mood, L = light(this.sun, m);
     // From a car, nearer things hide most of what is small and far: there, sizes are judged in the page's pixels rather than the screen's finer ones.
-    this.writeView(0, cam.vp, eye, cam.planes, h / (2 * Math.tan(cam.fov / 2)), false, this.whole ? clamp(cam.h / h, .5, 1) : 1);
-    const day = clamp((up + .04) / .22, 0, 1), night = 1 - clamp((up + .1) / .2, 0, 1), dusk = Math.exp(-((up - .04) ** 2) / .02);
-    const key: Vec3 = up > -.03 ? this.sun : norm([.4, -.35, .85]);   // moonlight stands in after sunset
-    // cascades: spheres around what the camera is looking at, snapped to whole texels
-    const d = cam.walk ? 150 : Math.hypot(cam.cur.x - eye[0], cam.cur.y - eye[1], eye[2]);
-    // Sun and city are static, so a cascade is redrawn only when its (coarsely snapped) coverage changes, and only one per frame to keep frames even.
-    this.staleShadows = []; this.frame++;
-    const want = [.75, 2.4, 8].map((k, i) => {
-      const r = 2 ** (Math.ceil(Math.log2(Math.max(120, d * k)) * 2) / 2) * 1.12, reach = clamp(d * [.85, 1.9, 5.5][i]!, 0, 24000), flat = norm([cam.fwd[0], cam.fwd[1], 0]);
-      const ahead = Math.max(0, reach - d) * Math.cos(cam.cur.pitch), grid = r / 6;
-      const c: Vec3 = [Math.round((cam.cur.x + flat[0] * ahead) / grid) * grid, Math.round((cam.cur.y + flat[1] * ahead) / grid) * grid, 0];
-      return { key: [r, c[0], c[1], ...key, this.loaded].join(), r, c, L: key, at: this.frame };
-    });
-    const stale = want.map((_, i) => i).filter((i) => want[i]!.key !== this.maps[i]?.key).sort((a, b) => (this.maps[a]?.at ?? -1) - (this.maps[b]?.at ?? -1));
-    this.staleShadows = this.maps.length ? stale.slice(0, 1) : stale;
-    this.pending = stale.length > this.staleShadows.length;
-    for (const i of this.staleShadows) this.maps[i] = want[i]!;
-    // The matrices follow the eye every frame even when the maps themselves are kept. Each is that of the map as it was drawn, not as it is wanted: one still waiting its turn would throw its shadows askew.
-    for (let i = 0; i < want.length; i++) {
-      const { r, c, L } = this.maps[i]!, side = norm(cross(Math.abs(L[2]) > .98 ? [0, 1, 0] : [0, 0, 1], L)), top = cross(L, side), rot = viewRotation(side, top, [-L[0], -L[1], -L[2]]), tex = 2 * r / SHADOW_SIZE;
-      const snap = (v: Vec3) => Math.floor(dot(c, v) / tex) * tex - dot(eye, v), depth = r + 700;
-      const t = Float64Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -snap(side), -snap(top), -(dot(c, L) - dot(eye, L)), 1);
-      const vp = mul(mul(ortho(r, depth), t), rot);
-      f.set(vp, i * 16); f[48 + i] = r;
-      this.writeView(1 + i, vp, eye, planes(vp), 1 / tex, true);
-    }
-    const mix3 = (a: Vec3, b: Vec3, t: number): Vec3 => [0, 1, 2].map((i) => lerp(a[i]!, b[i]!, t)) as Vec3;
-    const m = this.weather.mood;
-    const sunC = mix3([1.25, .5, .2], [1.62, 1.47, 1.24], clamp(up / .35, 0, 1)).map((v) => v * clamp((up + .03) / .1, 0, 1) * m.sun) as Vec3;
-    const slate = (c: Vec3, k: number): Vec3 => { const l = c[0] * .3 + c[1] * .55 + c[2] * .15; return mix3(c, [l * .88, l * .93, l * 1.02], k); };
-    const skyTop = slate(mix3([.016, .026, .062], [.2, .4, .75], day), m.dull * .78).map((v) => v * lerp(1, m.veilLight * .82, m.dull)) as Vec3;
-    const skyLow = slate(mix3(mix3([.052, .054, .088], [.72, .82, .92], day), [.95, .5, .28], dusk * .75 * (1 - m.dull * .7)), m.dull * .82).map((v) => v * lerp(1, m.veilLight * .85, m.dull)) as Vec3;
-    const grd = slate(mix3([.02, .022, .03], [.4, .37, .32], day), m.dull * .6).map((v) => v * lerp(1, m.veilLight * .8, m.dull)) as Vec3;
-    f.set([...key, 0, ...(up > -.03 ? sunC : [.06, .072, .11]), 0], 52);
-    f.set([...skyTop, 0], 60);
-    f.set([...skyLow, 0], 64);
-    f.set([...grd, 0], 68);
+    this.writeView(0, cam.vp, eye, cam.planes, h / (2 * Math.tan(cam.fov / 2)), false, this.whole ? clamp(cam.h / h, .5, 1) : 1, this.culler.hide);
+    this.cascades.update(cam, L.key, this.loaded).forEach(({ vp, r, texel }, i) => { f.set(vp, i * 16); f[48 + i] = r; this.writeView(1 + i, vp, eye, planes(vp), 1 / texel, true); });
+    this.pending = this.cascades.waiting; this.night = L.night;
+    f.set([...L.key, 0, ...L.sun, 0, ...L.top, 0, ...L.low, 0, ...L.ground, 0], 52);
     const t = Math.tan(cam.fov / 2), a = t * cam.w / cam.h;
     f.set([...cam.right.map((v) => v * a), 0, ...cam.up.map((v) => v * t), 0, ...cam.fwd, 0], 72);
     f.set([this.m.x0, this.m.y0, this.m.cell, 0, this.canvas.width, h], 84);
-    this.night = night; u[90] = this.mode; u[91] = this.selected; f[92] = night; f[93] = eye[2]; u[94] = this.selectedEnd; u[95] = this.away;
-    // Aerial haze: colour away from sun, toward sun, upper sky tint, and weather state.
-    const hazeWarm = mix3(skyLow, [1.05, .86, .64], day * (1 - m.dull) * .45 + dusk * (1 - m.dull * .7) * .65);
-    f.set([...skyLow, m.haze, ...hazeWarm, 1 / m.hazeTall, ...skyTop, 0.35 * (1 - m.dull * .6), m.rain, this.weather.wet, m.cover, this.weather.time], 96);
+    u[90] = this.mode; u[91] = this.selected; f[92] = L.night; f[93] = eye[2]; u[94] = this.selectedEnd; u[95] = this.away;
+    // aerial haze: colour away from the sun, toward it, a tint of the upper sky, and the state of the weather
+    f.set([...L.low, m.haze, ...L.warm, 1 / m.hazeTall, ...L.top, 0.35 * (1 - m.dull * .6), m.rain, this.weather.wet, m.cover, this.weather.time], 96);
     this.device.queue.writeBuffer(this.sceneBuf, 0, f);
   }
 
-  private cull(enc: GPUCommandEncoder, views: number[], timed = false) {
-    for (const v of views) enc.copyBufferToBuffer(this.argsZero, v * DRAWS * ARGS * 4, this.args, v * DRAWS * ARGS * 4, DRAWS * ARGS * 4);
-    const p = enc.beginComputePass(timed && this.ts ? { timestampWrites: { querySet: this.ts.set, beginningOfPassWriteIndex: 0 } } : {});
-    p.setPipeline(this.cullPipe);
-    if (this.used.clusters) for (const v of views) { p.setBindGroup(0, this.cullBind, [v * VIEW_STRIDE]); p.dispatchWorkgroups(Math.ceil(this.used.clusters / 64)); }
-    p.end();
-  }
+  /** All draws of a view, by kind: those kinds that have a pipeline. */
   private drawAll(p: GPURenderPassEncoder, pipes: (GPURenderPipeline | null)[], bind: GPUBindGroup, view: number) {
+    const { args } = this.culler;
     p.setBindGroup(0, bind, [view * VIEW_STRIDE]); p.setIndexBuffer(this.quads, 'uint16');
-    pipes.forEach((pipe, k) => { if (!pipe) return; p.setPipeline(pipe); p.setBindGroup(1, this.primBinds[k]!); const at = (view * DRAWS + k) * ARGS * 4; if (k) p.drawIndirect(this.args, at); else p.drawIndexedIndirect(this.args, at); });
+    pipes.forEach((pipe, k) => { if (!pipe) return; p.setPipeline(pipe); p.setBindGroup(1, this.primBinds[k]!); const at = (view * DRAWS + k) * ARGS * 4; if (k) p.drawIndirect(args, at); else p.drawIndexedIndirect(args, at); });
   }
 
   render(cam: Camera) {
     this.resize(cam); this.setup(cam);
     const room = this.indoors?.(cam); this.inside = !!room; if (room) return this.within(cam, room);
+    // a browser that will not run the sums for what is hidden says so the first time; it then draws the lot
+    const proof = !this.proven && this.culler.hide && this.clusters.used > 0; if (proof) this.device.pushErrorScope('validation');
     const enc = this.device.createCommandEncoder(), ts = this.ts, time = !!ts && !ts.busy;
     this.clouds.update(enc, this.weather, this.sun);
     this.pending = this.pending || this.clouds.busy;
-    this.cull(enc, [0, ...this.staleShadows.map((i) => i + 1)], time);
-    for (const i of this.staleShadows) {
+    const stale = this.cascades.stale; if (this.culler.hide) this.culler.before(enc, this.canvas.width, this.canvas.height, (p) => this.drawAll(p, this.front, this.depthBind, FRONT_VIEW));
+    this.culler.run(enc, [0, ...stale.map((i) => i + 1)], this.clusters.used / 4 / CLUSTER_WORDS, time ? { querySet: ts!.set, beginningOfPassWriteIndex: 0 } : undefined);
+    for (const i of stale) {
       const view = this.shadowViews[i]!, p = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } });
       this.drawAll(p, this.shadow, this.depthBind, 1 + i); p.end();
     }
@@ -373,12 +326,13 @@ export class Renderer {
     }
     this.fresh = keep; if (keep) this.over(enc, cam, time);
     this.send(enc, time, true);
+    if (proof) { this.proven = this.pending = true; void this.device.popErrorScope().then((e) => { if (e) { console.warn('Hidden buildings are drawn too:', e.message); this.culler.hide = false; } }).catch(() => {}); }
   }
   /** Render a lightweight 1-sample rear-view mirror (no shadows, no AO, no clouds) into `target`. */
   renderMirror(enc: GPUCommandEncoder, vp: Mat4, eye: Vec3, fov: number, target: GPUTextureView, depth: GPUTextureView, height: number) {
     if (!this.quick) return;
     this.writeView(MIRROR_VIEW, vp, eye, planes(vp), height / (2 * Math.tan(fov / 2)), false, 0.55);
-    this.cull(enc, [MIRROR_VIEW]);
+    this.culler.run(enc, [MIRROR_VIEW], this.clusters.used / 4 / CLUSTER_WORDS);
     const p = enc.beginRenderPass({
       colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
       depthStencilAttachment: { view: depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' },
@@ -421,7 +375,7 @@ export class Renderer {
   private send(enc: GPUCommandEncoder, time: boolean, whole: boolean) {
     const ts = this.ts;
     if (time) { enc.resolveQuerySet(ts!.set, 0, 2, ts!.resolve, 0); enc.copyBufferToBuffer(ts!.resolve, 0, ts!.read, 0, 16); }
-    const stat = whole && !this.statBusy; if (stat) enc.copyBufferToBuffer(this.args, 0, this.statRead, 0, DRAWS * ARGS * 4);
+    const stat = whole && !this.statBusy; if (stat) enc.copyBufferToBuffer(this.culler.args, 0, this.statRead, 0, DRAWS * ARGS * 4);
     const t0 = performance.now(), alone = this.inflight === 0; this.device.queue.submit([enc.finish()]); this.inflight++;
     void this.device.queue.onSubmittedWorkDone().catch(() => {}).then(() => { this.inflight--; this.took = performance.now() - t0; if (!ts && alone) { this.stats.gpuMs = performance.now() - t0; } });
     this.stats.scale = this.scale;
@@ -435,10 +389,11 @@ export class Renderer {
     return this.picking = this.picking.catch(() => NONE).then(async () => {
       const f = cam.ray(px, py), r = norm(cross(f, cam.up)), up = cross(r, f), ang = cam.fov / cam.h * .5;
       const vp = mul(perspective(ang, 1, .5), viewRotation(r, up, f));
-      this.writeView(PICK_VIEW, vp, cam.eye, planes(vp), cam.h / (2 * Math.tan(cam.fov / 2)) * Math.min(devicePixelRatio, 2), false);
-      const enc = this.device.createCommandEncoder(); this.cull(enc, [PICK_VIEW]);
+      const eye: Vec3 = [...cam.eye], px1 = cam.h / (2 * Math.tan(cam.fov / 2)) * Math.min(devicePixelRatio, 2);   // as they are now: the pipelines may still have to be made
+      const pipes = await (this.pickPipes ??= this.makePick()); this.writeView(PICK_VIEW, vp, eye, planes(vp), px1, false);
+      const enc = this.device.createCommandEncoder(); this.culler.run(enc, [PICK_VIEW], this.clusters.used / 4 / CLUSTER_WORDS);
       const p = enc.beginRenderPass({ colorAttachments: [{ view: this.pickTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [NONE, 0, 0, 0] }], depthStencilAttachment: { view: this.pickDepth.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
-      this.drawAll(p, this.pickPipes, this.depthBind, PICK_VIEW); p.end();
+      this.drawAll(p, pipes, this.depthBind, PICK_VIEW); p.end();
       enc.copyTextureToBuffer({ texture: this.pickTex }, { buffer: this.pickRead, bytesPerRow: 256 }, [1, 1]);
       this.device.queue.submit([enc.finish()]);
       await this.pickRead.mapAsync(GPUMapMode.READ, 0, 4);

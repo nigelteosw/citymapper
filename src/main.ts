@@ -10,6 +10,9 @@ import { WEATHER_KINDS, type WeatherKind } from './engine/weather.ts';
 import { Surfaces } from './land/surfaces.ts';
 import { Terrain } from './land/terrain.ts';
 import { bindSearch, esc } from './ui/search.ts';
+import { about } from './ui/about.ts';
+import { bindLegend } from './ui/legend.ts';
+import { status } from './ui/status.ts';
 import { MasterPlan } from './land/masterplan.ts';
 import { Pace } from './engine/pace.ts';
 import { Minimap } from './ui/minimap.ts';
@@ -80,7 +83,7 @@ async function start() {
   const time = (h: number) => `${String(Math.floor(h) % 24).padStart(2, '0')}:${String(Math.floor(h % 1 * 60 + .01)).padStart(2, '0')}`;
   const setSun = () => { r.sun = sunDirection(day, hour); $('clock').textContent = time(hour); document.documentElement.classList.toggle('night', r.sun[2] < -.02); invalidate(); };
   const [sunrise, sunset] = [[5, 1], [21, -1]].map(([h, step]) => { let t = h!; while (sunDirection(day, t)[2] < -.0145) t += step! / 120; return t; }) as [number, number];
-  const resize = () => { cam.w = innerWidth; cam.h = innerHeight; document.documentElement.style.setProperty('--tools', `${Math.ceil($('tools').getBoundingClientRect().width)}px`); cover(); void showStrip(); invalidate(); };
+  const resize = () => { cam.w = innerWidth; cam.h = innerHeight; document.documentElement.style.setProperty('--tools', `${Math.ceil($('tools').getBoundingClientRect().width)}px`); cover(); void legend.strip(); invalidate(); };
   /** Tell the labels which parts of the screen are under panels. True if that has changed. */
   const cover = () => {
     const was = String(labels.covered);
@@ -145,7 +148,7 @@ async function start() {
     else if (++idle === 8) { resting = true; if (!r.smooth) { r.scale = 1; r.smooth = true; dirty = true; } }
     const on = moving || dirty || fading || idle < 10; if (on || live) requestAnimationFrame(frame); else { running = false; expect(); }
     if (!on && idle < 99) { idle = 99;   // just come to rest
-      fps = 0; loader.look(); void lamps(); void farms(); void settled(); void rails(); void folk(); showStats(); save(); void showStrip(); if (cover()) invalidate(); }
+      fps = 0; loader.look(); void lamps(); void farms(); void settled(); void rails(); void folk(); showStats(); save(); void legend.strip(); if (cover()) invalidate(); }
   }
   /** Moving traffic, while it is switched on. At rest it is drawn at most 60 times a second, or 30 on a phone, to spare the battery. */
   let cars: Vehicles | undefined, ships: Sailing | undefined, moored: Moored | undefined, shown = 0; const calmly = matchMedia('(pointer: coarse)').matches ? 30 : 12;
@@ -245,36 +248,14 @@ async function start() {
     canvas.addEventListener('pointerdown', seen, { once: true }); canvas.addEventListener('wheel', seen, { once: true, passive: true });
   }
 
-  /** Say what is being downloaded, but only when something has to be. */
-  const dataBox = $('data'), dataTitle = dataBox.children[0] as HTMLElement, dataText = dataBox.children[1] as HTMLElement, loadEl = $('load'), loadBar = loadEl.firstElementChild as HTMLElement, statsEl = $('stats');
-  let dataShown = false, dataWas = '', statsWas = '', loadDone = -1;
-  function showDownload(left: number) {
-    const need = Math.ceil(loader.got + loader.left), stuck = loader.stuck > 0, show = !!left && (need > (loader.settled ? 5 : 1) || stuck);
-    if (show !== dataShown) { dataShown = show; dataBox.hidden = !show; } if (!show) return;
-    const title = stuck ? 'Some of the map is not loading' : `Downloading this area: ${Math.min(need, Math.floor(loader.got))} of ${need} MB`;
-    const text = stuck ? 'Still trying. If this stays, check your connection or reload the page.' : 'Other areas load as you go to them. Each is saved in this browser, so it opens quicker next time.';
-    const now = title + '\n' + text; if (now === dataWas) return; dataWas = now; if (dataTitle.textContent !== title) dataTitle.textContent = title; if (dataText.textContent !== text) dataText.textContent = text;
-  }
-  function showStats() {
-    const left = loader.remaining, s = r.stats, parts: string[] = [];
-    const done = Math.round((1 - left / loader.inView) * 100);
-    if (loadEl.hidden !== !left) loadEl.hidden = !left;
-    if (done !== loadDone) { loadDone = done; loadEl.setAttribute('aria-valuenow', String(done)); loadBar.style.width = done + '%'; }
-    if (left) parts.push(`Loading ${done}%`);
-    if (loader.stuck) parts.push(`${loader.stuck} map files are being retried`);
-    showDownload(left);
-    if (fps > 1) parts.push(`${Math.round(fps)} fps`);
-    if (s.gpuMs) parts.push(`${s.gpuMs.toFixed(1)} ms GPU`);
-    if (s.tris) parts.push(`${(s.tris / 1e6).toFixed(1)}M triangles`);
-    const text = parts.join('  ·  '); if (text !== statsWas) statsEl.textContent = statsWas = text;
-  }
+  const report = status(loader, r), showStats = () => report(fps);
   r.onStats = showStats;
 
   // --- selection
-  const card = $('card'), plan = new MasterPlan(cityUrl('')); let planOn = false;
+  const card = $('card'), plan = new MasterPlan(cityUrl(''));
   /** Zone and plot ratio at a point, as a line for the card. */
   const zoning = async (x: number, y: number) => {
-    const p = planOn ? await plan.at(x, y).catch(() => null) : null;
+    const p = legend.planned ? await plan.at(x, y).catch(() => null) : null;
     return p && `<div class="zone"><i style="background:${p.colour}"></i><span><b>${esc(p.zone)}</b>${p.ratio ? `<br>Plot ratio ${esc(p.ratio)}` : ''}</span></div>`;
   };
   const closable = () => { card.hidden = false; card.querySelector('button')!.onclick = () => { asked++; card.hidden = true; select(NONE); }; };
@@ -318,47 +299,7 @@ async function start() {
   hourEl.style.setProperty('--sky', `linear-gradient(90deg,${[stop('#16263f', sunrise - .9), stop('#e58a4e', sunrise), stop('#8cc4e6', sunrise + 1.4), stop('#8cc4e6', sunset - 1.4), stop('#e58a4e', sunset), stop('#16263f', sunset + .9)]})`);
   for (const [id, h] of [['rise', sunrise], ['set', sunset]] as const) { $(id).textContent = time(h); $(id).style.left = along(h); $(id).title = id === 'rise' ? 'Sunrise' : 'Sunset'; }
   hourEl.oninput = () => { hour = +hourEl.value; setSun(); };
-  const RAMP = 'linear-gradient(90deg,#2b3a67,#2f6f8f,#3fa38a,#a9c25a,#f0b44c,#e4572e)', legend = $('legend'), key = legend.lastElementChild as HTMLElement, modeEl = $<HTMLSelectElement>('mode');
-  const showLegend = () => {
-    legend.hidden = r.mode === 0 && !planOn; key.innerHTML = ''; if (legend.hidden && sheet === 'key') open('');
-    const bar = (a: string, b: string, note = '') => `<div class="bar" style="background:${RAMP}"></div><div class="ends"><span>${a}</span><span>${b}</span></div>${note}`;
-    if (r.mode === 1) key.innerHTML = bar('Low', '280 m');
-    if (r.mode === 2) key.innerHTML = bar('1960', '2026', '<div class="key" style="margin-top:6px"><i style="background:#aaa"></i>Not known (most private buildings)</div>');
-    if (r.mode === 3) key.innerHTML = HEIGHT_SOURCES.map((s, i) => swatch(s, SOURCE_COLOURS[i]!)).join('');
-    if (planOn) key.innerHTML += `<div class="zones"><div class="head"><b>Master Plan land use</b><button class="all">Show all</button></div><p>Choose land uses to highlight</p>${plan.info!.zones.map(([n, c]) => chip(n, c, [n])).join('')}</div>`;
-    marks();
-    void showStrip();
-  };
-  const SOURCE_COLOURS = ['#2f7f79', '#3b6fb6', '#7fb069', '#e0a83a', '#b8b2a9'], swatch = (s: string, c: string) => `<div class="key"><i style="background:${c}"></i>${esc(s)}</div>`;
-  // Any land uses picked from the legend are highlighted and the rest of the map goes grey. With none picked, all are coloured.
-  const picks = new Set<string>(); let shading = false, again = false;
-  const chip = (s: string, c: string, zones: string[]) => `<button class="key" data-zones="${esc(zones.join('|'))}" aria-pressed="${zones.every((z) => picks.has(z))}"><i style="background:${c}"></i><span>${esc(s)}</span></button>`;
-  const marks = () => { document.body.classList.toggle('picking', picks.size > 0); key.querySelectorAll<HTMLElement>('[data-zones]').forEach((b) => b.setAttribute('aria-pressed', String(picks.has(b.dataset['zones']!)))); };
-  async function shade() {
-    again = true; if (shading) return; shading = true;   // quick taps are drawn together
-    try { while (again) { again = false; const only = plan.info!.zones.flatMap(([n], i) => picks.has(n) ? [i + 1] : []), levels = await plan.levels(only); if (planOn && !again) { r.shadePlan(plan.info!, levels, only); invalidate(); } } }
-    catch (e) { console.error(e); say('The highlight could not be drawn. Try again.'); } finally { shading = false; }
-  }
-  const onPick = (e: Event) => {
-    const b = (e.target as Element).closest<HTMLElement>('[data-zones], .all'), zones = b?.dataset['zones']?.split('|'); if (!b) return;
-    if (!zones) picks.clear(); else { const had = zones.every((z) => picks.has(z)); for (const z of zones) if (had) picks.delete(z); else picks.add(z); }
-    marks(); void showStrip(); void shade();
-  };
-  legend.addEventListener('click', onPick); $('strip').addEventListener('click', onPick);
-  // On a phone the legend is one line, which for the Master Plan holds only the zones now on screen. The whole legend and the layer choices open over the map when asked for, and close when it is touched.
-  const strip = $('strip'), line = strip.firstElementChild as HTMLElement; let stripTurn = 0, stripHtml = '';
-  async function showStrip() {
-    const turn = ++stripTurn; strip.hidden = legend.hidden; if (strip.hidden || !matchMedia(PHONE).matches) return;
-    let html = '';
-    if (planOn) {
-      const at: [number, number][] = []; for (let i = 0; i < 12; i++) for (let k = 0; k < 24; k++) { const p = cam.hit((i + .5) / 12 * cam.w, (k + .5) / 24 * cam.h); if (p) at.push(p); }
-      const zones = await plan.tally(at).catch(() => []); if (turn !== stripTurn) return;
-      const seen = zones.filter(([n, c]) => c !== '#ffffff' && !picks.has(n));   // white is roads and rail lines
-      html = (picks.size ? '<button class="all">Show all</button>' : '') + plan.info!.zones.filter(([n]) => picks.has(n)).map(([n, c]) => chip(n, c, [n])).join('') + groups(seen).map(([names, c, each]) => chip(names, c, each)).join('') || 'No zones here';
-    } else if (r.mode === 3) html = HEIGHT_SOURCES.map((s, i) => swatch(s, SOURCE_COLOURS[i]!)).join('');
-    else { const [a, b] = r.mode === 1 ? ['Low', '280 m'] : ['1960', '2026']; html = `<span>${a}</span><div class="bar" style="background:${RAMP}"></div><span>${b}</span>`; }
-    if (html !== stripHtml) { line.innerHTML = stripHtml = html; line.scrollLeft = 0; }
-  }
+  const modeEl = $<HTMLSelectElement>('mode'), legend = bindLegend({ r, cam, plan, phone: PHONE, say, invalidate, shut: () => { if (sheet === 'key') open(''); } });
   const layersBtn = $('layers');
   function open(name: '' | 'layers' | 'key') {
     sheet = name; for (const s of ['layers', 'key'] as const) document.body.classList.toggle('show-' + s, name === s);
@@ -366,11 +307,9 @@ async function start() {
   }
   layersBtn.onclick = () => open(sheet === 'layers' ? '' : 'layers'); $('more').onclick = () => open('key'); $('less').onclick = () => open('');
   canvas.addEventListener('pointerdown', () => { if (sheet) open(''); });
-  /** URA gives some zones the same colour: list those together. */
-  const groups = (z: [string, string][]) => { const by = new Map<string, string[]>(); for (const [n, c] of z) by.set(c, [...by.get(c) ?? [], n]); return [...by].map(([c, n]) => [n.map((s, i) => i ? s[0]!.toLowerCase() + s.slice(1) : s).join(', '), c, n] as const); };
-  modeEl.onchange = () => { open(''); r.mode = +modeEl.value; invalidate(); showLegend(); };
+  modeEl.onchange = () => { open(''); r.mode = +modeEl.value; invalidate(); legend.show(); };
   const qMode = qs.has('mode') ? Number(qs.get('mode')) : NaN;
-  if (Number.isInteger(qMode) && qMode >= 0 && qMode <= 3) { r.mode = qMode; modeEl.value = String(qMode); showLegend(); }
+  if (Number.isInteger(qMode) && qMode >= 0 && qMode <= 3) { r.mode = qMode; modeEl.value = String(qMode); legend.show(); }
   const rain = new Rain(r, r.weather, invalidate), weatherEl = $<HTMLSelectElement>('weather');
   let rainOn = false, sound: Soundscape | undefined, soundOn = false, walkPrevX = NaN, walkPrevY = NaN;
   const qWeather = qs.get('weather') as WeatherKind | null;
@@ -392,14 +331,7 @@ async function start() {
     }
   };
   const planBtn = $<HTMLButtonElement>('plan');
-  planBtn.onclick = async () => {
-    planBtn.disabled = true; open('');
-    try {
-      if (planOn) { planOn = false; again = true; picks.clear(); await r.setPlan(null); }
-      else { say('Loading the Master Plan…', 0); const grids = await plan.load(); await r.setPlan({ info: plan.info!, grids }); planOn = true; say('', 0); }
-    } catch (e) { console.error(e); say('The Master Plan could not be loaded. Check your connection and try again.'); }
-    planBtn.disabled = false; planBtn.setAttribute('aria-pressed', String(planOn)); showLegend(); invalidate();
-  };
+  planBtn.onclick = async () => { planBtn.disabled = true; open(''); await legend.toggle(); planBtn.disabled = false; planBtn.setAttribute('aria-pressed', String(legend.planned)); };
   // --- streets. Lamps come once the first view is complete: near the ground, or from any height after dark, when they light the whole island. Traffic, and the code for it, is fetched when switched on and all of it dropped when switched off.
   const carsBtn = $<HTMLButtonElement>('cars'), streets = m.streets; carsBtn.hidden = !streets;
   let lampsAsked = false, signals: Signals | undefined;
@@ -490,13 +422,7 @@ async function start() {
   north.onpointermove = (e) => { if (!e.buttons) return; turned += Math.abs(e.movementX) + Math.abs(e.movementY); if (turned < 4) return; cam.interrupt(); cam.goal.yaw -= e.movementX * .012; cam.goal.pitch += e.movementY * .008; invalidate(); };
   north.onclick = () => { if (turned < 4) { cam.fly({ yaw: Math.round(cam.goal.yaw / (2 * Math.PI)) * 2 * Math.PI }); invalidate(); } turned = 0; };
   tilt.onclick = () => { cam.fly({ pitch: cam.goal.pitch > 1.4 ? .55 : 1.57 }); invalidate(); };
-  const info = $<HTMLDialogElement>('info'), tot = m.heightSources.reduce((a, b) => a + b, 0);
-  info.firstElementChild!.innerHTML = `<h2>Where this map comes from</h2><p>${tot.toLocaleString()} building shapes in Singapore's own survey grid (SVY21). Click any building to see which source its height uses.</p>
-    <h3>Building heights</h3><table>${m.heightSources.map((n, i) => `<tr><td>${HEIGHT_SOURCES[i]}</td><td>${(n / tot * 100).toFixed(0)}%</td></tr>`).join('')}</table>
-    <h3>Data, by date last updated</h3><table>${m.sources.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
-    <p><small>The Master Plan layer is <a href="https://data.gov.sg/datasets/d_7a03324bed531cdff76a16239b0e84e1/view" target="_blank" rel="noreferrer">URA's Master Plan 2025 land use, with amendments</a>. It is indicative, drawn here on a 5 m grid. For decisions, check <a href="https://eservice.ura.gov.sg/maps/index.html?service=mp" target="_blank" rel="noreferrer">URA's own map</a>.</small></p>
-    <h3>What is illustrative</h3><p>Vehicles are simulated, not live: they keep to mapped lanes, speed limits, traffic lights and pedestrian crossings. Street lamps and traffic lights stand where LTA records them, or at the nearest edge of the road drawn there; their height and style are typical, and the lights' timings are made up. People are made up too: where they walk follows the mapped roads, and how many there are is a guess from what stands near by and the hour. Buses stop at the mapped bus stops, but follow no real service. Where LTA has no lamps, as on Sentosa, in the ports and on private roads, their places are guessed too.</p><p>Ships and boats are illustrative too, and do not follow real vessels. Anchorages, ferry lines, marinas, fish farms and bases are where OpenStreetMap maps them; which vessels are there is made up, and the patrols and tours follow invented courses.</p><p>MRT and LRT routes, stations and station exits come from OpenStreetMap and LTA. Trains are simplified models of each stock, and their timings, stopping times and which stock runs a trip are illustrative, not a timetable. Underground trains are seen from their stations; how deep they run is a guess from the mapped layer, not surveyed.</p><p>Road edges and lane markings are LTA's survey where it has them. Bridge heights and tunnel depths are worked out from what crosses what, not surveyed. Windows and most trees are generated from the data. Roadside, park and estate trees are planted where such trees usually stand, with rain trees along the wide roads. Landmarks and the best-known bridges are modelled from photos. Satellite-measured heights are typically within about 2 m, and less certain above 80 m.</p>
-    <p><small>Contains information from HDB, SLA, URA and LTA accessed from data.gov.sg under the Singapore Open Data Licence. © OpenStreetMap contributors (ODbL). Google Open Buildings 2.5D Temporal (CC BY 4.0). Copernicus DEM © DLR and Airbus, provided under COPERNICUS by the European Union and ESA. Typefaces: Hanken Grotesk and, on the town signs, Alegreya Sans (SIL Open Font License). Stations use code from <a href="https://github.com/satviksinha/sg-mrt" target="_blank" rel="noreferrer">sg-mrt</a>, © 2026 Satvik Sinha (MIT). <a href="${import.meta.env.BASE_URL}licences.txt" target="_blank">All licences</a>.</small></p>`;
+  const info = $<HTMLDialogElement>('info'); info.firstElementChild!.innerHTML = about(m);
   $('about').onclick = () => info.showModal();
   // Optional URL state hooks for rapid QA & screenshot iteration (?cars=1&ships=1&walk=1&drive=1&view=cockpit)
   if (qs.get('cars') === '1' && streets) void startCars();

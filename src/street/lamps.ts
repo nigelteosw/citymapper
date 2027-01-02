@@ -1,5 +1,6 @@
 import type { Camera } from '../view/camera.ts';
 import type { Layer, Renderer, Way } from '../engine/renderer.ts';
+import { Cells, Runs } from '../engine/cells.ts';
 import { columns } from '../engine/columns.ts';
 import { SIMPLE } from '../engine/simple.ts';
 import { LAMP_SPEC } from '../decor/street.ts';
@@ -45,37 +46,29 @@ fn lamp(ii: u32) -> Lamp {
 
 /** Street lamps where LTA records them. They stand still, so they are drawn with the city and cost nothing while the view is at rest. */
 export class Lamps implements Layer {
-  readonly count: number; drawn = 0;
+  readonly count: number; get drawn() { return this.runs.count; }
   private bind: GPUBindGroup; private pipes?: Record<Way, GPURenderPipeline[]>;
-  private cells: { x: number; y: number; z: number; a: number; b: number }[] = []; private runs: [number, number, number][] = [];
+  private cells: Cells; private runs = new Runs<0 | 1 | 2>();
 
   constructor(r: Renderer, raw: Uint8Array, wake: () => void) {
     const h = new Uint32Array(raw.slice(0, 8).buffer); if (h[0] !== MAGIC) throw new Error('not street lamps');
     const n = this.count = h[1]!, [x, y, z, turn, size] = columns(raw, 8, Array<number>(5).fill(n)) as [Int32Array, Int32Array, Int32Array, Int32Array, Int32Array];
-    const at = (i: number) => Math.floor(y[i]! / 8 / CELL) * 1000 + Math.floor(x[i]! / 8 / CELL), order = Array.from({ length: n }, (_, i) => i).sort((a, b) => at(a) - at(b)), f = new Float32Array(n * WORDS), u = new Uint32Array(f.buffer); let last = -1;
-    order.forEach((i, k) => {
-      f[k * WORDS] = x[i]! / 8; f[k * WORDS + 1] = y[i]! / 8; u[k * WORDS + 2] = z[i]! | (turn[i]! & 255) << 16 | size[i]! << 24; const c = at(i); if (c !== last) { last = c; this.cells.push({ x: (c % 1000 + .5) * CELL, y: (Math.floor(c / 1000) + .5) * CELL, z: 0, a: k, b: k }); }
-      const q = this.cells.at(-1)!; q.b = k + 1; q.z = Math.max(q.z, z[i]! / 20 - 60);
-    });
+    const f = new Float32Array(n * WORDS), u = new Uint32Array(f.buffer); this.cells = new Cells(CELL, x, y, (i) => z[i]! / 20 - 60);
+    this.cells.order.forEach((i, k) => { f[k * WORDS] = x[i]! / 8; f[k * WORDS + 1] = y[i]! / 8; u[k * WORDS + 2] = z[i]! | (turn[i]! & 255) << 16 | size[i]! << 24; });
     const buffer = r.device.createBuffer({ label: 'lamps', size: f.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); r.device.queue.writeBuffer(buffer, 0, f);
     const layout = r.layerLayout([{ type: 'read-only-storage' }]); this.bind = r.layerBind(layout, [buffer]);
     void r.layerPipes(r.device.createShaderModule({ code: SHADER }), layout, ['vsPost', 'vsLight'], false, 1).then((p) => { this.pipes = p; wake(); }).catch(console.error);
   }
   /** Find the squares of lamps in view, joining neighbours in the buffer into one draw. */
   prepare(cam: Camera, night: number) {
-    this.runs = []; this.drawn = 0; const [ex, ey, ez] = cam.eye, far = night > 0 ? LIGHTS : POSTS; if (ez > far + 200) return;
-    const limit = far + 380, limit2 = limit * limit;
-    for (const c of this.cells) {
-      const x = c.x - ex, y = c.y - ey, z = c.z - ez, d2 = x * x + y * y + z * z; if (d2 > limit2) continue;
-      if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -390)) continue;
-      const d = Math.sqrt(d2) - 380, near = d < POSTS ? 2 : d < POOLS ? 1 : 0, q = this.runs.at(-1); if (q && q[1] === c.a && q[2] === near) q[1] = c.b; else this.runs.push([c.a, c.b, near]); this.drawn += c.b - c.a;
-    }
+    this.runs.clear(); const far = night > 0 ? LIGHTS : POSTS; if (cam.eye[2] > far + 200) return;
+    this.cells.each(cam, far, (c, d, seen) => { if (seen) this.runs.add(c.a, c.b, d < POSTS ? 2 : d < POOLS ? 1 : 0); });
     this.lit = night > 0;
   }
   private lit = false;
   draw(p: GPURenderPassEncoder, way: Way) {
-    if (!this.pipes || !this.runs.length) return; const [post, light] = this.pipes[way]; p.setBindGroup(0, this.bind);
-    p.setPipeline(post!); for (const [a, b, near] of this.runs) if (near === 2) p.draw(18, b - a, 0, a);
-    if (this.lit) { p.setPipeline(light!); for (const [a, b, near] of this.runs) p.draw(near ? 12 : 6, b - a, near ? 0 : 6, a); }
+    if (!this.pipes || !this.runs.count) return; const [post, light] = this.pipes[way]; p.setBindGroup(0, this.bind);
+    p.setPipeline(post!); for (const [a, b, near] of this.runs.list) if (near === 2) p.draw(18, b - a, 0, a);
+    if (this.lit) { p.setPipeline(light!); for (const [a, b, near] of this.runs.list) p.draw(near ? 12 : 6, b - a, near ? 0 : 6, a); }
   }
 }

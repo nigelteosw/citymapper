@@ -1,5 +1,6 @@
 import type { Camera } from '../view/camera.ts';
 import type { Layer, Renderer, Way } from '../engine/renderer.ts';
+import { Cells, Runs } from '../engine/cells.ts';
 import { columns } from '../engine/columns.ts';
 import { SIMPLE } from '../engine/simple.ts';
 import { KINDS } from './traffic.ts';
@@ -64,13 +65,12 @@ fn rig(ii: u32) -> Rig {
 
 /** Static parked vehicles in open-air carparks, bus depots and heavy-vehicle parks. Drawn with the city so they cost nothing at rest. */
 export class Parked implements Layer {
-  readonly count: number; drawn = 0;
+  readonly count: number; get drawn() { return this.runs.count; }
   /** The bodies of those near the eye. */
   readonly bodies: Near; private move: GPUBuffer; private r: Renderer; private raw: Float32Array; private bits: Uint32Array;
   private bind: GPUBindGroup; private pipes?: Record<Way, GPURenderPipeline[]>;
   private verts: [number, number];
-  private cells: { x: number; y: number; z: number; a: number; b: number }[] = [];
-  private runs: [number, number, boolean][] = [];
+  private cells: Cells; private runs = new Runs<boolean>();
 
   constructor(r: Renderer, raw: Uint8Array, weak: boolean, wake: () => void) {
     this.r = r;
@@ -78,18 +78,8 @@ export class Parked implements Layer {
     const n = this.count = h[1]!;
     const [near, nv] = vehicleTable(true), [far, fv] = vehicleTable(false); this.verts = [nv, fv];
     const [x, y, z, turn, kind, col] = n ? columns(raw, 8, Array<number>(6).fill(n)) as [Int32Array, Int32Array, Int32Array, Int32Array, Int32Array, Int32Array] : [new Int32Array(0), new Int32Array(0), new Int32Array(0), new Int32Array(0), new Int32Array(0), new Int32Array(0)];
-    const at = (i: number) => Math.floor(y[i]! / 8 / CELL) * 1000 + Math.floor(x[i]! / 8 / CELL);
-    const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => at(a) - at(b));
-    const buf = new Float32Array(Math.max(1, n) * WORDS), u = new Uint32Array(buf.buffer);
-    let last = -1;
-    order.forEach((i, k) => {
-      const zi = z[i]! / 20 - 60;
-      buf[k * WORDS] = x[i]! / 8; buf[k * WORDS + 1] = y[i]! / 8; buf[k * WORDS + 2] = zi;
-      u[k * WORDS + 3] = (turn[i]! & 255) | (kind[i]! & 15) << 8 | (col[i]! & 7) << 12;
-      const c = at(i);
-      if (c !== last) { last = c; this.cells.push({ x: (c % 1000 + .5) * CELL, y: (Math.floor(c / 1000) + .5) * CELL, z: zi, a: k, b: k }); }
-      const q = this.cells.at(-1)!; q.b = k + 1; q.z = Math.max(q.z, zi);
-    });
+    const buf = new Float32Array(Math.max(1, n) * WORDS), u = new Uint32Array(buf.buffer); this.cells = new Cells(CELL, x, y, (i) => z[i]! / 20 - 60);
+    this.cells.order.forEach((i, k) => { buf[k * WORDS] = x[i]! / 8; buf[k * WORDS + 1] = y[i]! / 8; buf[k * WORDS + 2] = z[i]! / 20 - 60; u[k * WORDS + 3] = (turn[i]! & 255) | (kind[i]! & 15) << 8 | (col[i]! & 7) << 12; });
     const { device } = r, U = GPUBufferUsage;
     const lots = device.createBuffer({ label: 'parked', size: buf.byteLength, usage: U.STORAGE | U.COPY_DST }); device.queue.writeBuffer(lots, 0, buf);
     const shapes = device.createBuffer({ label: 'parked-shapes', size: near.byteLength + far.byteLength, usage: U.STORAGE | U.COPY_DST });
@@ -100,27 +90,21 @@ export class Parked implements Layer {
     void r.layerPipes(device.createShaderModule({ code: SHADER(nv, fv) }), layout, ['vsShadow', 'vsNear', 'vsFar'], true, 0).then((p) => { this.pipes = p; wake(); }).catch(console.error);
   }
   prepare(cam: Camera, night: number) {
-    this.runs = []; this.drawn = 0; if (!this.count) return;
-    const [ex, ey, ez] = cam.eye; if (ez > FAR + 250) return;
-    const all = [], reach = this.bodies.reach(cam);
-    const limit = FAR + 380, limit2 = limit * limit;
-    for (const c of this.cells) {
-      const x = c.x - ex, y = c.y - ey, z = c.z - ez, d2 = x * x + y * y + z * z; if (d2 > limit2) continue;
-      if (d2 < (reach + 380) ** 2) for (let i = c.a; i < c.b; i++) {
+    this.runs.clear(); if (!this.count) return; const [ex, ey, ez] = cam.eye as readonly number[] as [number, number, number]; if (ez > FAR + 250) return;
+    const all: { slot: number; kind: number; x: number; y: number; z: number }[] = [], reach = this.bodies.reach(cam);
+    this.cells.each(cam, FAR, (c, d, seen) => {
+      if (d < reach) for (let i = c.a; i < c.b; i++) {
         const o = i * WORDS, px = this.raw[o]! - ex, py = this.raw[o + 1]! - ey, pz = this.raw[o + 2]! - ez; if (Math.abs(px) < reach && Math.abs(py) < reach && Math.abs(pz) < reach) all.push({ slot: i, kind: this.bits[o + 3]! >> 8 & 15, x: px, y: py, z: pz });
       }
-      if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -390)) continue;
-      const near = Math.sqrt(d2) - 380 < NEAR, q = this.runs.at(-1);
-      if (q && q[1] === c.a && q[2] === near) q[1] = c.b; else this.runs.push([c.a, c.b, near]);
-      this.drawn += c.b - c.a;
-    }
+      if (seen) this.runs.add(c.a, c.b, d < NEAR);
+    });
     this.bodies.choose(cam, night, all); this.r.device.queue.writeBuffer(this.move, 0, Float32Array.of(0, 0, ...this.bodies.by));
   }
   draw(p: GPURenderPassEncoder, way: Way) {
-    if (!this.pipes || !this.runs.length) return;
+    if (!this.pipes || !this.runs.count) return;
     const [shadow, near, far] = this.pipes[way]; p.setBindGroup(0, this.bind);
-    p.setPipeline(shadow!); for (const [a, b] of this.runs) p.draw(6, b - a, 0, a);
-    for (const [a, b, close] of this.runs) { p.setPipeline(close ? near! : far!); p.draw(close ? this.verts[0] : this.verts[1], b - a, 0, a); }
+    p.setPipeline(shadow!); for (const [a, b] of this.runs.list) p.draw(6, b - a, 0, a);
+    for (const [a, b, close] of this.runs.list) { p.setPipeline(close ? near! : far!); p.draw(close ? this.verts[0] : this.verts[1], b - a, 0, a); }
     this.bodies.draw(p, way);
   }
 }

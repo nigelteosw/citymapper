@@ -1,4 +1,5 @@
 import type { Camera } from '../view/camera.ts';
+import { Cells, Runs } from '../engine/cells.ts';
 import { columns } from '../engine/columns.ts';
 import type { Layer, Renderer, Way } from '../engine/renderer.ts';
 import { SIMPLE } from '../engine/simple.ts';
@@ -89,20 +90,17 @@ const BAR = array<vec4f, 7>(vec4f(0, 1, 0.42, 0.11), vec4f(0.5, 0.5, 0.09, 0.42)
 /** Traffic lights where LTA records them. Posts and heads stand still, so they are drawn with the city. What they show changes with the traffic, so while there is
  * traffic the lamps are drawn over the city with it; without traffic they show the time at which the view was last drawn, and never wake the app. */
 export class Signals implements Layer {
-  readonly count: number; drawn = 0;
+  readonly count: number; get drawn() { return this.runs.count; }
   /** The lamps alone, to be drawn with whatever moves. While that is done, `apart` keeps them out of the city. */
   readonly lamps: Layer; apart = false;
   private r: Renderer; private bind: GPUBindGroup; private clock: GPUBuffer; private time: () => number; private pipes?: Record<Way, GPURenderPipeline[]>;
-  private cells: { x: number; y: number; z: number; a: number; b: number }[] = []; private runs: [number, number, boolean][] = [];
+  private cells: Cells; private runs = new Runs<boolean>();
 
   constructor(r: Renderer, raw: Uint8Array, time: () => number, wake: () => void) {
     this.r = r; this.time = time; const h = new Uint32Array(raw.slice(0, 8).buffer); if (h[0] !== MAGIC) throw new Error('not traffic lights');
     const n = this.count = h[1]!, [x, y, z, way, kind, arm, lamp, code] = columns(raw, 8, Array<number>(8).fill(n)) as [Int32Array, Int32Array, Int32Array, Int32Array, Int32Array, Int32Array, Int32Array, Int32Array];
-    const at = (i: number) => Math.floor(y[i]! / 8 / CELL) * 1000 + Math.floor(x[i]! / 8 / CELL), order = Array.from({ length: n }, (_, i) => i).sort((a, b) => at(a) - at(b)), f = new Float32Array(n * WORDS), u = new Uint32Array(f.buffer); let last = -1;
-    order.forEach((i, k) => {
-      f[k * WORDS] = x[i]! / 8; f[k * WORDS + 1] = y[i]! / 8; u[k * WORDS + 2] = z[i]! | (way[i]! & 255) << 16 | kind[i]! << 24; u[k * WORDS + 3] = (arm[i]! & 255) | lamp[i]! << 8 | code[i]! << 24;
-      const c = at(i); if (c !== last) { last = c; this.cells.push({ x: (c % 1000 + .5) * CELL, y: (Math.floor(c / 1000) + .5) * CELL, z: 0, a: k, b: k }); } const q = this.cells.at(-1)!; q.b = k + 1; q.z = Math.max(q.z, z[i]! / 20 - 60);
-    });
+    const f = new Float32Array(n * WORDS), u = new Uint32Array(f.buffer); this.cells = new Cells(CELL, x, y, (i) => z[i]! / 20 - 60);
+    this.cells.order.forEach((i, k) => { f[k * WORDS] = x[i]! / 8; f[k * WORDS + 1] = y[i]! / 8; u[k * WORDS + 2] = z[i]! | (way[i]! & 255) << 16 | kind[i]! << 24; u[k * WORDS + 3] = (arm[i]! & 255) | lamp[i]! << 8 | code[i]! << 24; });
     const { device } = r, U = GPUBufferUsage, buffer = device.createBuffer({ label: 'signals', size: f.byteLength, usage: U.STORAGE | U.COPY_DST }); device.queue.writeBuffer(buffer, 0, f); this.clock = device.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
     const layout = r.layerLayout([{ type: 'read-only-storage' }, { type: 'uniform' }]); this.bind = r.layerBind(layout, [buffer, this.clock]);
     this.lamps = { prepare: (cam) => { this.look(cam); this.tick(); }, draw: (p, way) => { this.show(p, way); } };
@@ -111,21 +109,15 @@ export class Signals implements Layer {
   private tick() { this.r.device.queue.writeBuffer(this.clock, 0, Float32Array.of(this.time(), 0, 0, 0)); }
   /** Find the squares of signals in view, joining neighbours in the buffer into one draw. */
   private look(cam: Camera) {
-    this.runs = []; this.drawn = 0; const [ex, ey, ez] = cam.eye; if (ez > SHOWN + 200) return;
-    const limit = SHOWN + 190, limit2 = limit * limit;
-    for (const c of this.cells) {
-      const x = c.x - ex, y = c.y - ey, z = c.z - ez, d2 = x * x + y * y + z * z; if (d2 > limit2) continue;
-      if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -200)) continue;
-      const d = Math.sqrt(d2) - 190, near = d < POSTS, q = this.runs.at(-1); if (q && q[1] === c.a && q[2] === near) q[1] = c.b; else this.runs.push([c.a, c.b, near]); this.drawn += c.b - c.a;
-    }
+    this.runs.clear(); if (cam.eye[2] <= SHOWN + 200) this.cells.each(cam, SHOWN, (c, d, seen) => { if (seen) this.runs.add(c.a, c.b, d < POSTS); });
   }
   prepare(cam: Camera) { this.look(cam); if (!this.apart) this.tick(); }
   draw(p: GPURenderPassEncoder, way: Way) {
-    if (!this.pipes || !this.runs.length) return; p.setBindGroup(0, this.bind); p.setPipeline(this.pipes[way][0]!); for (const [a, b, near] of this.runs) if (near) p.draw(42, b - a, 0, a);
+    if (!this.pipes || !this.runs.count) return; p.setBindGroup(0, this.bind); p.setPipeline(this.pipes[way][0]!); for (const [a, b, near] of this.runs.list) if (near) p.draw(42, b - a, 0, a);
     if (!this.apart) this.show(p, way);
   }
   private show(p: GPURenderPassEncoder, way: Way) {
-    if (!this.pipes || !this.runs.length) return; p.setBindGroup(0, this.bind); p.setPipeline(this.pipes[way][1]!); for (const [a, b] of this.runs) p.draw(18, b - a, 0, a);
-    p.setPipeline(this.pipes[way][2]!); for (const [a, b, near] of this.runs) if (near) p.draw(84, b - a, 0, a);
+    if (!this.pipes || !this.runs.count) return; p.setBindGroup(0, this.bind); p.setPipeline(this.pipes[way][1]!); for (const [a, b] of this.runs.list) p.draw(18, b - a, 0, a);
+    p.setPipeline(this.pipes[way][2]!); for (const [a, b, near] of this.runs.list) if (near) p.draw(84, b - a, 0, a);
   }
 }

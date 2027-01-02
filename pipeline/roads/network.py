@@ -25,7 +25,7 @@ RANK = dict(path=0, service=1, minor=2, major=3, express=4, rail=5)
 GRADE = dict(service=.12, minor=.09, major=.07, express=.06, rail=.035)
 CLEAR = 7.                          # and how low one may come over a rise in the ground, where smoothing would lay it closer: trains and platforms have streets and halls beneath them
 RISE = dict(rail=9.)                 # usual height of a viaduct; roads take 6.5
-SURFACE = .24                        # top of the ground's road layers, see layer() in src/engine/shaders.ts
+SURFACE = .24                        # top of the ground's road layers, see layer() in src/engine/shaders/shapes.ts
 STEP = 12.
 BEND = dict(service=.012, minor=.006, major=.0035, express=.0014)      # sharpest change of slope a metre, so that nobody is thrown about at the usual speed
 DOWN = 6.9                       # how deep a road lies for each layer it is below ground: clear height and roof

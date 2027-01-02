@@ -33,7 +33,7 @@ Q, ZQ, Z0 = 32.0, 100.0, 60.0       # xy: 1/32 m from tile corner - 512 m; z: 1 
 CL = 64
 WALL, ROOF, GROUND, TREE = 0, 1, 2, 3
 LAYER_LOD = {15: 2, 16: 4, 17: 6.5, 18: 10, 19: 12, 12: 5, 20: 5, 21: 9, 25: 1.6, 26: 1.2, 27: .15, 28: .15, 29: .15, 30: .15}
-CROWN = np.array([2.7, 2.05, 2.5, 5.2, 2.6, 4.6])        # tallest a tree of each species grows, in crown radii (see tree() in src/engine/shaders.ts)
+CROWN = np.array([2.7, 2.05, 2.5, 5.2, 2.6, 4.6])        # tallest a tree of each species grows, in crown radii (see tree() in src/engine/shaders/shapes.ts)
 
 
 def colour(v):

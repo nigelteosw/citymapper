@@ -28,6 +28,9 @@ const cr = (p0: number, p1: number, p2: number, p3: number, t: number) => .5 * (
 const crd = (p0: number, p1: number, p2: number, p3: number, t: number) => .5 * (p2 - p0 + 2 * (2 * p0 - 5 * p1 + 4 * p2 - p3) * t + 3 * (-p0 + 3 * p1 - 3 * p2 + p3) * t * t);
 const round = (k: number, n: number, loop: boolean) => loop ? (k % (n - 1) + n - 1) % (n - 1) : Math.max(0, Math.min(n - 1, k));
 
+/** The mapped point nearest to arc-length `s`: within half a step of where `sampleTrack` puts it, at a fraction of the work. For sifting out what is far away. */
+export function nearby(r: Route, s: number): Route['pts'][number] { const n = r.pts.length - 1, d = r.loop ? ((s % r.len) + r.len) % r.len : s; return r.pts[Math.max(0, Math.min(n, Math.round(d / r.len * n)))]!; }
+
 /** Smooth Catmull-Rom sample along a route at arc-length `s` (wrapping on loops, clamping on open routes). */
 export function sampleTrack(r: Route, s: number, out: TrackSample): TrackSample {
   const L = r.len, P = r.pts, n = P.length;

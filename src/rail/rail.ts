@@ -14,7 +14,7 @@ import type { StationPlan } from '../../vendor/sg-mrt/index.js';
 import type { Walker } from '../view/walk.ts';
 import { TrainSpace, carLocalToWorld, clampInsideCar, DOOR_OPEN, worldToCarLocal, type CarPose, type TrainView } from './train-space.ts';
 import type { TrainFeed } from '../audio/dsp.ts';
-import { bogieHalf, buildTrackRuns, RUN, sampleCarPose, sampleTrack, TRACK_BARS, type CarTrackPose, type TrackCell, type TrackSample } from './track.ts';
+import { bogieHalf, buildTrackRuns, nearby, RUN, sampleCarPose, sampleTrack, TRACK_BARS, type CarTrackPose, type TrackCell, type TrackSample } from './track.ts';
 import { buildPortals, buildTunnelWindow, type TrackBox } from './tunnels.ts';
 
 /** A stop: metres along the route, the station's place in `stations`, its name, and the side of the train that has a platform: 1 left, 2 right, 3 both. */
@@ -492,7 +492,7 @@ export class Rail implements Layer {
     const [ex, ey] = this.eye as [number, number];
     const at: TrackSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true };
     for (const t of this.trains) {
-      const ridden = this.riding?.train === t;
+      const ridden = this.riding?.train === t, q = nearby(t.route, t.s); if (!ridden && Math.abs(q[0] - ex) + Math.abs(q[1] - ey) > 400) continue;
       sample(t.route, t.s, at);
       if (!ridden && Math.hypot(at.x - ex, at.y - ey) > 170) continue;
       out.push(this.trainView(t));
@@ -531,7 +531,7 @@ export class Rail implements Layer {
     let best: TrainFeed | null = null;
     let bestD = 165;
     for (const t of this.trains) {
-      if (t.hide) continue;
+      const q = nearby(t.route, t.s); if (t.hide || Math.abs(q[0] - ex) + Math.abs(q[1] - ey) > 400) continue;
       sample(t.route, t.s, at);
       const dx = at.x - ex, dy = at.y - ey, dz = at.z - ez;
       if (Math.abs(dx) > bestD || Math.abs(dy) > bestD) continue;
@@ -637,6 +637,7 @@ export class Rail implements Layer {
     for (const t of this.trains) {
       if (t.hide) continue;
       if (!this.r.inside && !this.routeAbove(t.route)) continue;
+      const q = nearby(t.route, t.s), qx = q[0] - ex, qy = q[1] - ey, qz = q[2] - ez; if (cam.planes.some((p) => p[0]! * qx + p[1]! * qy + p[2]! * qz + p[3]! < -160)) continue;   // most trains are nowhere near
       sample(t.route, t.s, at); if (!at.above && !this.r.inside && !this.out(t)) continue; const x = at.x - ex, y = at.y - ey, z = at.z - ez; if (cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -90)) continue;
       seen = true; fast = Math.max(fast, t.v * px / Math.max(1, Math.hypot(x, y, z) - 90));
     }
@@ -668,6 +669,8 @@ export class Rail implements Layer {
     const pos: CarTrackPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, above: true, fx: 0, fy: 0, fz: 0, rx: 0, ry: 0, rz: 0 }, mine = this.riding?.train;
     for (const t of this.trains) {
       if (t.hide) continue;
+      // most trains are nowhere near: passed over whole, unless someone rides them or is in a station they may come into
+      if (t !== mine) { const [px, py, pz, out] = nearby(t.route, t.s), x = px - ex, y = py - ey, z = pz - ez, d = Math.hypot(x, y); if (d > 900 && !out && !nearby(t.route, t.s + t.layout.at(-1)!.offset)[3] && !nearby(t.route, t.s + t.layout[0]!.offset)[3]) continue; if (d > (this.r.inside ? 900 : 300) && planes.some((q) => q[0]! * x + q[1]! * y + q[2]! * z + q[3]! < -200)) continue; }
       const route = t.route, col = this.lineRgb[route.line] ?? [.5, .5, .5], slide = doorWidth(t.stock) / 2 - .02;
       const dl = t.doorLeft * slide, dr = t.doorRight * slide, b = bogieHalf(t.stock);
       for (const c of t.layout) {

@@ -8,8 +8,10 @@ test('the stick rests wherever the thumb lands, ignores a wobble, and grows from
   s.slide(12, 700 - DEAD - 2); assert.ok(s.y > 0 && s.y < .05, `${s.y}`); s.slide(12, 700 - REACH); assert.ok(Math.abs(s.y - 1) < 1e-9);
   let was = 0; for (let d = 0; d <= REACH; d++) { s.slide(12, 700 - d); assert.ok(s.y >= was && s.y - was < .06, 'no jumps'); was = s.y; }
 });
-test('a thumb far past the end turns back at once', () => {
-  const s = new Stick(); s.press(100, 600); s.slide(100, 400); assert.equal(s.y, 1); s.slide(100, 400 + REACH + DEAD + 3); assert.ok(s.y < 0, `${s.y}`); s.release(); assert.deepEqual([s.x, s.y, s.held], [0, 0, false]);
+test('the centre stays where the thumb landed, however far the thumb goes', () => {
+  const s = new Stick(); s.press(100, 600); s.slide(100, 400); assert.deepEqual([s.y, s.ox, s.oy], [1, 100, 600]); assert.ok(Math.abs(Math.hypot(s.dx, s.dy) - REACH) < 1e-9, 'the nub stops at the ring');
+  s.slide(340, 600); assert.ok(Math.abs(s.x - 1) < 1e-9 && Math.abs(s.y) < 1e-9 && s.ox === 100 && s.oy === 600, 'a far thumb still points from there'); s.slide(100, 600); assert.ok(!s.x && !s.y, 'back on the spot is a stop');
+  s.slide(100, 600 + DEAD + 3); assert.ok(s.y < 0, `${s.y}`); s.release(); assert.deepEqual([s.x, s.y, s.held], [0, 0, false]);
 });
 test('nearly straight is straight, and the way round has no jumps', () => {
   const s = new Stick(), way = (deg: number) => { s.press(0, 0); s.slide(Math.sin(deg * Math.PI / 180) * REACH, -Math.cos(deg * Math.PI / 180) * REACH); return Math.atan2(s.x, s.y) * 180 / Math.PI; };

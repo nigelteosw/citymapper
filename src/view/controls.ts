@@ -70,14 +70,15 @@ export function bindControls(el: HTMLElement, cam: Camera, walker: Walker, chang
     walker.wish = street ? [stick.y + on('w', 'arrowup') - on('s', 'arrowdown'), stick.x + on('d') - on('a')] : [0, 0]; walker.run = street && (held.has('shift') || running);
   };
   const show = () => {
-    const r = pad.getBoundingClientRect(), R = base.offsetWidth / 2 + 4; if (!stick.held) { base.style.transform = nub.style.transform = ''; return; }
-    // the ring comes to the thumb, but never off the screen; the nub shows the push and not the place
-    const x = Math.min(innerWidth - R, Math.max(R, stick.ox)), y = Math.min(innerHeight - R, Math.max(R, stick.oy)); base.style.transform = `translate(${(x - r.left - base.offsetLeft - base.offsetWidth / 2).toFixed(1)}px, ${(y - r.top - base.offsetTop - base.offsetHeight / 2).toFixed(1)}px)`; nub.style.transform = `translate(${stick.dx.toFixed(1)}px, ${stick.dy.toFixed(1)}px)`;
+    if (!stick.held) { base.style.transform = nub.style.transform = ''; return; }
+    // the ring sits exactly where the thumb came down, even if that leaves part of it off the screen: moved aside, its middle would not be where a push starts from
+    const r = pad.getBoundingClientRect(); base.style.transform = `translate(${(stick.ox - r.left - base.offsetLeft - base.offsetWidth / 2).toFixed(1)}px, ${(stick.oy - r.top - base.offsetTop - base.offsetHeight / 2).toFixed(1)}px)`; nub.style.transform = `translate(${stick.dx.toFixed(1)}px, ${stick.dy.toFixed(1)}px)`;
   };
   const gait = (on: boolean) => { running = on; run.setAttribute('aria-pressed', String(on)); ask(); };
   const letGo = () => { thumb = -1; stick.release(); pad.classList.remove('on'); show(); ask(); };
   pad.addEventListener('pointerdown', (e) => {
-    if (stick.held || !cam.walk || cam.mount) return; cam.interrupt(); walker.stop(); thumb = e.pointerId; try { pad.setPointerCapture(thumb); } catch { /* already lifted */ }
+    if (stick.held && !e.isPrimary || !cam.walk || cam.mount) return; cam.interrupt();   // the first finger on the glass takes over from one whose lifting Safari never told of
+    walker.stop(); thumb = e.pointerId; try { pad.setPointerCapture(thumb); } catch { /* already lifted */ }
     at = { x: e.clientX, y: e.clientY, t: e.timeStamp }; strayed = false; stick.press(e.clientX, e.clientY); pad.classList.add('on'); show(); el.focus({ preventScroll: true }); el.classList.add('mouse'); changed();
   });
   pad.addEventListener('pointermove', (e) => { if (e.pointerId !== thumb) return; stick.slide(e.clientX, e.clientY); strayed ||= Math.hypot(e.clientX - at.x, e.clientY - at.y) > SLOP; show(); ask(); changed(); });

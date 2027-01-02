@@ -4,7 +4,7 @@ const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 /** How far the nub travels, how much of that is ignored, and how far off straight still counts as straight (radians). */
 export const REACH = 54, DEAD = 6, STRAIGHT = .16;
 
-/** A walking joystick. It starts from wherever the thumb comes down, so touching it never moves you; only the slide from there does. Once the thumb is past the end of the travel the centre follows it, so turning back answers at once. */
+/** A walking joystick. It starts from wherever the thumb comes down, so touching it never moves you; only the slide from there does. The centre stays on that spot until the thumb lifts, however far it goes. */
 export class Stick {
   held = false;
   /** Right and up, each -1 to 1. */
@@ -14,9 +14,8 @@ export class Stick {
   ox = 0; oy = 0;
   press(x: number, y: number) { this.held = true; this.ox = x; this.oy = y; this.x = this.y = this.dx = this.dy = 0; }
   slide(x: number, y: number) {
-    if (!this.held) return; const d = Math.hypot(x - this.ox, y - this.oy);
-    if (d > REACH) { this.ox = x - (x - this.ox) * REACH / d; this.oy = y - (y - this.oy) * REACH / d; }
-    this.dx = x - this.ox; this.dy = y - this.oy; const r = Math.min(d, REACH), push = clamp((r - DEAD) / (REACH - DEAD), 0, 1) ** 1.7;   // a small slide is a slow step, the whole of it a full stride
+    if (!this.held) return; const d = Math.hypot(x - this.ox, y - this.oy), r = Math.min(d, REACH), k = d > REACH ? REACH / d : 1;
+    this.dx = (x - this.ox) * k; this.dy = (y - this.oy) * k; const push = clamp((r - DEAD) / (REACH - DEAD), 0, 1) ** 1.7;   // a small slide is a slow step, the whole of it a full stride
     // a thumb swings in an arc: close to straight ahead, back or sideways is taken as straight, and eases out of that without a jump
     const a = Math.atan2(this.dx, -this.dy), near = Math.round(a / (Math.PI / 2)) * Math.PI / 2, off = a - near, b = near + Math.sign(off) * Math.max(0, Math.abs(off) - STRAIGHT) * (Math.PI / 4) / (Math.PI / 4 - STRAIGHT);
     this.x = push * Math.sin(b); this.y = push * Math.cos(b);

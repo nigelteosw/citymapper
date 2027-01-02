@@ -23,7 +23,7 @@ type Seg = [number, number, number, number, number, number, number, number];
 /** Radius of a body; how far off walls are kept to hand; the highest step up, the deepest step down, and headroom (m). */
 const BODY = .6, NEAR = 140, UP = .6, DOWN = 1, HEAD = 1.9;
 /** Metres a second: a brisk walk and a run. How quickly either is reached, in parts of a second. */
-export const WALK = 2.2, RUN = 7; const GAIN = 8, HALT = 14;
+export const WALK = 3, RUN = 9; const GAIN = 8, HALT = 14;
 
 /** Street-level movement: keeps the eye out of buildings, sliding along walls it meets, and carries it over bridges, ramps and stairs. */
 export class Walker {

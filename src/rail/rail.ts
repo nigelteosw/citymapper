@@ -340,7 +340,7 @@ export class Rail implements Layer {
     return tex;
   }
 
-  /** Platforms, a plain roof and name boards for the Sentosa Express. Every other station's outside is part of the city: see pipeline/shells.ts. */
+  /** Platforms, a plain roof and name boards for the Sentosa Express. Every other station's outside is part of the city: see pipeline/station_exteriors.py. */
   private stationShells(p: Pile, signs: SignPile) {
     const concrete = rgba('#b7bab6'), yellow = rgba('#e2b52a'), roofCol = rgba('#d8dde0'), steel = rgba('#8d9497');
     for (const sh of stationShells(this.data)) {

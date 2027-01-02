@@ -1,7 +1,7 @@
 """What the station planner must know about the city, written into its station data (public/sg-mrt/data/network.json, in its own metres, x east, z south):
 `subways`, the mapped pedestrian underpasses near a way in, and `blocked`, the outlines of roads and buildings a stairwell must not open in, inside by the
 even-odd rule. vendor/sg-mrt/js/station/subway.js puts stairs in a long straight leg of an underpass at a way out; where their mouth would open on blocked
-ground that leg is moved sideways to the nearest clear strip. mouths.js keeps the other stairs clear. Run after ground.py and before shells.ts."""
+ground that leg is moved sideways to the nearest clear strip. mouths.js keeps the other stairs clear. Run after ground.py and before mouths.ts."""
 import json
 
 import geopandas as gpd

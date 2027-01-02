@@ -1,5 +1,5 @@
 """Which mapped buildings belong to an MRT or LRT station. The outsides of all stations (above-ground roofs/concourses and underground entrance
-pavilions/lift houses) come from shells.ts and replace the mapped outlines so custom models never clip with auto-generated map buildings.
+pavilions/lift houses) come from station_exteriors.py and replace the mapped outlines so custom models never clip with auto-generated map buildings.
 For any station without a custom shell, small buildings over its entrances stay and are listed next to it so the renderer can hide them when the
 full station is drawn."""
 import json
@@ -49,6 +49,12 @@ def mouths():
     """The ground that each way in to a station takes up: its opening, steps and shelter. Nothing else may stand there."""
     f = f'{WORK}/shells.json'; P = [shapely.Polygon(e[5]) for s in json.load(open(f)) for e in s['exits'] if e[5]] if os.path.exists(f) else []
     return np.array(P, object)
+
+
+def approaches(far=7.):
+    """The ground before each way in, where people come and go: no tree or lamp is planted there."""
+    return np.array([shapely.Polygon([r[0], r[1], r[1] + (r[1] - r[2]) * k, r[0] + (r[0] - r[3]) * k])
+                     for m in mouths() for r in [np.array(m.exterior.coords)[:4]] for k in [far / max(1., np.hypot(*(r[1] - r[2])))]], object)
 
 
 class Stations:
@@ -133,7 +139,7 @@ class Stations:
     def clear(self, xy):
         """Which of these places are clear of every station's roof/pavilions and of its ways in."""
         P = shapely.points(xy); ok = np.ones(len(xy), bool)
-        for things, far in ((self.over, 0), ([shapely.Point(e[2], e[3]) for s in self.list for e in s['exits'] if e[1] != 'door'], 5), (mouths(), 1.5)):
+        for things, far in ((self.over, 0), ([shapely.Point(e[2], e[3]) for s in self.list for e in s['exits'] if e[1] != 'door'], 5), (mouths(), 1.5), (approaches(), 1.)):
             non_empty = [g for g in things if not g.is_empty]
             if non_empty: ok[shapely.STRtree(non_empty).query(P, predicate='dwithin', distance=far)[0]] = False
         return ok

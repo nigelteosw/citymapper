@@ -1,11 +1,17 @@
 // Ours, not sg-mrt's. Keeps the stairs to the street out of the roads and buildings of the city round the station: `blocked` in the station's data
 // (pipeline/surroundings.py), outlines whose inside follows the even-odd rule. Stairs that would open on blocked ground go to the nearest clear spot.
-import { unplace } from '../core/math.js';
+import { place, unplace } from '../core/math.js';
 import { inside, strip } from './geo.js';
 const EDGE = .4, APRON = 2.5, FAR = 44, GRID = 4, add = (a, h, k) => [a[0]+h[0]*k, a[1]+h[1]*k];
 const cross = (a, b, c) => (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]), meet = (a, b, c, d) => cross(a, b, c)*cross(a, b, d) < 0 && cross(c, d, a)*cross(c, d, b) < 0;
 // side steps of a stairwell from its usual spot, the shortest first
 const STEPS = [], N = FAR/GRID; for (let i = -N; i <= N; i++) for (let j = -N; j <= N; j++) if (i*i+j*j <= N*N) STEPS.push([i*GRID, j*GRID]); STEPS.sort((a, b) => Math.hypot(...a)-Math.hypot(...b));
+
+/** Whether a spot by a way in, so far out of it and so far aside, is off the roads and out of the buildings: for what stands beside it. */
+export function openBy(plan, st, e) {
+  const B = st?.blocked; if (!B?.length) return () => true; const { s, t, yaw } = e.top, c = Math.cos(yaw), n = Math.sin(yaw);
+  return (x, z, r = .45) => [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]].every(([a, b]) => { const u = x+a, v = z+b, [X, Z] = place(plan.frame, s+c*u-n*v, t+n*u+c*v); let on = false; for (const q of B) for (let i = 0, j = q.length-2; i < q.length; j = i, i += 2) if ((q[i+1] > Z) != (q[j+1] > Z) && X < (q[j]-q[i])*(Z-q[i+1])/(q[j+1]-q[i+1])+q[i]) on = !on; return !on; });
+}
 
 export const mouthWays = {
   // a passage begins inside the hall it leaves: where its first point falls just short of the wall, it is run back through it

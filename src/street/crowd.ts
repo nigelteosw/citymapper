@@ -27,6 +27,8 @@ export function bustle(hour: number): number {
   const at: [number, number][] = [[0, .12], [2, .04], [5, .06], [6.5, .5], [8, 1], [9.5, .75], [12, 1], [14, .8], [18, 1], [20.5, .9], [22.5, .45], [24, .12]]; const k = at.findIndex(([h]) => h >= hour); if (k <= 0) return at[0]![1];
   const [a, p] = at[k - 1]!, [b, q] = at[k]!; return p + (q - p) * (hour - a) / (b - a);
 }
+/** How busy the stations and trains are. Never as empty as the pavements: whoever looks in late at night should still see people come, wait and go. */
+export const stir = (hour: number) => .45 + .55 * bustle(hour);
 /** People per metre of pavement. */
 export const crowding = (busy: number) => .24 * (busy / 255) ** .7;
 
@@ -168,6 +170,10 @@ export class Crowd {
   take(run: number, s: number): Walker | null {
     let best = 1.2, i = -1; if (!this.active.has(run)) return null; for (let k = 0; k < this.most; k++) if (this.state[k] === WALKING && this.run[k] === run && this.age[k]! > 2 && this.age[k]! < 251) { const d = Math.abs(this.s[k]! - s); if (d < best) { best = d; i = k; } } if (i < 0) return null;
     const o = i * 5, at = (k: number, to: number) => this.was[o + k]! + (to - this.was[o + k]!) * this.shown, who = { x: at(0, this.x[i]!), y: at(1, this.y[i]!), z: at(2, this.z[i]!), turn: at(3, this.turn[i]!), stride: at(4, this.stride[i]!), look: this.look[i]!, speed: this.speed[i]! }; this.remove(i); this.changed = true; return who;
+  }
+  /** The way along a pavement to this point of it from up to `far` metres off, as x, y, x, y and so on: from further along it, or from behind (`way` -1). */
+  along(run: number, s: number, way: number, far: number): number[] {
+    const w = this.life.walks, end = w.s[w.first[run + 1]! - 1]!, from = Math.max(0, Math.min(end, s + way * far)), n = Math.ceil(Math.abs(from - s) / 2), out: number[] = []; for (let k = 0; k < n; k++) { this.at(run, from + (s - from) * k / n, 0); out.push(this.p[0]!, this.p[1]!); } return out;
   }
   /** Someone joins the crowd at this point of a pavement, walking as they were. */
   give(run: number, s: number, who: Walker) {

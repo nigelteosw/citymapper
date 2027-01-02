@@ -6,7 +6,7 @@
  * Aboard they belong to their car. Everyone moves in steps of STEP seconds on the trains' own clock: each step gives where they are now and will be one
  * step on, and the graphics card does the rest. A train runs to a timetable, so where it will be is known exactly, and nobody slides in their seat.
  */
-import { bustle, PERSON, SIT, someone, STAND, WALK, type Walker as Taken } from '../../street/crowd.ts';
+import { PERSON, SIT, someone, STAND, stir, WALK, type Walker as Taken } from '../../street/crowd.ts';
 import type { Stock } from '../fleet.ts';
 import type { Kind } from '../model.ts';
 import { carLocalToWorld, DOOR_OPEN, type CarPose, doorsOf, worldToCarLocal, places } from '../train-space.ts';
@@ -15,6 +15,8 @@ import type { Book } from './book.ts';
 export const STEP = .2;
 /** Seconds between two people through one door, and how long before the doors shut nobody steps aboard any more. */
 const APART = .85, LAST = 3.2;
+/** How long (s) a way in waits for someone who walks past it anyway; then people come along the pavement for it. */
+const PATIENCE = 4;
 /** How near (m) to the eye or a station a train must be to have people in it, and where they are let go. */
 const ABOARD = 330, GONE = 430;
 
@@ -35,6 +37,8 @@ export interface Street {
   /** Someone who walks past this point of a pavement at this moment, taken out of the crowd, or null. */
   take(run: number, s: number): Taken | null;
   give(run: number, s: number, who: Taken): void;
+  /** The way along a pavement to this point of it. */
+  along(run: number, s: number, way: number, far: number): number[];
 }
 /** What a station lends to those who walk in it. */
 export interface Hall { book: Book; out(s: number, t: number): [number, number]; ground: number; /** height of the pavement, or of the station's own steps where it has any */ street(x: number, y: number): number; gate(row: number, lane: number, paid: boolean): void; busy: number }
@@ -75,7 +79,7 @@ export class Passengers {
     b.tracks.forEach((_, i) => { const rate = this.rate(i), n = Math.min(60, Math.round(rate * 75 * (.5 + this.random()))), m = Math.round(rate * 90); for (let k = 0; k < n; k++) this.arrive(i, 1); for (let k = 0; k < m; k++) this.arrive(i, this.random()); for (let k = 0; k < m; k++) this.depart(i, this.random()); });
   }
   /** People a second who come for a track's trains. */
-  private rate(track: number) { const h = this.hall!, doors = h.book.tracks[track]!.doors.length; return (doors > 12 ? .24 : .07) * bustle(this.hour) * h.busy * (1 - .2 * this.rain); }
+  private rate(track: number) { const h = this.hall!, doors = h.book.tracks[track]!.doors.length; return (doors > 12 ? .26 : .15) * stir(this.hour) * h.busy * (1 - .2 * this.rain); }
   private line(key: string): Line | null {
     let l = this.lines.get(key); if (l) return l; const h = this.hall!, b = h.book; let p: number[], k: Line['k'] = 'w', gate: Line['gate'];
     if (key[0] === 'p' && !key.includes('>')) { const q = b.ports[+key.slice(1)]!; p = q.line; k = q.k; if (q.gate) gate = [q.gate[0], q.gate[1], false]; }
@@ -100,11 +104,11 @@ export class Passengers {
     const key = to(at), last = key === null ? null : this.line(key); if (key === null) return null; if (!last) return null; legs.push(last); return legs;
   }
   /** Someone for a track: from the pavement (`done` 0), from part of the way, or already waiting (1). */
-  private arrive(track: number, done: number, who?: Taken, exit = -1): boolean {
+  private arrive(track: number, done: number, who?: Taken, exit = -1, from: Line | null = null): boolean {
     const b = this.hall!.book, ways = b.into.filter((q) => q[1] === track && (exit < 0 || q[0] === exit)); if (!ways.length || this.afoot >= this.most) return false; const [x, , ports] = this.pick(ways);
     const spot = this.place(track); if (!spot) return false; const [door, file] = spot;
     const legs = this.chain(`x${x}`, ports, (at) => { for (const q of [`${at}>t${track}d${door}${'ab'[file]}`]) if (b.ways[q]) return q; return null; }, true); if (!legs) return false;
-    const walk = this.line(`ei${x}`); if (walk) legs.unshift(walk); const p = new Person(this.random); if (who) { p.look = who.look; p.speed = who.speed; }
+    const walk = this.line(`ei${x}`); if (walk) legs.unshift(walk); if (walk && from) legs.unshift(from); const p = new Person(this.random); if (who) { p.look = who.look; p.speed = who.speed; }
     this.afoot++; p.legs = legs; p.track = track; p.door = door; p.file = file; this.people.add(p); this.files.get(this.key(p))!.push(p);
     if (done >= 1) { p.mode = FILE; const [X, Y, Z] = this.spot(p); p.x = X; p.y = Y; p.z = Z; p.turn = this.faces(p); p.pose = STAND; p.age = 9; }
     else { this.forward(p, done); if (who) { p.x = who.x; p.y = who.y; p.z = who.z; p.turn = who.turn; p.stride = who.stride; p.age = 9; } else if (done) p.age = 9; }
@@ -144,7 +148,7 @@ export class Passengers {
     const all = places(l.at.stock, l.at.kinds[car]!); let best = -1, load = 1e9; const sit = this.random() < seatsFirst; all.forEach((q, i) => { if (l.taken.has(car * 1000 + i)) return; const v = Math.abs(q.x - near) * .25 + (q.sit === sit ? 0 : 3) + this.random() * 2.5; if (v < load) { load = v; best = i; } }); return best;
   }
   private board(t: TrainNow): Load {
-    const l: Load = { at: t, seen: this.time, people: [], taken: new Set(), since: -1, doors: new Map(), called: false }; this.loads.set(t.id, l); const full = (t.quiet ? .16 : .5) * bustle(this.hour) * (.6 + this.random() * .5);
+    const l: Load = { at: t, seen: this.time, people: [], taken: new Set(), since: -1, doors: new Map(), called: false }; this.loads.set(t.id, l); const full = (t.quiet ? .16 : .5) * stir(this.hour) * (.6 + this.random() * .5);
     t.kinds.forEach((kind, car) => { const all = places(t.stock, kind); for (let n = Math.round(all.length * full * (.7 + this.random() * .6)); n-- > 0;) { const s = this.free(l, car, (this.random() - .5) * 18); if (s < 0) break; const p = new Person(this.random); p.train = t.id; p.car = car; p.seat = s; l.taken.add(car * 1000 + s); l.people.push(p); this.people.add(p); this.settle(p); p.age = 9; this.ride(p, t, true); this.keep(p); } }); return l;
   }
   private ride(p: Person, t: TrainNow, first = false) { const car = t.next[p.car]!, [x, y, z] = carLocalToWorld(car, p.lx, p.ly, floorOf(t.stock)); p.x = x; p.y = y; p.z = z; const to = car.yaw + p.face; p.turn = first ? to : p.pturn + wrap(to - p.pturn); }
@@ -171,7 +175,7 @@ export class Passengers {
       }
       // those who get on wait until the door is clear, though not for ever
       if (off.length && this.time - l.since < 9 || t.shuts < LAST) continue;
-      const one = [0, 1].map((f) => this.files.get(`${t.track}/${i}/${f}`)?.find((p) => p.mode === FILE && p.held > 2)).filter((p) => !!p).sort((a, b) => b!.held - a!.held)[0]; if (!one || t.shuts < 1 + (Math.hypot(one.x - e.x, one.y - e.y) + 1.6) / one.speed) continue; const car = q.car, seat = this.free(l, car, q.at); if (seat < 0) continue;
+      const one = [0, 1].map((f) => this.files.get(`${t.track}/${i}/${f}`)?.find((p) => p.mode === FILE && p.held > 2)).filter((p) => !!p).sort((a, b) => b!.held - a!.held)[0]; if (!one || t.shuts < 1 + (Math.hypot(one.x - e.x, one.y - e.y) + 1.6) / one.speed) continue; const car = q.car, seat = this.free(l, car, q.at, .92); if (seat < 0) continue;
       const file = this.files.get(this.key(one))!; file.splice(file.indexOf(one), 1); const s = places(t.stock, t.kinds[car]!)[seat]!, lane = (one.file ? -1 : 1) * .3 * 1, [lx, ly0] = worldToCarLocal(t.now[car]!, one.x, one.y, floorOf(t.stock)); void ly0;
       one.train = t.id; one.car = car; one.seat = seat; l.taken.add(car * 1000 + seat); l.people.push(one); one.track = -1; one.mode = IN; const out = q.side * (t.stock.width / 2 + .7), to = lx < q.at ? -Math.abs(lane) : Math.abs(lane); one.lx = lx; one.ly = worldToCarLocal(t.now[car]!, one.x, one.y, floorOf(t.stock))[1]; one.path = [[q.at + to, out], [q.at + to * .8, ly], [q.at, q.side * .2], [s.x, Math.sign(s.y) * Math.min(.25, Math.abs(s.y))], [s.x, s.y]]; l.doors.set(i, this.time + APART * .8);
     }
@@ -199,7 +203,12 @@ export class Passengers {
     const b = this.hall!.book;
     b.tracks.forEach((_, i) => { const r = this.rate(i); this.due[i]! -= STEP; if (this.due[i]! > 0 || r <= 0) return; this.due[i] = -Math.log(1 - this.random() * .98) / r; const ways = b.into.filter((q) => q[1] === i); if (!ways.length) return; const e = this.pick(ways)[0]; const exit = b.exits[e]!, walk = this.line(`ei${e}`);
       if (!walk) { this.arrive(i, 0, undefined, e); return; } const near = street && Math.hypot(walk.p[0]! - eye[0]!, walk.p[1]! - eye[1]!) < 170 && exit.run !== undefined; if (!near) this.arrive(i, 0, undefined, e); else this.wish.set(e * 100 + i, this.time); });
-    for (const [k, since] of this.wish) { const e = Math.floor(k / 100), i = k % 100, exit = b.exits[e]!, who = street?.take(exit.run!, exit.s!); if (who) { this.wish.delete(k); if (!this.arrive(i, 0, who, e)) street!.give(exit.run!, exit.s!, who); } else if (this.time - since > 45 || !street) this.wish.delete(k); }
+    for (const [k, since] of this.wish) { const e = Math.floor(k / 100), i = k % 100, exit = b.exits[e]!, who = street?.take(exit.run!, exit.s!); if (who) { this.wish.delete(k); if (!this.arrive(i, 0, who, e)) street!.give(exit.run!, exit.s!, who); } else if (this.time - since > PATIENCE || !street) { this.wish.delete(k); if (street) this.arrive(i, 0, undefined, e, this.approach(street, e)); } }
+  }
+  /** The last stretch of pavement before a way in, for those who come along it to this station: on whichever side it is longer, or either. */
+  private approach(street: Street, e: number): Line | null {
+    const x = this.hall!.book.exits[e]!, walk = this.line(`ei${e}`)!, ends = [-1, 1].map((way) => { const key = `ea${e}${way}`, had = this.lines.get(key); if (had) return had; const P = street.along(x.run!, x.s!, way, 45), q: number[] = []; for (let i = 0; i < P.length; i += 2) q.push(P[i]!, P[i + 1]!, this.hall!.street(P[i]!, P[i + 1]!), .5); q.push(walk.p[0]!, walk.p[1]!, walk.p[2]!, 0); if (q.length < 8) return null; const l = measured(key, new Float32Array(q), 'x'); this.lines.set(key, l); return l; }).filter((l) => !!l);
+    const long = ends.filter((l) => l!.len > 18); return long.length ? this.pick(long) : ends.sort((a, b) => b!.len - a!.len)[0] ?? null;
   }
   /** Along the lines, behind whoever is ahead on the same one. */
   private walk(p: Person, dt: number, row: Person[], i: number, street: Street | null) {

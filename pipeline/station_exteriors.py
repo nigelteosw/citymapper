@@ -725,185 +725,176 @@ def build_entrance_pavilion(mb, x, y, gz, yaw, family, palette):
     return [[round(p[0], 2), round(p[1], 2)] for p in (at(5.6, -3.5), at(5.6, 3.5), at(-6.0, 3.5), at(-6.0, -3.5))]
 
 
-def build_stadium_station(mb, st, T):
-    """Stadium MRT (CC6, WOHA Architects): one continuous ~225 m long monolithic station
-    stretching directly between Exit A (west mouth) and Exit B (east mouth), with massive
-    battered dark-charcoal horizontally-ribbed flank walls, a soaring cantilevered roof slab
-    flaring upward at both wide-open mouths with pale aluminium trim and narrow side daylight
-    slots, a central canyon skylight, and deep open-air flared plazas leading to the concourses."""
-    exits = [ex for ex in st.get('exits', []) if not (len(ex) > 4 and bool(ex[4]))]
-    ox, oy = float(st['x']), float(st['y'])
-    if len(exits) >= 2:
-        exits_sorted = sorted(exits, key=lambda e: float(e[1]))
-        ax, ay = float(exits_sorted[0][1]), float(exits_sorted[0][2])
-        bx, by = float(exits_sorted[-1][1]), float(exits_sorted[-1][2])
-        cx, cy = (ax + bx) * 0.5, (ay + by) * 0.5
-        yaw = math.atan2(by - ay, bx - ax)
-        span = math.hypot(bx - ax, by - ay)
-    else:
-        cx, cy, yaw, span = ox, oy, 0.446, 224.0
+STADIUM = (32681.61, 31690.26, -0.43448)    # middle of the platform in SVY21, and the way the platform runs, as sg-mrt has it
 
-    gz = float(T(cx, cy))
-    ca, sa = math.cos(yaw), math.sin(yaw)
-    lx, ly = -sa, ca
 
-    def P(u, v, z):
-        return (cx + ca * u + lx * v, cy + sa * u + ly * v, z)
+def build_stadium_station(mb, far, st, T):
+    """Stadium (CC6, WOHA Architects), drawn from the architect's photos and the mapped outline: a 230 m hall of taupe boards with one straight flank and one
+    long hollow curve, thick walls that lean inwards, louvres and a strip of slanted windows along the middle, and a mouth at each end under one tilted ceiling.
+    The same shell is seen from afar and from the gates. What `far` holds fills the mouths from a distance and gives way to the real hall on coming near."""
+    ox, oy, yaw = STADIUM
+    c, n = math.cos(yaw), math.sin(yaw)
+    gz = float(T(ox, oy))
 
-    # Palette from real Stadium MRT photos (WOHA / Land Transport Guru / Exit A)
-    flank_c = weather(0x505256, 0.12)   # dark charcoal horizontally-ribbed stone/metal flank walls
-    rib_c = weather(0x3e4044, 0.10)     # darker horizontal reveal / shadow lines
-    roof_c = weather(0x707478, 0.14)    # silver-grey metal roof deck
-    edge_c = weather(0xd4d6d4, 0.10)    # crisp pale aluminium roof leading edge
-    soffit_c = weather(0x56595d, 0.12)  # panelled dark grey soffit
-    floor_c = weather(0xb6b3aa, 0.14)   # pale granite concourse plaza floor
-    band_c = weather(0x4a4c50, 0.12)    # dark granite floor bands
-    glass_c = weather(0x6e848a, 0.18)   # recessed glass concourse screen
-    sky_c = 0xdde8ec                    # bright central canyon skylight
+    def xy(s, t): return ox + c * s - n * t, oy - n * s - c * t
+    def P(s, t, h): return (*xy(s, t), gz + h)
+    def G(s, t): return float(T(*xy(s, t))) - gz
 
-    hl = max(96.0, span * 0.5 + 2.0)    # ~118 m half-length (~236 m total, Exit A to Exit B)
-    base_z = gz - 1.8                   # grounded below terrain slope at both Exit A and Exit B
-    mid_h = gz + 7.6                    # lower central roof over the canyon
-    end_h = gz + 11.4                   # soaring open mouths at Exit A and Exit B
-    thick = 0.42
+    board = (0x807870, 0x807870, 0x787068, 0x807870)
+    dark = weather(0x3a3735, 0.1)
+    roof_c, edge_c = weather(0x8f908c, 0.14), weather(0xdcdcd6, 0.08)
+    soffit = (0x686860, 0x606058)
+    glass_c, pane_c, sky_c, steel_c = weather(0x3c4a50, 0.1), weather(0x56707a, 0.14), weather(0x9fb4b8, 0.14), weather(0xa8acae, 0.1)
+    floor_c, band_c, paving = weather(0xb8b3a8, 0.14), weather(0x6f6b66, 0.12), (0x888888, 0x808080)
 
-    def roof_z(u):
-        # Smooth upward flare over the outer 65% toward both Exit A and Exit B
-        t = max(0.0, (abs(u) - hl * 0.28) / (hl * 0.72))
-        return mid_h + (end_h - mid_h) * (t ** 1.6)
+    A, B = -119.5, 113.0                                                       # the west mouth (Exit A) and the east mouth (Exit B)
+    ease = lambda u: (lambda q: q * q * (3 - 2 * q))(min(1.0, max(0.0, u)))
+    mouth = lambda s: ease((abs(s) - 52.0) / 58.0)                             # 0 along the hall, 1 at the mouths
+    top = lambda s: 9.35 + 1.9 * ease((abs(s) - 58.0) / 60.0) + (0.5 if s > 0 else 0.0) * mouth(s)
+    foot = lambda s, side: 11.5 + 1.2 * max(0.0, s) / 113.0 if side > 0 else -11.0 - (6.0 if s < 0 else 4.4) * (abs(s) / 116.0) ** 2
+    lean = lambda s: 0.45 + 2.1 * mouth(s)                                     # how far the outside leans in at the top
+    thick = lambda s: 0.5 + 1.9 * mouth(s)                                     # at the foot; the top is thinner
+    def outer(s, side, h): return foot(s, side) - side * lean(s) * max(0.0, h) / top(s)
+    def inner(s, side, h): return foot(s, side) - side * (thick(s) + (lean(s) + 0.9 * mouth(s)) * max(0.0, h) / top(s))
 
-    def inner_hw(u):
-        # Interior plaza width flares outward toward both open mouths (~8.5 m -> ~12.2 m half-width)
-        t = max(0.0, (abs(u) - hl * 0.35) / (hl * 0.65))
-        return 8.6 + 3.6 * (t ** 1.4)
+    cuts = lambda a, b, step: [a + (b - a) * i / max(1, round((b - a) / step)) for i in range(max(1, round((b - a) / step)) + 1)]
+    S = sorted({*cuts(A, -76, 7.3), *cuts(-76, 72, 7.4), *cuts(72, B, 6.9)})
+    windows = lambda s: -76 <= s <= 72
 
-    # 1. Continuous grounded granite plinth from Exit A to Exit B + transverse dark granite bands
-    N = 24
-    for i in range(N):
-        u0 = -hl + (2.0 * hl) * i / N
-        u1 = -hl + (2.0 * hl) * (i + 1) / N
-        w0, w1 = inner_hw(u0) + 3.2, inner_hw(u1) + 3.2
-        mb.quad(P(u0, -w0, gz + 0.08), P(u1, -w1, gz + 0.08),
-                P(u1, w1, gz + 0.08), P(u0, w0, gz + 0.08), floor_c)
-        if i % 3 == 1:
-            um = (u0 + u1) * 0.5
-            wm = (w0 + w1) * 0.5 - 1.5
-            mb.box(*P(um, 0.0, 0.0)[:2], gz + 0.08, gz + 0.11, 1.4, wm * 2.0, yaw, band_c, band_c)
-    for s in (-1.0, 1.0):
-        ue = s * hl
-        we = inner_hw(ue) + 3.2
-        mb.quad(P(ue, -we, base_z), P(ue, we, base_z), P(ue, we, gz + 0.08), P(ue, -we, gz + 0.08), band_c, two_sided=True)
+    def skin(line, side, s0, s1, h0, h1, rgb, out, m=mb):
+        """A strip of wall between two heights, seen from the outside (out = 1) or from the mouth."""
+        a, b, d, e = (P(s0, line(s0, side, h0), h0), P(s1, line(s1, side, h0), h0), P(s1, line(s1, side, h1), h1), P(s0, line(s0, side, h1), h1))
+        m.quad(*((b, a, e, d) if (side < 0) == (out > 0) else (a, b, d, e)), rgb)
 
-    # 2. Continuous cantilevered roof slab (narrow 0.5 m daylight gap inside the battered flank walls)
-    for i in range(N):
-        u0 = -(hl + 0.8) + (2.0 * (hl + 0.8)) * i / N
-        u1 = -(hl + 0.8) + (2.0 * (hl + 0.8)) * (i + 1) / N
-        z0, z1 = roof_z(u0), roof_z(u1)
-        rw0, rw1 = inner_hw(u0) - 0.35, inner_hw(u1) - 0.35
-        # Roof top and panelled soffit underside
-        mb.quad(P(u0, -rw0, z0 + thick), P(u1, -rw1, z1 + thick),
-                P(u1, rw1, z1 + thick), P(u0, rw0, z0 + thick), roof_c)
-        mb.quad(P(u0, rw0, z0), P(u1, rw1, z1),
-                P(u1, -rw1, z1), P(u0, -rw0, z0), soffit_c)
-        # Pale aluminium side edges of the floating roof slab
-        mb.quad(P(u0, -rw0, z0), P(u1, -rw1, z1),
-                P(u1, -rw1, z1 + thick), P(u0, -rw0, z0 + thick), edge_c)
-        mb.quad(P(u1, rw1, z1), P(u0, rw0, z0),
-                P(u0, rw0, z0 + thick), P(u1, rw1, z1 + thick), edge_c)
+    k = 0
+    for side in (-1, 1):
+        for s0, s1 in zip(S[:-1], S[1:]):
+            m = (s0 + s1) / 2
+            H = lambda s, j, N=15: -1.2 + (top(s) + 0.25 + 1.2) * j / N
+            for j in range(15):
+                lo, hi = H(m, j), H(m, j + 1)
+                open_ = (lo + hi) / 2 > 2.4 and (lo + hi) / 2 < top(m) - 0.5 and -76 - lo * 0.9 < m < 72 + lo * 0.9
+                k += 1
+                tone = board[(j * 7 + (3 if side > 0 else 0)) % 4]
+                def face(line, rgb, out):
+                    a, b, d, e = (P(s, line(s, side, h), h) for s, h in ((s0, H(s0, j)), (s1, H(s1, j)), (s1, H(s1, j + 1)), (s0, H(s0, j + 1))))
+                    mb.quad(*((b, a, e, d) if (side < 0) == (out > 0) else (a, b, d, e)), rgb)
+                face(outer, dark if open_ else tone, 1)
+                if abs(m) > 52: face(inner, board[(j * 5 + 1) % 4], -1)
+            for h in cuts(2.45, top(m) - 0.55, 0.62):                          # blades of the louvres, standing a little proud of the dark behind them; their run widens upwards
+                if -76 - h * 0.9 < m < 72 + h * 0.9:
+                    a = lambda s, v, o: P(s, outer(s, side, v) + side * o, v)
+                    q = (a(s0, h, 0.05), a(s1, h, 0.05), a(s1, h + 0.34, 0.2), a(s0, h + 0.34, 0.2))
+                    mb.quad(*(q if side > 0 else (q[1], q[0], q[3], q[2])), board[2], two_sided=True)
+            if windows(m):                                                     # tall narrow windows along the foot, between dark posts, leaning out to the ground
+                w = lambda s, h, o: P(s, outer(s, side, h) + side * o, h)
+                turn = lambda v: v if side > 0 else (v[1], v[0], v[3], v[2])
+                g0, g1 = G(s0, outer(s0, side, 0) + side * 1.2), G(s1, outer(s1, side, 0) + side * 1.2)
+                mb.quad(*turn((w(s0, g0 - 0.2, 0.95), w(s1, g1 - 0.2, 0.95), w(s1, 2.3, 0.1), w(s0, 2.3, 0.1))), pane_c)
+                for i in range(6):
+                    p, g = s0 + (s1 - s0) * (i + 0.5) / 6, g0 + (g1 - g0) * (i + 0.5) / 6
+                    mb.quad(*turn((w(p - 0.13, g - 0.2, 1.05), w(p + 0.13, g - 0.2, 1.05), w(p + 0.13, 2.35, 0.2), w(p - 0.13, 2.35, 0.2))), dark)
+            # coping
+            v = [P(s, line(s, side, top(s) + 0.25), top(s) + 0.25) for s, line in ((s0, outer), (s1, outer), (s1, inner), (s0, inner))]
+            mb.quad(*(v if side < 0 else v[::-1]), roof_c, two_sided=True)
+        for s in (A, B):                                                       # the ends of the walls
+            d = 1 if s > 0 else -1
+            for j in range(15):
+                h0, h1 = -1.2 + (top(s) + 1.45) * j / 15, -1.2 + (top(s) + 1.45) * (j + 1) / 15
+                v = (P(s, outer(s, side, h0), h0), P(s, inner(s, side, h0), h0), P(s, inner(s, side, h1), h1), P(s, outer(s, side, h1), h1))
+                mb.quad(*(v if side * d > 0 else v[::-1]), board[(j * 7 + 2) % 4])
 
-    # Crisp pale aluminium leading edges across both wide-open mouths (Exit A and Exit B)
-    for s in (-1.0, 1.0):
-        ue = s * (hl + 0.8)
-        ze = roof_z(ue)
-        rwe = inner_hw(ue) - 0.35
-        if s > 0:
-            mb.quad(P(ue, -rwe, ze), P(ue, rwe, ze), P(ue, rwe, ze + thick), P(ue, -rwe, ze + thick), edge_c)
-        else:
-            mb.quad(P(ue, rwe, ze), P(ue, -rwe, ze), P(ue, -rwe, ze + thick), P(ue, rwe, ze + thick), edge_c)
-
-    # Central canyon skylight slot along the middle roof ridge
-    mb.box(cx, cy, mid_h + thick, mid_h + thick + 0.25, 64.0, 2.8, yaw, rib_c, sky_c)
-
-    # 3. Massive battered dark-charcoal flank walls along both sides (wider at base, tapering inward at top)
-    for i in range(N):
-        u0 = -hl + (2.0 * hl) * i / N
-        u1 = -hl + (2.0 * hl) * (i + 1) / N
-        z0, z1 = roof_z(u0) + 0.25, roof_z(u1) + 0.25
-        in0, in1 = inner_hw(u0), inner_hw(u1)
-        # Wall thickness: ~3.2 m at base, battering inward to ~1.3 m at the top
-        out_b0, out_b1 = in0 + 3.2, in1 + 3.2
-        out_t0, out_t1 = in0 + 1.3, in1 + 1.3
-        for side in (-1.0, 1.0):
-            # Inner vertical face (facing the open concourse / mouth)
-            mb.quad(P(u0, side * in0, base_z), P(u1, side * in1, base_z),
-                    P(u1, side * in1, z1), P(u0, side * in0, z0), flank_c, two_sided=True)
-            # Outer battered (inward-leaning) face
-            mb.quad(P(u0, side * out_b0, base_z), P(u1, side * out_b1, base_z),
-                    P(u1, side * out_t1, z1), P(u0, side * out_t0, z0), flank_c, two_sided=True)
-            # Top coping of the flank wall
-            mb.quad(P(u0, side * in0, z0), P(u1, side * in1, z1),
-                    P(u1, side * out_t1, z1), P(u0, side * out_t0, z0), roof_c, two_sided=True)
-
-    # End faces of the battered flank walls at Exit A and Exit B (the signature slanted stone monoliths!)
-    for s in (-1.0, 1.0):
-        ue = s * hl
-        ze = roof_z(ue) + 0.25
-        ine = inner_hw(ue)
-        out_b, out_t = ine + 3.2, ine + 1.3
-        for side in (-1.0, 1.0):
-            mb.quad(P(ue, side * ine, base_z), P(ue, side * out_b, base_z),
-                    P(ue, side * out_t, ze), P(ue, side * ine, ze), flank_c, two_sided=True)
-            # Subtle warm-grey architectural trim cap at the mouth corners
-            mb.quad(P(ue, side * (ine - 0.05), ze - 0.25), P(ue, side * out_t, ze - 0.25),
-                    P(ue, side * out_t, ze + 0.05), P(ue, side * (ine - 0.05), ze + 0.05), edge_c, two_sided=True)
-
-    # 4. Recessed concourse portal with faregate gantries, Passenger Service Centre & escalator well
-    gate_body = weather(0x8e9296, 0.10)
-    gate_flap = 0xc82824
-    psc_glass = weather(0x7ca6a8, 0.16)
-    for s in (-1.0, 1.0):
-        ug = s * (hl - 24.0)
-        hwg = inner_hw(ug)
-        # Sleek silver-capped overhead portal fascia beam
-        mb.box(*P(ug, 0.0, 0.0)[:2], gz + 3.55, gz + 4.10, 0.55, hwg * 2.0, yaw, edge_c, edge_c)
-        # Glass-walled Passenger Service Centre on the north side of the concourse
-        mb.box(*P(ug - s * 1.4, hwg - 2.6, 0.0)[:2], gz + 0.08, gz + 3.55, 3.6, 4.4, yaw, psc_glass, edge_c)
-        # Row of 7 stainless-steel faregate gantries with red wing flaps across the concourse
-        for g_i in range(-4, 3):
-            gv = g_i * 1.45 - 0.6
-            mb.box(*P(ug, gv, 0.0)[:2], gz + 0.08, gz + 1.15, 1.55, 0.28, yaw, gate_body, edge_c)
-            if g_i < 2:
-                mb.box(*P(ug, gv + 0.72, 0.0)[:2], gz + 0.35, gz + 0.95, 0.08, 0.95, yaw, gate_flap, gate_flap)
-        # Escalator balustrade banks descending beyond the gantries toward the central canyon
-        ue_s = ug - s * 8.0
-        for ev in (-2.4, 0.0, 2.4):
-            mb.box(*P(ue_s, ev, 0.0)[:2], gz - 0.4, gz + 1.05, 8.0, 0.22, yaw, edge_c, edge_c)
-        # Entry bollards across the open mouth plaza
-        ub = s * (hl - 1.5)
-        for j in range(-4, 5):
-            bx, by, _ = P(ub, j * 2.2, 0.0)
-            mb.cylinder(bx, by, gz + 0.08, gz + 0.95, 0.13, 0.13, edge_c, n=8)
+    # the roof, with a strip of daylight over the platform
+    gap = 0.35
+    for s0, s1 in zip(S[:-1], S[1:]):
+        L, R = (lambda s: inner(s, -1, top(s)) + (gap if abs(s) > 52 else -0.3)), (lambda s: inner(s, 1, top(s)) - (gap if abs(s) > 52 else -0.3))
+        q = lambda a, b, h: (P(s0, a(s0), top(s0) + h), P(s1, a(s1), top(s1) + h), P(s1, b(s1), top(s1) + h), P(s0, b(s0), top(s0) + h))
+        v = q(L, R, 0.3); mb.quad(*v[::-1], roof_c)
+        if abs((s0 + s1) / 2) < 46:
+            v = q(lambda s: -1.3, lambda s: 1.5, 0.75); mb.quad(*v[::-1], sky_c)
+            for a, e in ((lambda s: -1.3, 1), (lambda s: 1.5, -1)):
+                v = (P(s0, a(s0), top(s0) + 0.3), P(s1, a(s1), top(s1) + 0.3), P(s1, a(s1), top(s1) + 0.75), P(s0, a(s0), top(s0) + 0.75)); mb.quad(*v, edge_c, two_sided=True)
+    for s, end in ((A, -52.4), (B, 52.65)):
+        d = 1 if s > 0 else -1
+        # one flat ceiling of long planks, from the lip down to the glass screen over the gates
+        low = 5.3
+        lip = s + d * 0.9
+        under = lambda q, d=d, s=s, end=end: low + (top(s) - 0.15 - low) * ((q - end) / (s - end)) ** 0.9 if (q - end) * d > 0 else low
+        N, across = cuts(0, 1, 1 / 9), 14
+        for i in range(9):
+            a, b = end + (lip - end) * N[i], end + (lip - end) * N[i + 1]
+            for j in range(across):
+                f = lambda q, j: (lambda L, R: L + (R - L) * j / across)(inner(max(A, min(B, q)), -1, under(q)) + gap, inner(max(A, min(B, q)), 1, under(q)) - gap)
+                v = (P(a, f(a, j), under(a)), P(b, f(b, j), under(b)), P(b, f(b, j + 1), under(b)), P(a, f(a, j + 1), under(a)))
+                mb.quad(*(v if d > 0 else v[::-1]), soffit[j % 2])
+        L, R = inner(s, -1, top(s)) + gap, inner(s, 1, top(s)) - gap
+        v = (P(lip, R, under(lip)), P(lip, L, under(lip)), P(lip, L, top(s) + 0.42), P(lip, R, top(s) + 0.42)); mb.quad(*(v if d > 0 else v[::-1]), edge_c)     # its white leading edge
+        v = (P(s - d * 1.2, R, top(s) + 0.3), P(s - d * 1.2, L, top(s) + 0.3), P(lip, L, top(s) + 0.42), P(lip, R, top(s) + 0.42)); mb.quad(*(v if d < 0 else v[::-1]), edge_c)
+        for t in (L, R): mb.quad(P(lip, t, under(lip)), P(s - d * 3, t, under(s - d * 3)), P(s - d * 3, t, top(s) + 0.3), P(lip, t, top(s) + 0.42), edge_c, two_sided=True)
+        # dark glass above the gates
+        L, R = inner(end, -1, 3), inner(end, 1, 3)
+        v = (P(end, R, 3.35), P(end, L, 3.35), P(end, L, low + 0.1), P(end, R, low + 0.1)); mb.quad(*(v if d > 0 else v[::-1]), glass_c)
+        for i in range(9):
+            t = L + (R - L) * (i + 0.5) / 9; mb.box(*xy(end + d * 0.05, t), gz + 3.35, gz + low, 0.08, 0.08, -yaw, steel_c)
+        mb.box(*xy(end, (L + R) / 2), gz + 3.2, gz + 3.45, 0.25, R - L, -yaw, steel_c)
+        # granite floor with dark slanting bands, laid on the ground
+        for i in range(12):
+            a, b = end + (s - end) * i / 12, end + (s - end) * (i + 1) / 12
+            for j in range(6):
+                f = lambda q, j: (lambda L, R: L + (R - L) * j / 6)(inner(q, -1, 0) - 0.3, inner(q, 1, 0) + 0.3)
+                v = [P(q, t, G(q, t) + 0.22) for q, t in ((a, f(a, j)), (b, f(b, j)), (b, f(b, j + 1)), (a, f(a, j + 1)))]
+                mb.quad(*(v if d < 0 else v[::-1]), floor_c)
+        for i in range(8):
+            a = end + (s - end) * (i + 0.4) / 8
+            for j in range(4):
+                lo, hi = inner(a, -1, 0) + 0.4, inner(a, 1, 0) - 0.4
+                t0, t1 = lo + (hi - lo) * j / 4, lo + (hi - lo) * (j + 1) / 4
+                g = lambda t, a=a, lo=lo, hi=hi: a + d * 3.2 * ((t - lo) / (hi - lo) - 0.5)
+                v = [P(q, t, G(q, t) + 0.245) for q, t in ((g(t0) - 0.3, t0), (g(t0) + 0.3, t0), (g(t1) + 0.3, t1), (g(t1) - 0.3, t1))]
+                mb.quad(*v[::-1], band_c)
+        for i in range(7):                                                     # the paved square before it, where no road runs
+            a, b = s + d * i * 4.5, s + d * (i + 1) * 4.5
+            for j in range(9):
+                t0, t1 = (foot(s, -1) - i * 0.8) + (foot(s, 1) - foot(s, -1) + i * 1.6) * j / 9, (foot(s, -1) - i * 0.8) + (foot(s, 1) - foot(s, -1) + i * 1.6) * (j + 1) / 9
+                spot = shapely.Polygon([xy(a, t0), xy(b, t0), xy(b, t1), xy(a, t1)])
+                if clear_of_roads(spot, gz, gz + 1).area < spot.area * 0.98: continue
+                v = [P(q, t, G(q, t) + 0.21) for q, t in ((a, t0), (b, t0), (b, t1), (a, t1))]
+                mb.quad(*(v if d < 0 else v[::-1]), paving[(i * 5 + j * 3) % 3 > 1])
+        for i in range(13):                                                    # a row of steel bollards across the mouth
+            lo, hi = inner(s, -1, 0) + 0.8, inner(s, 1, 0) - 0.8
+            t = lo + (hi - lo) * i / 12; x, y = xy(s - d * 1.5, t); z = gz + G(s - d * 1.5, t) + 0.2
+            mb.cylinder(x, y, z, z + 1.0, 0.11, 0.11, steel_c, n=8)
+        # from afar: the hall in shadow behind the gates
+        v = (P(end - d * 9, 10.2, 0), P(end - d * 9, -10.2, 0), P(end - d * 9, -10.2, 8.8), P(end - d * 9, 10.2, 8.8)); far.quad(*(v if d > 0 else v[::-1]), weather(0x6e6a62, 0.1))
+        v = [P(q, t, 0.3) for q, t in ((end, -10.3), (end, 10.3), (end - d * 9, 10.3), (end - d * 9, -10.3))]; far.quad(*(v if d < 0 else v[::-1]), floor_c, two_sided=True)
+        for i in range(9): far.box(*xy(end - d * 4.5, -6.5 + i * 1.5), gz + 0.3, gz + 1.25, 1.6, 0.25, -yaw, steel_c)
 
     exits_out = []
     for ex in st.get('exits', []):
         code, ex_x, ex_y, ex_z = ex[0], float(ex[1]), float(ex[2]), float(ex[3])
         if len(ex) > 4 and bool(ex[4]):
-            exits_out.append([code, 'door', ex_x, ex_y, ex_z, None])
-            continue
-        egz = float(T(ex_x, ex_y))
-        du = (ex_x - cx) * ca + (ex_y - cy) * sa
-        sign = 1.0 if du >= 0.0 else -1.0
-        ue = sign * hl
-        w_m = inner_hw(ue) + 3.5
-        mouth_poly = [[round(p[0], 2), round(p[1], 2)]
-                      for p in (P(ue + sign * 3.0, -w_m, 0), P(ue + sign * 3.0, w_m, 0),
-                                P(ue - sign * 24.0, w_m, 0), P(ue - sign * 24.0, -w_m, 0))]
-        exits_out.append([code, 'underground', ex_x, ex_y, egz, mouth_poly])
-
+            exits_out.append([code, 'door', ex_x, ex_y, ex_z, None]); continue
+        west = (ex_x - ox) * c - (ex_y - oy) * n < 0
+        s, d = (A, -1) if west else (B, 1)
+        ring = [(s + d * 3, foot(s, -1)), (s + d * 3, foot(s, 1)), (s - d * 60, foot(s - d * 60, 1)), (s - d * 60, foot(s - d * 60, -1))]
+        exits_out.append([code, 'underground', ex_x, ex_y, float(T(ex_x, ex_y)), [[round(v, 2) for v in xy(*q)] for q in ring]])
     return exits_out
 
 
+def surveyed(st, T, up):
+    """The ways in of a station that has no plan yet, as mouths.ts would list them, from LTA's exit points."""
+    out = []
+    for code, x, y, z, *indoors in st.get('exits', []):
+        if indoors and indoors[0]:
+            out.append([code, 'door', x, y, z, 0., None]); continue
+        yaw = math.atan2(y - st['y'], x - st['x']); ca, sa = math.cos(yaw), math.sin(yaw)
+        ring = [[round(x + ca * u - sa * v, 2), round(y + sa * u + ca * v, 2)] for u, v in ((2.5, -3.5), (2.5, 3.5), (-8.5, 3.5), (-8.5, -3.5))]
+        out.append([code, 'street' if up else 'underground', x, y, float(T(x, y)), yaw, ring])
+    return out
+
+
 def build_all():
+    MOUTHS = json.load(open(f'{WORK}/mouths.json')) if os.path.exists(f'{WORK}/mouths.json') else {}
     if not os.path.exists(RAIL_BIN):
         print('No rail.bin yet: skipping clean-room station exteriors.')
         return
@@ -923,7 +914,7 @@ def build_all():
         slug = slugify(name)
         ox, oy = float(st['x']), float(st['y'])
         gz = float(T(ox, oy))
-        mb = MeshBuilder(ox, oy)
+        mb, whole = MeshBuilder(ox, oy), None                                  # whole: a shell that stays when the station itself is drawn in its place
 
         # 1. Above-ground elevated roofs, platforms, concourses, and piers
         groups = station_track_groups(data, si)
@@ -942,30 +933,23 @@ def build_all():
             build_elevated_group(mb, g, style, T)
             pads.append([56.0 if g['lrt'] else 142.0, 14.0 if g['lrt'] else 19.0, round(g['x'], 1), round(g['y'], 1), round(g['z'], 2), 1])
 
-        # 2. Underground street-level entrance pavilions (for outdoor exits)
+        # 2. Ways in from the street, where the station's own plan opens them (mouths.ts); LTA's points until there is a plan
         exits_out = []
         if slug == 'stadium' and not groups:
-            exits_out = build_stadium_station(mb, st, T)
+            whole = MeshBuilder(ox, oy)
+            exits_out = build_stadium_station(whole, mb, st, T)
         else:
             lead_line = lines[0]
             ent_fam, ent_pal = ENTRANCE_STYLE_BY_STATION.get(slug, LINE_DEFAULT_ENTRANCE.get(lead_line, LINE_DEFAULT_ENTRANCE['EW']))
-            for ex in st.get('exits', []):
-                code, ex_x, ex_y, ex_z = ex[0], float(ex[1]), float(ex[2]), float(ex[3])
-                indoors = len(ex) > 4 and bool(ex[4])
-                if indoors:
-                    exits_out.append([code, 'door', ex_x, ex_y, ex_z, None])
-                    continue
-                yaw = math.atan2(ex_y - oy, ex_x - ox)
-                if not groups:
-                    mouth_poly = build_entrance_pavilion(mb, ex_x, ex_y, float(T(ex_x, ex_y)), yaw, ent_fam, ent_pal)
-                    exits_out.append([code, 'underground', ex_x, ex_y, float(T(ex_x, ex_y)), mouth_poly])
-                else:
-                    ca, sa = math.cos(yaw), math.sin(yaw)
-                    lx, ly = -sa, ca
-                    mouth_poly = [[round(ex_x + ca * u + lx * v, 2), round(ex_y + sa * u + ly * v, 2)]
-                                  for u, v in ((3.5, -2.5), (3.5, 2.5), (-3.5, 2.5), (-3.5, -2.5))]
-                    exits_out.append([code, 'street', ex_x, ex_y, float(T(ex_x, ex_y)), mouth_poly])
+            for code, style, x, y, z, yaw, ring in MOUTHS.get(slug) or surveyed(st, T, bool(groups)):
+                if style == 'underground':                                     # the shelter stands over the opening, its front where the steps reach the street
+                    build_entrance_pavilion(mb, x - 2.5 * math.cos(yaw), y - 2.5 * math.sin(yaw), float(T(x, y)), yaw, ent_fam, ent_pal)
+                exits_out.append([code, style, x, y, z, ring])
 
+        if whole:
+            parts, arrays, at = whole.export(at)
+            tris_all.extend(arrays)
+            out.append(dict(slug=f'{slug}-shell', name=name, at=[ox, oy], ground=gz, parts=parts, pads=[], exits=[]))
         parts, arrays, at = mb.export(at)
         tris_all.extend(arrays)
         if groups:

@@ -1,7 +1,7 @@
 // Walks every station from the street to its platforms, as it is planned at this map's heights, and settles what the planner cannot know beforehand:
 // `keep`, which height to take for the street (src/rail/station/refit.ts), and `fixed`, ways in that must stay at their usual spot although the ground there is
 // blocked, because the move to clear ground (vendor/sg-mrt/js/station/mouths.js) cuts something off. The plan with the fewest ways in and platforms cut off wins,
-// the plainest first. Run after surroundings.py and rail.py, before shells.ts; writes public/sg-mrt/data/network.json. node pipeline/waysin.ts
+// the plainest first. Run after surroundings.py and rail.py, before mouths.ts; writes public/sg-mrt/data/network.json. node pipeline/waysin.ts
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { load } from '../test/tools/stationdata.ts';

@@ -6,7 +6,7 @@ from OpenStreetMap (ODbL). `public/licences.txt` carries all the notices and is 
 
 Only the files the stations need were copied. The data and fonts they fetch are in `public/sg-mrt`.
 
-Ours: `index.js`, `index.d.ts`, `base.js`, `base.d.ts`, `js/station/subway.js`, `js/station/mouths.js` and this file.
+Ours: `index.js`, `index.d.ts`, `base.js`, `base.d.ts`, `js/station/subway.js`, `js/station/mouths.js`, `js/lines/stadium.js` and this file.
 
 Changed in theirs:
 
@@ -19,4 +19,7 @@ Changed in theirs:
 - `js/parts/exits.js`, `js/parts/exit-info.js`: the Bayshore entrance style (raking dark roof, timber soffit, leaning fins).
 - `js/station/ways-out.js`, `js/station/known.js`: the option `subSet` says which escalators and stairs lead from an underpass up to the hall (Tanah Merah: three escalators and stairs).
 - `js/parts/sign-core.js`, `js/parts/sign-maps.js`: fonts and data come from `base.js`, so that they are found wherever the map is published.
+- `js/parts/exits.js`, `js/station/mouths.js` (`openBy`), `js/station/build.js`: the sign post by an entrance, and sculpture outside one (`out` in `js/lines/cc-kit.js`), goes to the nearest spot beside it that is off the roads and out of the buildings.
+- Stadium: `js/lines/cc-a.js` hands it to `stadium.js`, `js/station/pavilion.js` leaves it out, its wings are gone from `js/parts/exits.js`, and `exits` in `network.json` are in the middle of its two mouths.
+- `js/parts/moves.js`, `js/station/build.js`: a line's look may give the colour under escalators and stairs (`under`) and of the walkway floors (`way`).
 - `js/station/build.js`: the wall under a platform's edge reaches the platform, so that the sky does not show in a line under the doors.

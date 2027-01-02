@@ -44,8 +44,9 @@ export class Loader {
   private async start() {
     const store = await openStore(), old = (await store?.keys().catch(() => []) ?? []).map((q) => q.url);
     const files = new Map(this.m.tiles.flatMap((t) => t.gz.flatMap((g, level) => g ? [[partUrl(t, level), key({ tile: t, level })] as const] : [])));
-    const keep = new Set([...this.m.tiles.map(metaUrl), ...['search.bin', 'terrain.bin'].map((f) => cityUrl(f, this.m.v)), ...Object.entries(this.m.streets ?? {}).flatMap(([f, v]) => typeof v === 'string' ? [cityUrl(f + '.bin', v)] : []), ...this.m.ships ? [cityUrl('ships.bin', this.m.ships)] : [], ...this.m.life ? [cityUrl('life.bin', this.m.life)] : [], ...this.m.rail ? [cityUrl('rail.bin', this.m.rail)] : []]);
-    for (const u of old) { const k = files.get(u); if (k) this.cached.add(k); else if (!keep.has(u) && !u.includes('/masterplan')) void store!.delete(u); }
+    // every other file of the city is named with the checksum the manifest gives it, so one that the manifest no longer knows is of an older city
+    const metas = new Set(this.m.tiles.map(metaUrl)), now = new Set([...Object.values(this.m), ...Object.values(this.m.streets ?? {})].filter((v) => typeof v === 'string'));
+    for (const u of old) { const k = files.get(u); if (k) this.cached.add(k); else if (!metas.has(u) && !u.includes('/masterplan') && !now.has(new URL(u).searchParams.get('v') ?? '')) void store!.delete(u); }
     this.last = ''; this.look();   // count again, now that it is known what this browser holds
     const n = Math.min(6, Math.max(2, (navigator.hardwareConcurrency || 4) - 2));
     for (let i = 0; i < n; i++) this.spawn();
@@ -129,11 +130,14 @@ export class Loader {
     setTimeout(() => { this.resting.delete(k); this.fill(); }, Math.min(30_000, 500 * 2 ** (n - 1)) * (.75 + Math.random() / 2));
   }
 
-  /** The run of buildings that carry this mark near a place, as `first | count << 24`; 0 if there are none. */
+  /** The run of buildings that carry this mark near a place, as `first | count << 24`; 0 if there are none. A few metres decide which tile they are filed under, so near an edge the next ones are looked through too. */
   async marked(mark: string, x: number, y: number): Promise<number> {
-    const t = this.at.get(`${Math.floor((x - this.m.x0) / this.m.tile)}_${Math.floor((y - this.m.y0) / this.m.tile)}`); if (!t?.meta) return 0;
-    const all = await this.meta(t), a = all.findIndex((q) => q?.[3] === mark); if (a < 0) return 0; let b = a; while (all[b]?.[3] === mark) b++;
-    return (this.base.get(t)! + a | Math.min(255, b - a) << 24) >>> 0;
+    const at = (v: number) => Math.floor(v / this.m.tile), ids = new Set([0, 60, -60].flatMap((dx) => [0, 60, -60].map((dy) => `${at(x + dx - this.m.x0)}_${at(y + dy - this.m.y0)}`)));
+    for (const id of ids) {
+      const t = this.at.get(id); if (!t?.meta) continue; const all = await this.meta(t), a = all.findIndex((q) => q?.[3] === mark); if (a < 0) continue;
+      let b = a; while (all[b]?.[3] === mark) b++; return (this.base.get(t)! + a | Math.min(255, b - a) << 24) >>> 0;
+    }
+    return 0;
   }
   private meta(t: TileInfo) { let meta = this.metas.get(t); if (!meta) { this.metas.set(t, meta = fetchGzJson<Meta[]>(metaUrl(t))); meta.catch(() => this.metas.delete(t)); } return meta; }
 

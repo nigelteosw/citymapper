@@ -16,7 +16,7 @@ export class Folk {
   readonly sim: Passengers; count = 0; /** Milliseconds the last step took, drawing list and all. */ ms = 0;
   private figures: Figures; private trains: readonly Running[]; private bare: (x: number, y: number) => number; private t0 = -1; private at = 1; private room: Room | null = null; private stops: ReturnType<typeof edges> = new Map(); private near: number; private range = 200;
   constructor(r: Renderer, trains: readonly Running[], bare: (x: number, y: number) => number, touch: boolean, wake: () => void) {
-    this.trains = trains; this.bare = bare; this.near = touch ? 45 : ABOARD; this.sim = new Passengers(touch ? 220 : 420, Date.now() & 0xffff); this.figures = new Figures(r, touch ? 300 : 700, true, wake);
+    this.trains = trains; this.bare = bare; this.near = touch ? 60 : ABOARD; this.sim = new Passengers(touch ? 280 : 420, Date.now() & 0xffff); this.figures = new Figures(r, touch ? 380 : 700, true, wake);
   }
   get ready() { return this.figures.ready; }
   /** A station has opened, with the lines people follow in it; or it has shut. `street` is the height of what one walks on outside. */

@@ -9,7 +9,7 @@ const LOOKS = {
 export const streetHalls = plan => plan.levels.filter(l => l.kind == 'concourse' && !l.annex && l.ring && l.y > -.6 && !plan.bodies.find(b => b.id == l.body)?.up && !plan.bodies.some(b => b.up));
 
 export function pavilion(k, plan) {
-  for (const l of streetHalls(plan)) { if (l.look == 'stone') { stoneHouse(k, plan, l); continue; }
+  for (const l of streetHalls(plan)) { if (l.look == 'stone') { stoneHouse(k, plan, l); continue; } if (plan.slug == 'stadium') continue; /* ours: its shell is part of the city */
     const horn = plan.slug == 'stadium', C = LOOKS[horn ? 'horn' : 'hip'], X = l.ring.map(p => p[0]), Z = l.ring.map(p => p[1]), a0 = Math.min(...X), a1 = Math.max(...X), b0 = Math.min(...Z), b1 = Math.max(...Z), top = l.y+l.h+.35, h = Math.max(...X.map(Math.abs));
     const over = horn ? s => top+.4+5.2*Math.max(0, (Math.abs(s)-h*.35)/(h*.65))**1.5 : () => top; // the horn opens towards both ends
     const doors = shellOpenings(plan).filter(o => o.level == l.id);

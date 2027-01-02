@@ -53,6 +53,27 @@ const stools = (s: Shape, n: number, r: number, c: Paint, sides = 6) => { for (c
 const posts = (s: Shape, at: [number, number][], h: number, r: number, c: Paint, n = 6) => { for (const [x, y] of at) s.drum(x, y, 0, h, r, r, n, c, { lid: false }); return s; };
 const rect = (l: number, w: number): [number, number][] => [[-l / 2, -w / 2], [l / 2, -w / 2], [l / 2, w / 2], [-l / 2, w / 2]];
 
+/** A flat disc or other regular outline that faces along x, as road signs do; `way` -1 for its back. */
+const plate = (s: Shape, x: number, z: number, r: number, n: number, c: Paint, off = 0, way = 1) => { const p = turn(n, r, off).map(([a, b]): V => [x, a, z + b]); return s.face(way > 0 ? p : p.reverse(), c); };
+/** Figures as on a speed limit, out of up to seven bars each, read from along x. */
+const BARS = [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f], BAR = [[0, 1, .5, .13], [.42, .5, .13, .55], [.42, -.5, .13, .55], [0, -1, .5, .13], [-.42, -.5, .13, .55], [-.42, .5, .13, .55], [0, 0, .5, .13]] as const;
+const figures = (s: Shape, text: string, x: number, z: number, size: number, c: Paint) => { [...text].forEach((d, i) => { const y = (i - (text.length - 1) / 2) * size * 1.35; BAR.forEach(([a, b, l, h], k) => { if (BARS[+d]! >> k & 1) s.face([[x, y + (a - l) * size, z + (b - h) * size], [x, y + (a + l) * size, z + (b - h) * size], [x, y + (a + l) * size, z + (b + h) * size], [x, y + (a - l) * size, z + (b + h) * size]], c); }); }); return s; };
+/** A round sign on a post, of two rings of colour and a grey back. */
+const sign = (rim: Paint, field: Paint, n = 16) => plate(plate(plate(S().drum(0, 0, 0, 2.62, .035, .035, 6, 'steel'), .05, 2.3, .33, n, rim), .056, 2.3, .262, n, field), .045, 2.3, .33, n, 'steel', 0, -1);
+const limit = (text: string): Thing => ({ foot: [.06, .3], tall: 2.6, seen: 240, near: () => figures(sign('signred', 'signwhite'), text, .062, 2.3, .105, 'ink'), far: () => plate(plate(plate(S().drum(0, 0, 0, 2.3, .04, .04, 3, 'steel', { lid: false }), .05, 2.3, .33, 8, 'signred', .5), .056, 2.3, .25, 8, 'signwhite', .5), .045, 2.3, .33, 8, 'steel', .5, -1) });
+/** Leaves: a lump of `n` sides in three rings, no two corners quite alike, in two greens. */
+const lump = (s: Shape, x: number, y: number, r: number, h: number, n: number, seed: number, a: Paint, b: Paint) => {
+  const rough = (i: number, k: number) => .86 + .28 * (Math.sin((i % n) * 12.9 + k * 78.2 + seed * 37.7) * 43758.5 % 1 + 1) % .28 / .28 * 1, ring = (k: number, q: number, z: number) => Array.from({ length: n }, (_, i): V => { const w = (i + k * .5) / n * 2 * Math.PI, e = q * r * rough(i, k); return [x + e * Math.cos(w), y + e * Math.sin(w), z * h * (.94 + .1 * rough(i + 3, k))]; });
+  const R = [ring(0, .8, .02), ring(1, 1, .45), ring(2, .62, .86)], top: V = [x, y, h]; for (let k = 0; k < 2; k++) for (let i = 0; i < n; i++) { const j = (i + 1) % n, c = (i + k) % 2 ? a : b, A = R[k]!, B = R[k + 1]!; s.face([A[i]!, A[j]!, B[i]!], c).face([A[j]!, B[j]!, B[i]!], (i * 7 + k) % 3 ? c : a); }
+  for (let i = 0; i < n; i++) s.face([R[2]![i]!, R[2]![(i + 1) % n]!, top], i % 2 ? b : a); return s;
+};
+/** A clipped hedge, 2 m of it and drawn out to length: `cut` is its outline across, from one foot over the top to the other. */
+const hedge = (cut: [number, number][], stops: number[], ends: boolean) => {
+  const s = S(), at = (k: number, i: number): V => { const [x, z] = cut[i]!, w = 1 + .07 * Math.sin(k * 5.1 + i * 2.3); return [x * w, stops[k]!, z * (i && i < cut.length - 1 ? 1 + .05 * Math.sin(k * 3.7 + i) : 1)]; };
+  for (let k = 0; k + 1 < stops.length; k++) for (let i = 0; i + 1 < cut.length; i++) s.face([at(k, i), at(k, i + 1), at(k + 1, i + 1), at(k + 1, i)], (k * 2 + i) % 3 ? 'hedge' : 'bush', true);
+  if (ends) { s.face(cut.map((_, i) => at(0, i)).reverse(), 'hedge', true).face(cut.map((_, i) => at(stops.length - 1, i)), 'hedge', true); } return s;
+};
+
 /** What one kind of thing is: near and far shapes, the radius and length of its shadow on the ground, and from how far off it is seen at all. */
 export interface Thing { near: () => Shape; far: () => Shape; foot: [number, number]; tall: number; seen: number }
 
@@ -164,7 +185,52 @@ export const THINGS = {
   hoop: { foot: [.1, 2], tall: 1.1, seen: 260,
     near: () => { const s = S(); for (const y of [-1, 1]) s.box(0, y, 0, 1.1, .09, .09, 'timber', { wide: true }); for (const z of [.4, .72, 1.05]) s.box(0, 0, z, z + .07, .05, 2, 'timber', { under: true, wide: true }); return s; },
     far: () => S().box(0, 0, 1, 1.1, .05, 2, 'timber', { under: true, wide: true }).box(0, 0, .5, .58, .05, 2, 'timber', { under: true, wide: true }) },
+
+  /** Crash rail between carriageways and along slopes: a folded steel beam on posts, 2 m of it and drawn out to length. */
+  guard: { foot: [.15, 1], tall: .8, seen: 420,
+    near: () => { const s = S(); for (const y of [-.9, .9]) s.box(0, y, 0, .74, .1, .08, 'steel'); for (const d of [1, -1]) s.box(d * .1, 0, .46, .58, .07, 2, 'silver', { under: true, wide: true }).box(d * .1, 0, .64, .76, .07, 2, 'silver', { under: true, wide: true }).box(d * .075, 0, .56, .66, .03, 2, 'steel', { wide: true }); return s; },
+    far: () => S().box(0, 0, .46, .76, .2, 2, 'silver', { under: true, wide: true }) },
+  /** Concrete crash barrier, 2 m of it: broad at the foot, narrow at the top. */
+  barrier: { foot: [.3, 1], tall: .85, seen: 420,
+    near: () => { const s = S(), cut = [[-.3, 0], [-.3, .08], [-.17, .3], [-.1, .85], [.1, .85], [.17, .3], [.3, .08], [.3, 0]] as const; for (let i = 0; i + 1 < cut.length; i++) { const [a, z] = cut[i]!, [b, w] = cut[i + 1]!; s.face([[a, -1, z], [b, -1, w], [b, 1, w], [a, 1, z]], 'concrete', true); } for (const y of [-1, 1]) { const p = cut.map(([x, z]): V => [x, y, z]); s.face(y < 0 ? p.reverse() : p, 'concrete', true); } return s; },
+    far: () => S().box(0, 0, 0, .85, .34, 2, 'concrete', { wide: true }) },
+  /** Railing down the middle of a town road, so that nobody runs across: pale posts and bars, 2 m of it. */
+  fence: { foot: [.1, 1], tall: 1.15, seen: 300,
+    near: () => { const s = S().box(0, 0, 0, .16, .3, 2, 'concrete', { wide: true }); for (const y of [-1, 1]) s.box(0, y, .16, 1.18, .07, .07, 'white', { wide: true }); for (const z of [.3, 1.1]) s.box(0, 0, z, z + .05, .04, 2, 'white', { under: true, wide: true }); for (let i = 0; i < 9; i++) s.bar([0, -.8 + i * .2, .33], [0, -.8 + i * .2, 1.1], .012, 'white', 3); return s; },
+    far: () => S().box(0, 0, 0, .16, .3, 2, 'concrete', { wide: true }).box(0, 0, 1.06, 1.16, .05, 2, 'white', { under: true, wide: true }).box(0, 0, .3, .38, .04, 2, 'white', { under: true, wide: true }) },
+  /** Clipped hedge, 2 m of it. */
+  hedge: { foot: [.4, 1], tall: .85, seen: 260, near: () => hedge([[-.34, 0], [-.42, .4], [-.33, .76], [-.1, .88], [.14, .87], [.34, .74], [.42, .36], [.34, 0]], [-1, -.72, -.3, .06, .41, .74, 1], true), far: () => hedge([[-.4, 0], [-.34, .84], [.34, .84], [.4, 0]], [-1, 1], true) },
+  /** Shrubs grown together, waist high. */
+  shrub: { foot: [.8, .8], tall: 1, seen: 220, near: () => lump(lump(lump(S(), 0, .1, .62, 1.05, 7, 1, 'bush', 'hedge'), .5, -.45, .48, .72, 6, 2, 'hedge', 'bush'), -.5, -.3, .5, .8, 6, 3, 'bush', 'leaf'), far: () => lump(S(), 0, -.1, .85, .95, 5, 4, 'bush', 'hedge') },
+  /** The same in flower, as bougainvillea and ixora are along the roads. */
+  flowers: { foot: [.7, .7], tall: .9, seen: 220,
+    near: () => { const s = lump(lump(S(), 0, 0, .6, .84, 7, 5, 'hedge', 'bush'), .45, .4, .42, .6, 6, 6, 'bush', 'hedge'); for (let i = 0; i < 20; i++) { const b = i % 3 === 2, a = i * 2.4, q = Math.sqrt((i + .5) / 20), r = q * (b ? .36 : .52), z = b ? .6 - .26 * q * q : .84 - .42 * q * q; s.drum(r * Math.cos(a) + (b ? .45 : 0), r * Math.sin(a) + (b ? .4 : 0), z - .05, z + .05, .085, .03, 4, 'bloom', { lid: 'bloom' }); } return s; },
+    far: () => { const s = lump(S(), .1, .1, .74, .8, 5, 7, 'hedge', 'bush'); for (const [x, y, z] of [[.05, .1, .68], [.45, .3, .5], [-.3, -.1, .52], [.1, -.35, .5]] as const) s.drum(x, y, z, z + .14, .2, .06, 3, 'bloom', { lid: 'bloom' }); return s; } },
+  /** Broad low leaves by a path: ferns and the like, ankle to knee high. */
+  ferns: { foot: [.9, .9], tall: .5, seen: 170, near: () => { const s = S(); for (let i = 0; i < 16; i++) { const a = i * 2.4, r = .62 + .22 * (i % 3), x = Math.cos(a), y = Math.sin(a), h = .3 + .16 * (i % 4), w = .12; for (const d of [1, -1]) s.face(d > 0 ? [[x * .08 - y * w * .4, y * .08 + x * w * .4, .04], [x * .08 + y * w * .4, y * .08 - x * w * .4, .04], [x * r * .6 + y * w, y * r * .6 - x * w, h], [x * r * .6 - y * w, y * r * .6 + x * w, h]] : [[x * r * .6 - y * w, y * r * .6 + x * w, h], [x * r * .6 + y * w, y * r * .6 - x * w, h], [x * .08 + y * w * .4, y * .08 - x * w * .4, .04], [x * .08 - y * w * .4, y * .08 + x * w * .4, .04]], i % 2 ? 'leaf' : 'bush').face(d > 0 ? [[x * r * .6 - y * w, y * r * .6 + x * w, h], [x * r * .6 + y * w, y * r * .6 - x * w, h], [x * r, y * r, h * .6]] : [[x * r, y * r, h * .6], [x * r * .6 + y * w, y * r * .6 - x * w, h], [x * r * .6 - y * w, y * r * .6 + x * w, h]], i % 2 ? 'leaf' : 'bush'); } return s; }, far: () => lump(S(), 0, 0, .8, .42, 5, 8, 'leaf', 'bush') },
+
+  /** Keep left: a white arrow on blue, low on a yellow and black post at the nose of a divider. */
+  keep: { foot: [.12, .25], tall: 1.5, seen: 240,
+    near: () => { const s = S().box(0, 0, 0, .12, .4, .5, 'concrete'); for (let i = 0; i < 4; i++) s.drum(0, 0, .12 + i * .2, .32 + i * .2, .07, .07, 8, i % 2 ? 'ink' : 'yellow', { lid: false }); plate(plate(plate(s, .08, 1.2, .3, 16, 'signwhite'), .086, 1.2, .275, 16, 'signblue'), .07, 1.2, .3, 16, 'steel', 0, -1);
+      const arrow: [number, number][] = [[.13, .17], [.17, .13], [-.05, -.09], [.04, -.17], [-.16, -.16], [-.17, .04], [-.09, -.05]]; const at = (k: number): V => [.092, arrow[k]![0], 1.2 + arrow[k]![1]]; return s.face([at(6), at(2), at(1), at(0)], 'signwhite').face([at(5), at(4), at(3)], 'signwhite'); },
+    far: () => plate(plate(S().drum(0, 0, 0, 1, .08, .08, 4, 'yellow', { lid: false }), .08, 1.2, .3, 8, 'signblue', .5), .07, 1.2, .3, 8, 'steel', .5, -1) },
+  limit40: limit('40'), limit50: limit('50'), limit60: limit('60'), limit70: limit('70'), limit80: limit('80'), limit90: limit('90'),
+  /** No entry: a white bar on red, where a one-way road comes out. */
+  noentry: { foot: [.06, .3], tall: 2.6, seen: 240, near: () => sign('signwhite', 'signred', 18).box(.062, 0, 2.25, 2.35, .008, .4, 'signwhite'), far: () => plate(plate(S().drum(0, 0, 0, 2.3, .04, .04, 3, 'steel', { lid: false }), .05, 2.3, .33, 8, 'signred', .5), .045, 2.3, .33, 8, 'steel', .5, -1).box(.06, 0, 2.24, 2.36, .01, .4, 'signwhite') },
+  /** Give way, where a side road meets a bigger one without lights. */
+  giveway: { foot: [.06, .3], tall: 2.6, seen: 220, near: () => plate(plate(plate(S().drum(0, 0, 0, 2.5, .035, .035, 6, 'steel'), .05, 2.3, .42, 3, 'signred', -.25), .056, 2.3, .26, 3, 'signwhite', -.25), .045, 2.3, .42, 3, 'steel', -.25, -1), far: () => plate(plate(S().drum(0, 0, 0, 2.3, .04, .04, 3, 'steel', { lid: false }), .05, 2.3, .42, 3, 'signred', -.25), .045, 2.3, .42, 3, 'steel', -.25, -1) },
+  /** Car park ahead: a white P on blue. */
+  parking: { foot: [.06, .35], tall: 2.7, seen: 260, near: () => { const s = S().drum(0, 0, 0, 2.7, .035, .035, 6, 'steel').box(.03, 0, 2.05, 2.7, .03, .62, 'signblue', { under: true }); for (const [y0, y1, z0, z1] of [[-.16, -.06, 2.14, 2.6], [-.06, .12, 2.51, 2.6], [-.06, .12, 2.31, 2.4], [.1, .19, 2.34, 2.57]] as const) s.face([[.05, y0, z0], [.05, y1, z0], [.05, y1, z1], [.05, y0, z1]], 'signwhite'); return s; }, far: () => S().drum(0, 0, 0, 2.1, .04, .04, 3, 'steel', { lid: false }).box(.03, 0, 2.05, 2.7, .03, .62, 'signblue', { under: true }) },
+  /** Beacon at a zebra crossing: a banded post with an amber globe. */
+  beacon: { foot: [.12, .12], tall: 2.9, seen: 300, near: () => { const s = S(); for (let i = 0; i < 6; i++) s.drum(0, 0, i * .42, (i + 1) * .42, .05, .05, 8, i % 2 ? 'signwhite' : 'ink', { lid: false }); return s.drum(0, 0, 2.52, 2.62, .05, .14, 10, 'amber').drum(0, 0, 2.62, 2.76, .14, .14, 10, 'amber').drum(0, 0, 2.76, 2.88, .14, .05, 10, 'amber'); }, far: () => S().drum(0, 0, 0, 2.52, .05, .05, 3, 'signwhite', { lid: false }).drum(0, 0, 2.52, 2.86, .13, .13, 5, 'amber') },
+  /** Switch box for power or lights, at the back of the pavement. */
+  cabinet: { foot: [.3, .6], tall: 1.3, seen: 190, near: () => S().box(0, 0, 0, .14, .5, 1.15, 'concrete').box(0, 0, .14, 1.28, .42, 1.06, 'silver', { lid: 'steel' }).box(.215, 0, .2, 1.22, .01, .02, 'dark').box(.216, -.26, .95, 1.1, .01, .16, 'yellow').box(.222, .08, .66, .78, .03, .04, 'dark'), far: () => S().box(0, 0, 0, 1.28, .45, 1.08, 'silver') },
+  /** Fire hydrant: a red pillar with a yellow cap and an outlet on either side. */
+  hydrant: { foot: [.18, .18], tall: .9, seen: 150, near: () => S().drum(0, 0, 0, .08, .17, .17, 10, 'concrete').drum(0, 0, .08, .7, .11, .1, 10, 'red', { lid: false }).drum(0, 0, .7, .78, .14, .13, 10, 'red').drum(0, 0, .78, .9, .09, .04, 8, 'yellow').bar([0, -.2, .52], [0, .2, .52], .055, 'yellow', 6), far: () => S().drum(0, 0, 0, .86, .12, .08, 4, 'red') },
+  /** Steel bollard that keeps cars off a path. */
+  bollard: { foot: [.1, .1], tall: .95, seen: 140, near: () => S().drum(0, 0, 0, .9, .06, .06, 8, 'steel', { lid: 'silver' }).drum(0, 0, .7, .78, .064, .064, 8, 'yellow', { lid: false }), far: () => S().drum(0, 0, 0, .9, .07, .07, 3, 'steel') },
 } satisfies Record<string, Thing>;
 export type Kind = keyof typeof THINGS;
 /** By number, as in furniture.bin: pipeline/furniture.ts writes them. Only ever add to the end. */
-export const KINDS: Kind[] = ['rail', 'toll', 'taxi', 'post', 'table', 'stall', 'brolly', 'bench', 'chess', 'hut', 'pavilion', 'pit', 'bin', 'board', 'tower', 'swing', 'seesaw', 'dome', 'rider', 'bars', 'strider', 'incline', 'cycles', 'tap', 'bed', 'fountain', 'hoop'];
+export const KINDS: Kind[] = ['rail', 'toll', 'taxi', 'post', 'table', 'stall', 'brolly', 'bench', 'chess', 'hut', 'pavilion', 'pit', 'bin', 'board', 'tower', 'swing', 'seesaw', 'dome', 'rider', 'bars', 'strider', 'incline', 'cycles', 'tap', 'bed', 'fountain', 'hoop',
+  'guard', 'barrier', 'fence', 'hedge', 'shrub', 'flowers', 'ferns', 'keep', 'limit40', 'limit50', 'limit60', 'limit70', 'limit80', 'limit90', 'noentry', 'giveway', 'parking', 'beacon', 'cabinet', 'hydrant', 'bollard'];

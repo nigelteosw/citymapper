@@ -15,12 +15,12 @@ export class Cells {
       const q = this.list.at(-1)!; q.b = k + 1; q.z = Math.max(q.z, z(i));
     });
   }
-  /** Each square that may have something within `far` metres of the eye, with how near its nearest thing could be and whether any of it can be in view. */
-  each(cam: Camera, far: number, f: (c: Cell, near: number, seen: boolean) => void) {
+  /** Each square that may have something within `far` metres of the eye, with how near its nearest thing could be whether any of it can be in view, and which square it is. */
+  each(cam: Camera, far: number, f: (c: Cell, near: number, seen: boolean, at: number) => void) {
     const [ex, ey, ez] = cam.eye as readonly number[] as [number, number, number], r = this.reach, most = (far + r) ** 2, P = cam.planes;
-    for (const c of this.list) {
-      const x = c.x - ex, y = c.y - ey, z = c.z - ez, d = x * x + y * y + z * z; if (d > most) continue;
-      let seen = true; for (let k = 0; k < P.length && seen; k++) { const p = P[k]!; seen = p[0]! * x + p[1]! * y + p[2]! * z + p[3]! > -r - 10; } f(c, Math.sqrt(d) - r, seen);
+    for (let i = 0; i < this.list.length; i++) {
+      const c = this.list[i]!, x = c.x - ex, y = c.y - ey, z = c.z - ez, d = x * x + y * y + z * z; if (d > most) continue;
+      let seen = true; for (let k = 0; k < P.length && seen; k++) { const p = P[k]!; seen = p[0]! * x + p[1]! * y + p[2]! * z + p[3]! > -r - 10; } f(c, Math.sqrt(d) - r, seen, i);
     }
   }
 }

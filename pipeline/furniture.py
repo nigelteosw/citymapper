@@ -12,9 +12,12 @@ import geopandas as gpd
 import numpy as np
 import shapely
 from common import *
+import roadside
 
-MAGIC = 0x314E5246; KINDS = ['rail', 'toll', 'taxi', 'post', 'table', 'stall', 'brolly', 'bench', 'chess', 'hut', 'pavilion', 'pit', 'bin', 'board', 'tower', 'swing', 'seesaw', 'dome', 'rider', 'bars', 'strider', 'incline', 'cycles', 'tap', 'bed', 'fountain', 'hoop']      # as in src/decor/shapes.ts
-SIZE = dict(rail=.15, toll=.3, taxi=1.6, post=.35, table=1.1, stall=1.5, brolly=.2, bench=.9, chess=1.1, hut=2.8, pavilion=4.2, pit=1.1, bin=.3, board=.7, tower=2.6, swing=1.9, seesaw=1.5, dome=1.7, rider=.5, bars=1.9, strider=.6, incline=.9, cycles=1.5, tap=.3, bed=1.2, fountain=3.1, hoop=.1)
+MAGIC = 0x314E5246; KINDS = ['rail', 'toll', 'taxi', 'post', 'table', 'stall', 'brolly', 'bench', 'chess', 'hut', 'pavilion', 'pit', 'bin', 'board', 'tower', 'swing', 'seesaw', 'dome', 'rider', 'bars', 'strider', 'incline', 'cycles', 'tap', 'bed', 'fountain', 'hoop',
+    'guard', 'barrier', 'fence', 'hedge', 'shrub', 'flowers', 'ferns', 'keep', 'limit40', 'limit50', 'limit60', 'limit70', 'limit80', 'limit90', 'noentry', 'giveway', 'parking', 'beacon', 'cabinet', 'hydrant', 'bollard']      # as in src/decor/shapes.ts
+SIZE = dict(rail=.15, toll=.3, taxi=1.6, post=.35, table=1.1, stall=1.5, brolly=.2, bench=.9, chess=1.1, hut=2.8, pavilion=4.2, pit=1.1, bin=.3, board=.7, tower=2.6, swing=1.9, seesaw=1.5, dome=1.7, rider=.5, bars=1.9, strider=.6, incline=.9, cycles=1.5, tap=.3, bed=1.2, fountain=3.1, hoop=.1, guard=1., barrier=1., fence=1., hedge=1., shrub=.85, flowers=.85, ferns=.7, keep=.35, noentry=.35, giveway=.35, parking=.35,
+    beacon=.3, cabinet=.5, hydrant=.3, bollard=.2, **{f'limit{v}': .35 for v in roadside.LIMITS})
 MAPPED, RULE = 'mapped', 'by rule'; T = Terrain(); rng = np.random.default_rng(7); ROAD = 'service', 'minor', 'major', 'express'
 PATH = {'footway', 'path', 'pedestrian', 'cycleway', 'track', 'steps'}
 
@@ -150,11 +153,12 @@ def main():
 
     # --- then by rule, along the paths of every park and park connector
     parks = [(g, t) for g, t in areas(lambda t: t.get('leisure') in ('park', 'garden', 'dog_park')) if g.area > 400]; PT = shapely.STRtree(np.array([g for g, _ in parks], dtype=object)); inside = lambda p: len(PT.query(shapely.Point(p), predicate='intersects')) > 0
-    walks = []
+    walks, planted = [], []
     for g, t, ids in zip(lg, lt, map(json.loads, L.nodes)):
         if t.get('highway') not in PATH - {'steps', 'track'} or t.get('tunnel') or t.get('bridge') or t.get('layer', '0') not in ('0',) or t.get('footway') in ('crossing', 'sidewalk') or t.get('indoor') or g.length < 12: continue
         link = 'connector' in t.get('name', '').lower() or t.get('leisure') == 'park_connector'; half = (1.6 if t.get('highway') == 'cycleway' or link else 1.1); k = PT.query(g, predicate='intersects')
         if not link and not len(k): continue
+        planted.append((g, half))
         if len(ids) == len(g.coords) and (link or sum(shapely.length(shapely.intersection(g, parks[j][0])) for j in k) > .6 * g.length) and not t.get('access', 'yes').startswith(('no', 'private')): big = max((parks[j][0].area for j in k), default=0); walks.append(dict(ids=[int(v) for v in ids], xy=np.round(shapely.get_coordinates(g), 2).tolist(), busy=int(np.clip(12 + 5 * np.log10(max(big, 1e3) / 1e3) * 4, 12, 62)) if not link else 20))
         for u in np.arange(rng.uniform(8, 34), g.length - 3, 46. if not link else 110.):
             q = np.array(g.interpolate(u).coords[0])
@@ -188,6 +192,9 @@ def main():
             for sd in (1, -1):
                 c = q + sd * 1.2 * np.array([-np.sin(a), np.cos(a)])
                 if t.get('bridge') != 'boardwalk' and not len(paths.query(shapely.Point(c), predicate='dwithin', distance=.95)): S.put('hoop', *c, a + np.pi / 2, MAPPED, wide=.25, look=0, size=.5)
+
+    lit = shapely.STRtree(sig); zebras = [g for g, t in zip(lg, lt) if t.get('footway') == 'crossing' and 'zebra' in (t.get('crossing', ''), t.get('crossing:markings', ''), t.get('crossing_ref', '')) and 4 < g.length < 60 and not len(lit.query(g, predicate='dwithin', distance=16))]
+    roadside.place(S, N, drive, T, rng, ctree, paths, areas, spots, parks, planted, zebras, lambda kind, x, y, yaw, how=RULE, **k: S.put(kind, x, y, yaw, how, **k))
 
     json.dump(walks, open(f'{WORK}/parkways.json', 'w'), separators=(',', ':')); print('park paths for walkers', len(walks), 'km', round(sum(np.hypot(*np.diff(np.array(w['xy']), axis=0).T).sum() for w in walks) / 1000))
     a = np.array(S.out, float); a = a[np.lexsort((a[:, 0] // 250, a[:, 1] // 250))]; v = lambda t: np.round(t).astype(int); from traffic import cols, write

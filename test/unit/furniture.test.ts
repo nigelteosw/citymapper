@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'; import fs from 'node:fs'; import test from 'node:test'; import { gunzipSync } from 'node:zlib';
-import { COLOURS, KINDS, THINGS, VARIED, packed } from '../../src/decor/shapes.ts'; import { columns } from '../../src/engine/columns.ts'; import type { Manifest } from '../../src/engine/format.ts'; import { Terrain } from '../../src/land/terrain.ts'; import type { Sign } from '../../src/street/signs.ts'; import { decode } from '../../src/street/traffic.ts';
+import { COLOURS, KINDS, THINGS, VARIED, packed } from '../../src/decor/shapes.ts'; import { columns } from '../../src/engine/columns.ts'; import type { Manifest } from '../../src/engine/format.ts'; import { decodeLife } from '../../src/street/life.ts'; import { Terrain } from '../../src/land/terrain.ts'; import type { Sign } from '../../src/street/signs.ts'; import { decode } from '../../src/street/traffic.ts';
 
 const dir = new URL('../../public/city/', import.meta.url), gz = (f: string) => new Uint8Array(gunzipSync(fs.readFileSync(new URL(f, dir)))), m = JSON.parse(fs.readFileSync(new URL('manifest.json', dir), 'utf8')) as Manifest;
 const net = decode(gz('traffic.bin')), land = new Terrain(m, gz('terrain.bin')), cells = new Map<number, number[]>(), key = (x: number, y: number) => Math.floor(x / 50) * 4096 + Math.floor(y / 50);
@@ -32,4 +32,16 @@ test('boards out of doors carry real names and stand clear of the lanes', { skip
   const list = JSON.parse(new TextDecoder().decode(gz('boards.json'))) as Sign[]; assert.ok(list.filter((s) => s[9] >= 0).length > 300 && list.filter((s) => s[9] < 0).length > 1000); let bad = 0;
   for (const [x, y, z, , , left, , , lines, ahead] of list) { assert.ok(lines.length && lines.every((t) => t.length > 2)); if (ahead < 0) { assert.ok(lines.every((t) => '<^>'.includes(t[0]!) && t[1] === ' ')); assert.ok(Math.abs(land.at(x, y) + 2.3 - z) < .4); if (into(x, y, z - 2.3) > -.6) bad++; } else assert.ok(left > 0); }
   assert.ok(bad < list.length * .02, `${bad} in the road`);
+});
+
+test('hedges, rails and signs leave the lines that people walk along free', { skip: !m.furniture || !m.life }, () => {
+  const w = decodeLife(gz('life.bin')).walks, near = new Map<number, number[]>(), at = (x: number, y: number) => Math.floor(x / 20) * 4096 + Math.floor(y / 20);
+  for (let r = 0; r < w.runs; r++) for (let i = w.first[r]!; i + 1 < w.first[r + 1]!; i++) { const n = Math.ceil(Math.hypot(w.x[i + 1]! - w.x[i]!, w.y[i + 1]! - w.y[i]!) / 10) || 1; for (let q = 0; q <= n; q++) { const k = at(w.x[i]! + (w.x[i + 1]! - w.x[i]!) * q / n, w.y[i]! + (w.y[i + 1]! - w.y[i]!) * q / n); let l = near.get(k); if (!l) near.set(k, l = []); if (l.at(-1) !== i) l.push(i); } }
+  const raw = gz('furniture.bin'), n = new Uint32Array(raw.slice(0, 8).buffer)[1]!, [x, y, , , kind] = columns(raw, 8, Array<number>(7).fill(n)) as [Int32Array, Int32Array, Int32Array, Int32Array, Int32Array], from = KINDS.indexOf('guard'); let bad = 0, all = 0;
+  for (let i = 0; i < n; i += 3) {
+    if (kind[i]! < from) continue; all++; const px = x[i]! / 8, py = y[i]! / 8; let least = 9;
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const k of near.get(at(px + a * 20, py + b * 20)) ?? []) { const dx = w.x[k + 1]! - w.x[k]!, dy = w.y[k + 1]! - w.y[k]!, t = Math.max(0, Math.min(1, ((px - w.x[k]!) * dx + (py - w.y[k]!) * dy) / (dx * dx + dy * dy || 1))); least = Math.min(least, Math.hypot(w.x[k]! + dx * t - px, w.y[k]! + dy * t - py)); }
+    if (least < .45) bad++;
+  }
+  assert.ok(all > 50000 && bad < all * .003, `${bad} of ${all} in the way`);
 });

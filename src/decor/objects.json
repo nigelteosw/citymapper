@@ -465,9 +465,25 @@
         "water": "#5f9fb5",
         "soil": "#5b4636",
         "leaf": "#4f8243",
-        "spray": "#d8e8ec"
+        "spray": "#d8e8ec",
+        "signred": "#c41f2a",
+        "signblue": "#1d5ea6",
+        "signwhite": "#f4f4f0",
+        "ink": "#17181a"
       },
       "varied": {
+        "hedge": [
+          "#3f7038",
+          "#4b7d3b",
+          "#34653a",
+          "#587f3c"
+        ],
+        "bush": [
+          "#5b8c45",
+          "#477a3d",
+          "#6a9648",
+          "#3d7145"
+        ],
         "stool": [
           "#c8372d",
           "#e98b2a",

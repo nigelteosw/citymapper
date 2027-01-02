@@ -26,7 +26,7 @@ fn piece(ii: u32) -> Piece {
   p.foot = vec3f(vec2f(bitcast<f32>(w.x), bitcast<f32>(w.y)) - view.camFloor.xy, bitcast<f32>(w.z)) - view.camFrac.xyz; let far = SEEN[p.kind]; p.size = 1.0 - smoothstep(far * 0.85, far, length(p.foot)); return p;
 }
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> O {
-  let p = piece(ii); if (p.size <= 0.0) { return none(); } let m = shapes[vi]; var at = bitcast<vec3f>(m.xyz); let tag = m.w >> 24u; if ((tag & 128u) != 0u) { at.y += sign(at.y) * p.wide; }
+  let p = piece(ii); if (p.size <= 0.0) { return none(); } let m = shapes[vi]; var at = bitcast<vec3f>(m.xyz); let tag = m.w >> 24u; if ((tag & 128u) != 0u) { if (p.kind == ${KINDS.indexOf('hedge')}u) { at.y *= 1.0 + p.wide; } else { at.y += sign(at.y) * p.wide; } }
   let rel = p.foot + (p.f * at.x + p.l * at.y + vec3f(0.0, 0.0, at.z)) * p.size; let n8 = unpack4x8snorm(m.w).xyz; let n = p.f * n8.x + p.l * n8.y + vec3f(0.0, 0.0, n8.z); if (dot(n, rel) >= 0.0) { return none(); }
   let c = tag & 127u; var base = vec3f(0.0); if (c < 64u) { base = TINT[c]; } else { base = MIXED[(c - 64u) * 4u + ((p.look + c) & 3u)]; }
   let lit = sunlight(p.foot + vec3f(0.0, 0.0, 1.2), vec3f(0, 0, 1)) / max(scene.sun.z, 0.02); var o: O; o.pos = view.vp * vec4f(rel, 1.0); o.soft = 0.0; o.uv = vec2f(0.0);
@@ -46,15 +46,16 @@ fn piece(ii: u32) -> Piece {
  * They stand still, so they are drawn with the city and cost nothing while the view rests. */
 export class Furniture implements Layer {
   readonly count: number; drawn = 0; corners = 0;
-  private r: Renderer; private raw: Float32Array; private bits: Uint32Array; private bind: GPUBindGroup; private picks: GPUBuffer; private list = new Uint32Array(MOST); private pipes?: Record<Way, GPURenderPipeline[]>;
-  private cells: Cells; private first: number[] = []; private runs: [shape: number, a: number, n: number][] = []; private seen: number[]; private near: number;
+  private r: Renderer; private raw: Float32Array; private bind: GPUBindGroup; private picks: GPUBuffer; private list = new Uint32Array(MOST); private pipes?: Record<Way, GPURenderPipeline[]>;
+  private cells: Cells; /** what each square holds, kind by kind: kind, from, to */ private sorts: Int32Array[] = []; private first: number[] = []; private runs: [shape: number, a: number, n: number][] = []; private seen: number[]; private near: number;
 
   constructor(r: Renderer, raw: Uint8Array, weak: boolean, wake: () => void) {
     this.r = r; const h = new Uint32Array(raw.slice(0, 8).buffer); if (h[0] !== MAGIC) throw new Error('not furniture');
     const n = this.count = h[1]!, [x, y, z, turn, kind, look, wide] = columns(raw, 8, Array<number>(7).fill(n)) as [Int32Array, Int32Array, Int32Array, Int32Array, Int32Array, Int32Array, Int32Array], k = weak ? WEAK : 1;
     this.near = SPEC.distances.near * k; this.seen = KINDS.map((e) => THINGS[e].seen * k);
-    const f = this.raw = new Float32Array(Math.max(1, n) * WORDS), u = this.bits = new Uint32Array(f.buffer); this.cells = new Cells(CELL, x, y, (i) => z[i]! / 50 - 60, (a, b) => kind[a]! - kind[b]!);
+    const f = this.raw = new Float32Array(Math.max(1, n) * WORDS), u = new Uint32Array(f.buffer); this.cells = new Cells(CELL, x, y, (i) => z[i]! / 50 - 60, (a, b) => kind[a]! - kind[b]!);
     this.cells.order.forEach((i, j) => { const o = j * WORDS; f[o] = x[i]! / 8; f[o + 1] = y[i]! / 8; f[o + 2] = z[i]! / 50 - 60; u[o + 3] = ((turn[i]! & 255) | (kind[i]! & 63) << 8 | (look[i]! & 15) << 14 | (wide[i]! & 511) << 18) >>> 0; });
+    for (const c of this.cells.list) { const q: number[] = []; for (let i = c.a; i < c.b; i++) { const k = u[i * WORDS + 3]! >> 8 & 63; if (!q.length || q.at(-3) !== k) q.push(k, i, i + 1); else q[q.length - 1] = i + 1; } this.sorts.push(Int32Array.from(q)); }
     const shapes = KINDS.flatMap((e) => [packed(THINGS[e].near()), packed(THINGS[e].far())]); let at = 0; for (const s of shapes) { this.first.push(at); at += s.length / 4; } this.first.push(at);
     const d = r.device, U = GPUBufferUsage, fill = (label: string, v: Uint32Array<ArrayBuffer>) => { const b = d.createBuffer({ label, size: v.byteLength, usage: U.STORAGE | U.COPY_DST }); d.queue.writeBuffer(b, 0, v); return b; }, all = new Uint32Array(at * 4); shapes.forEach((s, i) => all.set(s, this.first[i]! * 4));
     this.picks = d.createBuffer({ label: 'furniture picks', size: MOST * 4, usage: U.STORAGE | U.COPY_DST }); const layout = r.layerLayout([{ type: 'read-only-storage' }, { type: 'read-only-storage' }, { type: 'read-only-storage' }]);
@@ -64,10 +65,15 @@ export class Furniture implements Layer {
   prepare(cam: Camera) {
     this.runs = []; this.drawn = this.corners = 0; const [ex, ey, ez] = cam.eye, most = Math.max(...this.seen); if (!this.count) return;
     const by: number[][] = Array.from({ length: N * 2 }, () => []); let n = 0;
-    this.cells.each(cam, most, (c, _, inView) => {
-      if (inView) for (let i = c.a; i < c.b && n < MOST; i++) {
-        const o = i * WORDS, x = this.raw[o]! - ex, y = this.raw[o + 1]! - ey, z = this.raw[o + 2]! - ez, k = this.bits[o + 3]! >> 8 & 63, far = Math.hypot(x, y, z); if (far > this.seen[k]! || cam.planes.some((p) => p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -12)) continue;
-        by[k * 2 + (far < this.near || far < this.seen[k]! * .16 ? 0 : 1)]!.push(i); n++;
+    // a hedge is gone from sight long before a road pricing gantry is: what is too far off goes a whole kind at a time
+    const P = cam.planes; this.cells.each(cam, most, (_, d, inView, at) => {
+      if (!inView) return; const sorts = this.sorts[at]!;
+      for (let j = 0; j < sorts.length; j += 3) {
+        const k = sorts[j]!, seen = this.seen[k]!, near = Math.max(this.near, seen * .16), full = by[k * 2]!, plain = by[k * 2 + 1]!; if (d > seen) continue;
+        for (let i = sorts[j + 1]!; i < sorts[j + 2]! && n < MOST; i++) {
+          const o = i * WORDS, x = this.raw[o]! - ex, y = this.raw[o + 1]! - ey, z = this.raw[o + 2]! - ez, d2 = x * x + y * y + z * z; if (d2 > seen * seen) continue;
+          let out = false; for (let q = 0; q < P.length && !out; q++) { const p = P[q]!; out = p[0]! * x + p[1]! * y + p[2]! * z + p[3]! < -12; } if (out) continue; (d2 < near * near ? full : plain).push(i); n++;
+        }
       }
     });
     let a = 0; by.forEach((v, s) => { if (!v.length) return; this.list.set(v, a); this.runs.push([s, a, v.length]); a += v.length; this.corners += v.length * (this.first[s + 1]! - this.first[s]!); }); this.drawn = a;
@@ -78,4 +84,4 @@ export class Furniture implements Layer {
     p.setPipeline(solid!); for (const [s, a, n] of this.runs) p.draw(this.first[s + 1]! - this.first[s]!, n, this.first[s]!, a);
   }
 }
-const MOST = 12000;
+const MOST = 20000;

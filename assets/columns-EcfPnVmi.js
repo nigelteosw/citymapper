@@ -1,0 +1,1 @@
+function e(e,t,n){let r=n.reduce((e,t)=>e+t,0),i=[],a=t;if(e.length!==t+r*3)throw Error(`The street data is incomplete.`);for(let t of n){let n=new Int32Array(t),o=0;for(let i=0;i<t;i++,a++){let t=e[a]|e[a+r]<<8|e[a+2*r]<<16;o+=t>>>1^-(t&1),n[i]=o}i.push(n)}return i}export{e as t};

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Singapore 3D</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path fill='%2300684a' d='M2 15V7h4v8zM7 15V2h4v13zM12 15V5h3v10z'/></svg>">
+  <script type="module" crossorigin src="/citymapper/assets/index-K4eeGY1o.js"></script>
+  <link rel="stylesheet" crossorigin href="/citymapper/assets/index-4JPCj1k7.css">
+</head>
+<body>
+<canvas id="gl" tabindex="0" aria-label="3D map of Singapore. Drag to move, right-drag to turn, scroll to zoom."></canvas>
+<canvas id="labels" aria-hidden="true"></canvas>
+
+<div id="load" role="progressbar" aria-label="Loading the city" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+
+<div class="search">
+  <label class="field"><svg viewBox="0 0 24 24" width="20" height="20"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+  <input id="q" class="panel" type="search" placeholder="Search a place, block or postal code" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="results" aria-label="Search"></label>
+  <ul id="results" class="panel" role="listbox" hidden></ul>
+  <div id="data" class="panel" hidden><b></b><span></span></div>
+  <section id="card" class="panel" hidden aria-live="polite"></section>
+</div>
+
+<nav class="nav" aria-label="Map controls">
+  <div class="panel zoom">
+    <button id="zin" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button id="zout" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M5 12h14"/></svg></button>
+  </div>
+  <div class="panel">
+    <button id="north" title="Drag to turn and tilt, click to face north" aria-label="Face north. Drag to turn and tilt."><svg viewBox="0 0 24 24" width="28" height="28"><path d="M12 2l5 10H7z" fill="#d42e12"/><path d="M12 22l5-10H7z" fill="#97a49e"/></svg></button>
+    <button id="tilt" title="Look straight down">2D</button>
+    <button id="locate" title="Go to my location" aria-label="Go to my location"><svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+    <button id="home" title="Whole island" aria-label="Show the whole island"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  </div>
+  <button id="walk" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22"><circle cx="13" cy="4" r="1.6"/><path d="M12.5 8l-3 3 2 3-1.5 6M12.5 8l2 4 3 1M11.5 14l3 2 .8 4.5M9.5 11L7 13"/></svg><span>Walk</span></button>
+  <button id="drive" aria-pressed="false" title="Drive from the nearest road" hidden><svg viewBox="0 0 24 24" width="24" height="24"><path d="M4 16v-4l2-5h12l2 5v4zM4 12h16"/><circle cx="7.5" cy="17" r="1.6"/><circle cx="16.5" cy="17" r="1.6"/></svg><span>Drive</span></button>
+</nav>
+
+<div class="over panel"><canvas id="mini" aria-label="Overview map. Click to go somewhere."></canvas><div><span id="where">Singapore</span><span id="bar" aria-hidden="true"></span></div></div>
+<div class="time panel"><span id="clock">10:00</span><div class="sky"><input id="hour" type="range" min="0" max="24" step="0.1" aria-label="Time of day"><span id="rise"></span><span id="set"></span></div><button id="layers" aria-expanded="false" aria-controls="tools"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 4l9 5-9 5-9-5z"/><path d="M3 14l9 5 9-5"/></svg>Layers</button></div>
+<div id="tools" class="tools panel">
+  <label><span>Colours</span><select id="mode" aria-label="Colour buildings by">
+    <option value="0">Natural</option><option value="1">Height</option><option value="2">Year built</option><option value="3">Height source</option>
+  </select></label>
+  <label><span>Weather</span><select id="weather" aria-label="Weather">
+    <option value="clear">Clear</option><option value="cloudy">Cloudy</option><option value="drizzle">Drizzle</option><option value="storm">Storm</option>
+  </select></label>
+  <button id="plan" aria-pressed="false" title="Colour the map by URA Master Plan land use">Master Plan</button>
+  <button id="people" aria-pressed="false" title="Show people on the streets and at bus stops" hidden>People</button>
+  <button id="cars" aria-pressed="false" title="Show moving traffic" hidden>Vehicles</button>
+  <button id="ships" aria-pressed="false" title="Show ships and boats" hidden>Ships</button>
+  <button id="sound" aria-pressed="false" title="Toggle procedural sound (trains, driving, rain, footsteps)">Sound</button>
+  <button id="about">Sources</button>
+</div>
+<div id="legend" class="panel" hidden><button id="less" aria-label="Shrink the legend"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 9l6 6 6-6"/></svg></button><div></div></div>
+<div id="strip" class="panel" hidden><div></div><button id="more" aria-label="Show the whole legend" aria-expanded="false" aria-controls="legend"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 15l6-6 6 6"/></svg></button></div>
+<div id="hint" class="panel" role="status" hidden></div>
+<dialog id="info"><div></div><p id="stats"></p><form method="dialog"><button>Close</button></form></dialog>
+<div id="fail" hidden></div>
+</body>
+</html>

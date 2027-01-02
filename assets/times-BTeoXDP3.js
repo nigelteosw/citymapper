@@ -1,0 +1,1 @@
+var e=7.7;function t(t,n,r){if(t===57)return(r+n*e)%56>42;let i=(r+n*e)%((t>>3)*14)-((t&7)-1)*14;return i<0||i>=11}export{t as n,e as t};

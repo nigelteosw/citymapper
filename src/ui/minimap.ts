@@ -1,7 +1,8 @@
 import type { Camera } from '../view/camera.ts';
 
-/** Extent of overview.png in SVY21 metres; must match pipeline/index.py. */
-const X = 2000, Y = 20000, W = 52000, H = 31000;
+/** Extent of overview.png in SVY21 metres; must match pipeline/index.py (guard: test/unit/coords.test.ts). */
+export const OVERVIEW = { x: 2000, y: 20000, w: 52000, h: 31000 } as const;
+const X = OVERVIEW.x, Y = OVERVIEW.y, W = OVERVIEW.w, H = OVERVIEW.h;
 
 /** Overview of the island showing where you are looking. Click or drag to go there. */
 export class Minimap {

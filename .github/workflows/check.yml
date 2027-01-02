@@ -1,0 +1,26 @@
+name: Check
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: npm ci
+      - name: Python environment for building models
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install numpy shapely scipy mapbox_earcut
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Offline checks (tiles and baked data are not in git)
+        run: npm run test:offline
